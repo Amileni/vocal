@@ -2,7 +2,8 @@
 
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
-Status: phase 1 in progress; Rust workspace and CI in place (T1.1).
+Status: phase 1 in progress. The server accepts QUIC connections with development
+authentication (T1.3); the voice relay comes next.
 
 Local checks (Rust installed with `rustup`; the version is read from `rust-toolchain.toml`):
 
