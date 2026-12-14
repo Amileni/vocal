@@ -1,0 +1,87 @@
+//! vocal server: QUIC endpoint, sessions and voice relay.
+
+mod config;
+mod net;
+mod session;
+mod tls;
+
+pub use config::Config;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use quinn::Endpoint;
+use tokio::task::JoinHandle;
+use tracing::info;
+
+/// Settings that are not in the configuration file.
+#[derive(Debug, Clone)]
+pub struct ServerOptions {
+    /// Time allowed from the first packet to a successful authentication.
+    pub auth_timeout: Duration,
+}
+
+impl Default for ServerOptions {
+    fn default() -> Self {
+        Self {
+            auth_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// A running server.
+pub struct ServerHandle {
+    endpoint: Endpoint,
+    local_addr: SocketAddr,
+    fingerprint: [u8; 32],
+    accept_task: JoinHandle<()>,
+}
+
+/// Loads or creates the certificate, binds the QUIC endpoint and starts accepting connections.
+pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<ServerHandle> {
+    std::fs::create_dir_all(&config.data_dir)
+        .with_context(|| format!("cannot create data_dir {}", config.data_dir.display()))?;
+    let cert = tls::load_or_create(&config)?;
+    let fingerprint = cert.fingerprint;
+
+    let endpoint = Endpoint::server(net::server_config(cert)?, config.quic_listen)
+        .with_context(|| format!("cannot listen on {}", config.quic_listen))?;
+    let local_addr = endpoint.local_addr()?;
+    info!(
+        %local_addr,
+        fingerprint = %tls::fingerprint_hex(&fingerprint),
+        "vocal-server listening"
+    );
+
+    let shared = Arc::new(session::Shared::new(config.dev_key, options));
+    let accept_task = tokio::spawn(net::accept_loop(endpoint.clone(), shared));
+    Ok(ServerHandle {
+        endpoint,
+        local_addr,
+        fingerprint,
+        accept_task,
+    })
+}
+
+impl ServerHandle {
+    /// Address the QUIC endpoint is bound to.
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// SHA-256 of the server certificate (DER).
+    pub fn cert_fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    /// Closes every connection and waits until the endpoint is idle.
+    pub async fn shutdown(self) {
+        self.endpoint
+            .close(session::CLOSE_SHUTDOWN, b"server shutting down");
+        self.endpoint.wait_idle().await;
+        // The accept loop ends once the endpoint is closed.
+        let _ = self.accept_task.await;
+    }
+}
