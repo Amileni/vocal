@@ -15,9 +15,14 @@ prost = "0.14.6"
 prost-build = "0.14.6"
 protox = "0.10.0"
 thiserror = "2.0.21"
+vocal-audio = { path = "crates/audio" }
+vocal-client-core = { path = "crates/client-core" }
 vocal-protocol = { path = "crates/protocol" }
 vocal-server = { path = "crates/server" }
 anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+hound = "3.5.1"
+rtrb = "0.4.1"
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"

@@ -39,6 +39,28 @@ pub fn fingerprint_hex(fingerprint: &[u8; 32]) -> String {
         })
 }
 
+/// Reads a fingerprint as the server logs it: 64 hexadecimal digits, any case, colons and
+/// spaces allowed between bytes.
+pub fn parse_fingerprint(text: &str) -> Option<[u8; 32]> {
+    let digits: Vec<u8> = text
+        .bytes()
+        .filter(|b| !matches!(b, b':' | b' '))
+        .map(|b| {
+            char::from(b)
+                .to_digit(16)
+                .and_then(|d| u8::try_from(d).ok())
+        })
+        .collect::<Option<_>>()?;
+    if digits.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (byte, [high, low]) in out.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = high << 4 | low;
+    }
+    Some(out)
+}
+
 /// Why the last handshake rejected the certificate.
 #[derive(Debug)]
 pub(crate) enum CertFailure {
@@ -194,5 +216,21 @@ mod tests {
         assert_eq!(hex.len(), 64);
         assert!(hex.starts_with("ab00"));
         assert!(hex.ends_with("0001"));
+    }
+
+    #[test]
+    fn fingerprint_parses_back() {
+        let mut fp = [0u8; 32];
+        for (i, b) in fp.iter_mut().enumerate() {
+            *b = u8::try_from(i * 7).unwrap();
+        }
+        let hex = fingerprint_hex(&fp);
+        assert_eq!(parse_fingerprint(&hex), Some(fp));
+        assert_eq!(parse_fingerprint(&hex.to_uppercase()), Some(fp));
+        let colons: Vec<String> = fp.iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(parse_fingerprint(&colons.join(":")), Some(fp));
+        assert_eq!(parse_fingerprint(&hex[..62]), None);
+        assert_eq!(parse_fingerprint(&format!("{}zz", &hex[..62])), None);
+        assert_eq!(parse_fingerprint(""), None);
     }
 }

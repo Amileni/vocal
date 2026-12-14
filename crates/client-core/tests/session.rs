@@ -3,116 +3,14 @@
 // `clippy.toml` allows these in `#[test]` functions only; the helpers are test code too.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::net::SocketAddr;
-use std::path::Path;
+mod common;
+
 use std::time::Duration;
 
-use tempfile::TempDir;
+use common::*;
 use tokio::sync::mpsc;
-use vocal_client_core::{Client, ClientError, ClientEvent, ConnectOptions, ServerTrust};
+use vocal_client_core::{Client, ClientError, ClientEvent, ServerTrust};
 use vocal_protocol::{VoiceHeader, pb};
-use vocal_server::{Config, ServerHandle, ServerOptions};
-
-/// Upper bound for one wait. A reconnection normally needs about 0.5 s.
-const STEP: Duration = Duration::from_secs(20);
-const DEV_KEY: &str = "test-dev-key";
-
-/// A server that can be stopped and started again on the same port with the same certificate.
-struct TestServer {
-    dir: TempDir,
-    handle: Option<ServerHandle>,
-    addr: SocketAddr,
-    fingerprint: [u8; 32],
-}
-
-async fn start_at(dir: &Path, listen: SocketAddr, dev_key: &str) -> std::io::Result<ServerHandle> {
-    let path = dir.join("config.toml");
-    std::fs::write(
-        &path,
-        format!("data_dir = \"data\"\nquic_listen = \"{listen}\"\ndev_key = \"{dev_key}\"\n"),
-    )?;
-    let config = Config::load(&path).unwrap();
-    let options = ServerOptions {
-        auth_timeout: Duration::from_secs(10),
-    };
-    vocal_server::start(config, options)
-        .await
-        .map_err(std::io::Error::other)
-}
-
-impl TestServer {
-    async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let handle = start_at(dir.path(), "127.0.0.1:0".parse().unwrap(), DEV_KEY)
-            .await
-            .unwrap();
-        Self {
-            addr: handle.local_addr(),
-            fingerprint: handle.cert_fingerprint(),
-            handle: Some(handle),
-            dir,
-        }
-    }
-
-    async fn stop(&mut self) {
-        self.handle.take().unwrap().shutdown().await;
-    }
-
-    /// Starts again on the same port; the port may take a moment to be released.
-    async fn restart(&mut self, dev_key: &str) {
-        let deadline = tokio::time::Instant::now() + STEP;
-        loop {
-            match start_at(self.dir.path(), self.addr, dev_key).await {
-                Ok(handle) => {
-                    assert_eq!(handle.cert_fingerprint(), self.fingerprint);
-                    self.handle = Some(handle);
-                    return;
-                }
-                Err(e) if tokio::time::Instant::now() < deadline => {
-                    eprintln!("restart: {e}, retrying");
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(e) => panic!("cannot restart the server: {e}"),
-            }
-        }
-    }
-
-    fn options(&self, name: &str) -> ConnectOptions {
-        ConnectOptions {
-            server: self.addr.to_string(),
-            trust: ServerTrust::Fingerprint(self.fingerprint),
-            dev_key: DEV_KEY.to_owned(),
-            display_name: name.to_owned(),
-        }
-    }
-}
-
-async fn connect(options: ConnectOptions) -> (Client, mpsc::Receiver<ClientEvent>) {
-    tokio::time::timeout(STEP, Client::connect(options))
-        .await
-        .expect("connect timed out")
-        .unwrap()
-}
-
-async fn next_event(events: &mut mpsc::Receiver<ClientEvent>) -> ClientEvent {
-    tokio::time::timeout(STEP, events.recv())
-        .await
-        .expect("timed out waiting for an event")
-        .expect("event channel closed")
-}
-
-/// Skips events until one matches `pred`.
-async fn wait_event(
-    events: &mut mpsc::Receiver<ClientEvent>,
-    mut pred: impl FnMut(&ClientEvent) -> bool,
-) -> ClientEvent {
-    loop {
-        let event = next_event(events).await;
-        if pred(&event) {
-            return event;
-        }
-    }
-}
 
 fn member_in(event: &ClientEvent, session_id: u32, channel_id: u64) -> bool {
     matches!(event, ClientEvent::Member(m) if m.session_id == session_id && m.channel_id == channel_id && m.connected)

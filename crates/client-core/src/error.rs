@@ -1,3 +1,4 @@
+use vocal_audio::AudioError;
 use vocal_protocol::{ProtocolError, pb};
 
 use crate::trust::fingerprint_hex;
@@ -50,6 +51,8 @@ pub enum ClientError {
     NotConnected,
     #[error("connection lost")]
     ConnectionLost,
+    #[error("audio: {0}")]
+    Audio(#[from] AudioError),
 }
 
 impl ClientError {

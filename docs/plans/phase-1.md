@@ -214,9 +214,9 @@ seed, loss, reorder, jitter_ms }` applied on receive, for tests.
 Command: `vocal-cli --server HOST:PORT --name NAME --dev-key KEY [--fingerprint HEX]
 join <channel> [--input in.wav] [--output out.wav]`.
 
-- [ ] `two_clients_exchange_a_tone`: 440 Hz sent by A, present for ≥ 80 % of the duration at B.
-- [ ] `three_speakers_are_mixed` without exceeding [-1, 1].
-- [ ] `ten_percent_loss`: ≥ 90 % of the duration not silent.
+- [x] `two_clients_exchange_a_tone`: 440 Hz sent by A, present for ≥ 80 % of the duration at B.
+- [x] `three_speakers_are_mixed` without exceeding [-1, 1].
+- [x] `ten_percent_loss`: ≥ 90 % of the duration not silent.
 
 ## T1.9 Windows audio
 
