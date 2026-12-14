@@ -94,13 +94,13 @@ impl ServerHandle {
 }
 ```
 
-- [ ] `unknown_config_key_is_rejected`.
-- [ ] `relative_paths_resolve_from_config_dir`.
-- [ ] `self_signed_cert_is_reused`: same fingerprint after a restart.
-- [ ] `dev_auth_succeeds`: `HelloOk`, `AuthOk` then `ServerState` with 5 channels.
-- [ ] `wrong_or_empty_dev_key_is_rejected`: `AUTH_FAILED`, connection closed.
-- [ ] `wrong_protocol_version` → `UNSUPPORTED_VERSION`; message before `Hello` → closed.
-- [ ] `silent_connection_is_closed` after `auth_timeout`; the 21st unauthenticated connection
+- [x] `unknown_config_key_is_rejected`.
+- [x] `relative_paths_resolve_from_config_dir`.
+- [x] `self_signed_cert_is_reused`: same fingerprint after a restart.
+- [x] `dev_auth_succeeds`: `HelloOk`, `AuthOk` then `ServerState` with 5 channels.
+- [x] `wrong_or_empty_dev_key_is_rejected`: `AUTH_FAILED`, connection closed.
+- [x] `wrong_protocol_version` → `UNSUPPORTED_VERSION`; message before `Hello` → closed.
+- [x] `silent_connection_is_closed` after `auth_timeout`; the 21st unauthenticated connection
       is refused.
 
 ## T1.4 Server: channels and voice relay
