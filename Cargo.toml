@@ -21,6 +21,7 @@ quinn = { version = "0.11.12", default-features = false, features = ["runtime-to
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"
 bytes = "1.12.2"
+opusic-c = "1.6.1"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tempfile = "3.27.0"

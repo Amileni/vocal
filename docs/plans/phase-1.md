@@ -149,11 +149,11 @@ impl Decoder {
 }
 ```
 
-- [ ] `profile_table_matches_spec`: 480, 240, 960, 960, 960 samples; channels and settings
+- [x] `profile_table_matches_spec`: 480, 240, 960, 960, 960 samples; channels and settings
       from `04-audio.md`.
-- [ ] `sine_survives_round_trip`: 440 Hz for 1 s, RMS level within ±3 dB after the first 50 ms.
-- [ ] `payload_never_exceeds_1000_bytes`: white noise, every profile.
-- [ ] `wrong_frame_length_is_an_error`.
+- [x] `sine_survives_round_trip`: 440 Hz for 1 s, RMS level within ±3 dB after the first 50 ms.
+- [x] `payload_never_exceeds_1000_bytes`: white noise, every profile.
+- [x] `wrong_frame_length_is_an_error`.
 
 ## T1.6 Jitter buffer
 
