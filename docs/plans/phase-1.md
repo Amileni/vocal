@@ -27,12 +27,12 @@ cliente sans interface ; client en ligne de commande avec audio par fichiers pui
 
 **Dépend de :** rien.
 
-- [ ] Demander au propriétaire le nom du dépôt (par défaut `vocal`).
-- [ ] Vérifier qu'aucun fichier ne contient de secret ni de donnée personnelle.
-- [ ] Créer le dépôt GitHub public et pousser ces fichiers sur `main`, avec un fichier
+- [x] Demander au propriétaire le nom du dépôt (par défaut `vocal`).
+- [x] Vérifier qu'aucun fichier ne contient de secret ni de donnée personnelle.
+- [x] Créer le dépôt GitHub public et pousser ces fichiers sur `main`, avec un fichier
       `LICENSE` contenant le texte officiel de l'AGPL-3.0 (`gh api licenses/agpl-3.0 --jq .body`).
       C'est le seul push direct sur `main`.
-- [ ] Remettre au propriétaire la liste des réglages de `07-tests-ci.md`. La protection des
+- [x] Remettre au propriétaire la liste des réglages de `07-tests-ci.md`. La protection des
       jobs `check` et `deny` s'active après T1.1.
 
 ## T1.1 Workspace et CI
@@ -44,11 +44,11 @@ cliente sans interface ; client en ligne de commande avec audio par fichiers pui
 **Produit :** `vocal_protocol::{PROTOCOL_VERSION: u32 = 1, ALPN: &[u8] = b"vocal/1", pb}` ;
 `pb` est généré par `build.rs` avec `protox` puis `prost-build` depuis `proto/vocal.proto`.
 
-- [ ] `[workspace.package]` : `license = "AGPL-3.0-only"` et `repository` (URL du dépôt), hérités
+- [x] `[workspace.package]` : `license = "AGPL-3.0-only"` et `repository` (URL du dépôt), hérités
       par chaque crate.
-- [ ] Test `client_message_round_trips` : un `Hello` encodé puis décodé est identique.
-- [ ] Workflows et outillage conformes à `07-tests-ci.md`.
-- [ ] CI verte sur Linux et Windows.
+- [x] Test `client_message_round_trips` : un `Hello` encodé puis décodé est identique.
+- [x] Workflows et outillage conformes à `07-tests-ci.md`.
+- [x] CI verte sur Linux et Windows.
 
 ## T1.2 Trames et en-tête vocal
 

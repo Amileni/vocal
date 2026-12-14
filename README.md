@@ -2,7 +2,15 @@
 
 Chat vocal auto-hébergé, faible latence, avec chat texte et images. Serveur Rust, client Windows.
 
-État : spécifications ; le code reste à écrire.
+État : phase 1 en cours ; workspace Rust et CI en place (T1.1).
+
+Vérifications locales (Rust installé avec `rustup`, version lue dans `rust-toolchain.toml`) :
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
 
 - Instructions pour l'agent de code : [`AGENTS.md`](AGENTS.md)
 - Spécifications : [`docs/spec/`](docs/spec/)
