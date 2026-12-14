@@ -200,9 +200,9 @@ pub enum ClientEvent {
 }
 ```
 
-- [ ] `fingerprint_mismatch_fails`.
-- [ ] `reconnects_and_rejoins` after the test server restarts.
-- [ ] `auth_failure_is_not_retried`.
+- [x] `fingerprint_mismatch_fails`.
+- [x] `reconnects_and_rejoins` after the test server restarts.
+- [x] `auth_failure_is_not_retried`.
 
 ## T1.8 Voice pipeline and `vocal-cli` with files
 
