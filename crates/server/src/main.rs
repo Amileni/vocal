@@ -2,7 +2,7 @@
 
 fn main() {
     println!(
-        "vocal-server {} : pas encore implémenté",
+        "vocal-server {}: not implemented yet",
         env!("CARGO_PKG_VERSION")
     );
 }

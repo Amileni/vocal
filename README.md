@@ -1,10 +1,10 @@
-# vocal (nom provisoire)
+# vocal (working name)
 
-Chat vocal auto-hébergé, faible latence, avec chat texte et images. Serveur Rust, client Windows.
+Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
-État : phase 1 en cours ; workspace Rust et CI en place (T1.1).
+Status: phase 1 in progress; Rust workspace and CI in place (T1.1).
 
-Vérifications locales (Rust installé avec `rustup`, version lue dans `rust-toolchain.toml`) :
+Local checks (Rust installed with `rustup`; the version is read from `rust-toolchain.toml`):
 
 ```bash
 cargo fmt --all --check
@@ -12,18 +12,18 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-- Instructions pour l'agent de code : [`AGENTS.md`](AGENTS.md)
-- Spécifications : [`docs/spec/`](docs/spec/)
-- Plan : [`docs/plans/phase-1.md`](docs/plans/phase-1.md), puis
-  [`feuille-de-route.md`](docs/plans/feuille-de-route.md)
+- Instructions for the coding agent: [`AGENTS.md`](AGENTS.md)
+- Specifications: [`docs/spec/`](docs/spec/)
+- Plan: [`docs/plans/phase-1.md`](docs/plans/phase-1.md), then
+  [`roadmap.md`](docs/plans/roadmap.md)
 
-Premier message à donner à l'agent :
+First message to give the agent:
 
-> Lis AGENTS.md, puis réalise la tâche T1.0 de docs/plans/phase-1.md (création du dépôt),
-> puis T1.1 dans une pull request.
+> Read AGENTS.md, then carry out task T1.0 of docs/plans/phase-1.md (repository creation),
+> then T1.1 in a pull request.
 
-Le serveur se lance en binaire autonome ou dans Docker.
+The server runs as a standalone binary or in Docker.
 
-## Licence
+## License
 
 [AGPL-3.0](LICENSE)

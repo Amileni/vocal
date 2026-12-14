@@ -1,4 +1,4 @@
-//! Voice datagram header (see `docs/spec/03-protocole.md`). All integers are big-endian.
+//! Voice datagram header (see `docs/spec/03-protocol.md`). All integers are big-endian.
 
 use crate::ProtocolError;
 
