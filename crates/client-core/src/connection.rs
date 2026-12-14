@@ -80,7 +80,7 @@ fn random_jitter() -> f64 {
 }
 
 /// Host part of `host:port`, without the brackets of an IPv6 address.
-fn split_host(server: &str) -> Option<&str> {
+pub fn server_host(server: &str) -> Option<&str> {
     let (host, port) = server.rsplit_once(':')?;
     port.parse::<u16>().ok()?;
     let host = host
@@ -241,7 +241,7 @@ struct Dialer {
 
 impl Dialer {
     async fn new(options: ConnectOptions) -> Result<Self, ClientError> {
-        let host = split_host(&options.server)
+        let host = server_host(&options.server)
             .ok_or_else(|| ClientError::Address(options.server.clone()))?;
         let server_name = match &options.trust {
             ServerTrust::WebPki { server_name } => server_name.clone(),
@@ -568,14 +568,14 @@ impl Client {
 
     /// Sends one voice packet. Never queued: `NotConnected` while reconnecting.
     pub fn send_voice(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
-        let mut datagram = Vec::with_capacity(8 + payload.len());
-        encode_client_voice(header, payload, &mut datagram)?;
-        let conn = lock(&self.shared.live)
-            .as_ref()
-            .map(|s| s.conn.clone())
-            .ok_or(ClientError::NotConnected)?;
-        conn.send_datagram(Bytes::from(datagram))?;
-        Ok(())
+        send_voice(&self.shared, header, payload)
+    }
+
+    /// A handle that sends voice from another thread.
+    pub fn voice_sender(&self) -> VoiceSender {
+        VoiceSender {
+            shared: self.shared.clone(),
+        }
     }
 
     /// Closes the connection and stops reconnecting. The event channel then closes.
@@ -593,6 +593,29 @@ impl Client {
             session.stop();
         }
     }
+}
+
+/// Sends voice on the client's current connection; see [`Client::send_voice`].
+#[derive(Clone)]
+pub struct VoiceSender {
+    shared: Arc<Shared>,
+}
+
+impl VoiceSender {
+    pub fn send(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
+        send_voice(&self.shared, header, payload)
+    }
+}
+
+fn send_voice(shared: &Shared, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
+    let mut datagram = Vec::with_capacity(8 + payload.len());
+    encode_client_voice(header, payload, &mut datagram)?;
+    let conn = lock(&shared.live)
+        .as_ref()
+        .map(|s| s.conn.clone())
+        .ok_or(ClientError::NotConnected)?;
+    conn.send_datagram(Bytes::from(datagram))?;
+    Ok(())
 }
 
 impl Drop for Client {
@@ -713,14 +736,14 @@ mod tests {
 
     #[test]
     fn host_is_split_from_port() {
-        assert_eq!(split_host("127.0.0.1:4433"), Some("127.0.0.1"));
-        assert_eq!(split_host("[2001:db8::1]:4433"), Some("2001:db8::1"));
+        assert_eq!(server_host("127.0.0.1:4433"), Some("127.0.0.1"));
+        assert_eq!(server_host("[2001:db8::1]:4433"), Some("2001:db8::1"));
         assert_eq!(
-            split_host("vocal.example.org:4433"),
+            server_host("vocal.example.org:4433"),
             Some("vocal.example.org")
         );
-        assert_eq!(split_host("vocal.example.org"), None);
-        assert_eq!(split_host(":4433"), None);
-        assert_eq!(split_host("vocal.example.org:http"), None);
+        assert_eq!(server_host("vocal.example.org"), None);
+        assert_eq!(server_host(":4433"), None);
+        assert_eq!(server_host("vocal.example.org:http"), None);
     }
 }
