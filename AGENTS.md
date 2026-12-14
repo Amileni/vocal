@@ -1,30 +1,30 @@
-# Instructions pour l'agent de code
+# Instructions for the coding agent
 
-Ce dépôt construit un chat vocal auto-hébergé en Rust : serveur Linux, application Windows,
-puis chat sur Android. Nom de travail : `vocal`. Tout est dans ce seul dépôt. Le serveur tourne en
-binaire autonome sur Linux **et** dans Docker.
+This repository builds a self-hosted voice chat in Rust: a Linux server, a Windows application,
+then text chat on Android. Working name: `vocal`. Everything lives in this single repository. The
+server runs as a standalone binary on Linux **and** in Docker.
 
-## À lire avant de coder
+## Read before coding
 
-1. `docs/spec/01-produit.md` : quoi construire, et quoi ne pas construire.
-2. `docs/spec/02-architecture.md` : crates, dépendances autorisées, interfaces.
-3. La spec du domaine touché : `03-protocole`, `04-audio`, `05-donnees-permissions`,
-   `06-securite`, `07-tests-ci`.
-4. `docs/plans/` : la tâche à exécuter.
+1. `docs/spec/01-product.md`: what to build, and what not to build.
+2. `docs/spec/02-architecture.md`: crates, allowed dependencies, interfaces.
+3. The spec of the area you touch: `03-protocol`, `04-audio`, `05-data-permissions`,
+   `06-security`, `07-tests-ci`.
+4. `docs/plans/`: the task to carry out.
 
-En cas de conflit : `proto/vocal.proto` et `docs/spec/` priment sur les plans.
+On conflict: `proto/vocal.proto` and `docs/spec/` take precedence over the plans.
 
-## Méthode
+## Method
 
-- Une tâche = une branche `task/<id>-<sujet>` = une pull request.
-- Test d'abord : écrire le test, le voir échouer, implémenter, le voir passer.
-- Ne pas commencer une tâche dont les dépendances ne sont pas fusionnées.
-- Avant chaque phase à partir de la 2, écrire `docs/plans/phase-N.md` au même format que la
-  phase 1, l'ouvrir en PR et attendre la validation du propriétaire.
-- Ambiguïté : choisir l'option la plus simple, la noter dans `docs/decisions.md`
-  (date, question, choix, raison) et le signaler dans la PR.
+- One task = one branch `task/<id>-<topic>` = one pull request.
+- Test first: write the test, watch it fail, implement, watch it pass.
+- Do not start a task whose dependencies are not merged.
+- Before each phase from phase 2 on, write `docs/plans/phase-N.md` in the same format as
+  phase 1, open it as a PR and wait for the owner's approval.
+- Ambiguity: pick the simplest option, record it in `docs/decisions.md`
+  (date, question, choice, reason) and point it out in the PR.
 
-## Avant toute pull request
+## Before any pull request
 
 ```bash
 cargo fmt --all --check
@@ -32,36 +32,37 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-Terminé = ces trois commandes passent, la CI est verte sur Linux et Windows, les critères de la
-tâche sont cochés, la doc est à jour.
+Done = these three commands pass, CI is green on Linux and Windows, the task's criteria are
+checked, the docs are up to date.
 
-## Règles de code
+## Code rules
 
-- `unsafe` interdit, sauf dans le module WASAPI, avec un commentaire `// SAFETY:` par bloc.
-- Pas de `unwrap`/`expect` hors tests et initialisation de `main`.
-- Erreurs : `thiserror` dans les bibliothèques, `anyhow` dans les binaires.
-- Aucune allocation, aucun verrou bloquant ni journalisation dans les callbacks audio.
-- Code, commentaires, commits en anglais. Textes d'interface et documentation en français.
-- Commits au format Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `ci:`).
-- Toute nouvelle dépendance est justifiée dans la PR et passe `cargo deny check`.
-- Ne pas copier de code d'un autre projet (Mumble, Mumcord, etc.).
+- `unsafe` is forbidden, except in the WASAPI module, with a `// SAFETY:` comment per block.
+- No `unwrap`/`expect` outside tests and `main` initialization.
+- Errors: `thiserror` in libraries, `anyhow` in binaries.
+- No allocation, no blocking lock and no logging in audio callbacks.
+- Everything is in English: code, comments, commits, pull requests, user interface text and
+  documentation.
+- Commits follow Conventional Commits (`feat:`, `fix:`, `test:`, `docs:`, `ci:`).
+- Every new dependency is justified in the PR and passes `cargo deny check`.
+- Do not copy code from another project (Mumble, Mumcord, etc.).
 
-## Licence
+## License
 
-AGPL-3.0-only. Toute dépendance doit être compatible (liste dans `07-tests-ci.md`).
+AGPL-3.0-only. Every dependency must be compatible (list in `07-tests-ci.md`).
 
-## Dépôt public : interdits
+## Public repository: forbidden
 
-- Aucun secret, jeton, clé, certificat ou fichier `.env` dans le dépôt ou les journaux de CI.
-- Aucun nom de domaine, adresse IP ou donnée personnelle réels. Utiliser `vocal.example.org`
-  et les adresses de documentation (`192.0.2.0/24`).
-- Pas de runner auto-hébergé, pas de `pull_request_target`.
-- Actions tierces épinglées par SHA de commit.
-- Ne jamais publier de release, pousser un tag ou modifier les réglages du dépôt : c'est le
-  rôle du propriétaire. Seule exception : la création du dépôt (tâche T1.0).
+- No secret, token, key, certificate or `.env` file in the repository or in CI logs.
+- No real domain name, IP address or personal data. Use `vocal.example.org` and the
+  documentation addresses (`192.0.2.0/24`).
+- No self-hosted runner, no `pull_request_target`.
+- Third-party actions pinned by commit SHA.
+- Never publish a release, push a tag or change the repository settings: that is the owner's
+  job. Only exception: creating the repository (task T1.0).
 
-## Honnêteté sur les tests
+## Honesty about tests
 
-La CI n'a ni micro ni haut-parleurs. Tout ce qui demande du matériel est inscrit dans
-`docs/tests-manuels.md` avec la procédure et l'état « à faire ». Ne jamais déclarer réussi un
-test non exécuté.
+CI has no microphone and no speakers. Anything that needs hardware goes into
+`docs/manual-tests.md` with its procedure and the status "to do". Never report a test that was
+not run as passed.

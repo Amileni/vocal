@@ -1,42 +1,42 @@
-# Tests et CI
+# Tests and CI
 
-## Niveaux de test
+## Test levels
 
-| Niveau | Contenu | Où |
+| Level | Content | Where |
 | --- | --- | --- |
-| Unitaire | protocole, gigue, permissions, codec | CI, Linux et Windows |
-| Intégration | serveur réel sur `127.0.0.1`, plusieurs clients, audio par fichiers | CI |
-| Robustesse | pertes, réordonnancement, gigue et dérive d'horloge simulés (graine fixe) | CI |
-| Performance | relais avec 10 clients dont 3 parlent, puis 100 flux | manuel, résultat noté |
-| Matériel | micro, casque, latence bouche-à-oreille | manuel, `docs/tests-manuels.md` |
+| Unit | protocol, jitter, permissions, codec | CI, Linux and Windows |
+| Integration | real server on `127.0.0.1`, several clients, file-based audio | CI |
+| Robustness | simulated loss, reordering, jitter and clock drift (fixed seed) | CI |
+| Performance | relay with 10 clients of which 3 speak, then 100 streams | manual, result recorded |
+| Hardware | microphone, headset, mouth-to-ear latency | manual, `docs/manual-tests.md` |
 
-Les tests ne dépendent ni d'Internet ni d'un périphérique audio. Pas d'attente fixe (`sleep`)
-pour synchroniser : attendre un événement avec un délai maximal.
+Tests depend neither on the Internet nor on an audio device. No fixed wait (`sleep`) for
+synchronization: wait for an event with a timeout.
 
-## Latence bouche-à-oreille
+## Mouth-to-ear latency
 
-Un clic joué près du micro du poste A ; enregistrer sur un même appareil le clic direct et sa
-sortie au casque du poste B ; mesurer l'écart sur 10 essais ; noter la médiane, le matériel,
-le profil et le mode audio.
+A click played near the microphone of computer A; record on a single device both the direct
+click and its output in computer B's headset; measure the gap over 10 trials; record the
+median, the hardware, the profile and the audio mode.
 
-## Outillage du workspace (créé par la tâche T1.1)
+## Workspace tooling (created by task T1.1)
 
-- `rust-toolchain.toml` : dernière version stable au moment de T1.1 (1.97 au minimum), avec
-  `rustfmt` et `clippy`. `Cargo.lock` est versionné, `resolver = "3"`, édition 2024.
-- Lints du workspace : `unsafe_code = "deny"`, `clippy::unwrap_used` et `expect_used` en
-  avertissement, autorisés dans les tests (`clippy.toml`).
-- `deny.toml` : cibles Linux et Windows ; licences MIT, Apache-2.0 (avec ou sans exception
-  LLVM), BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0 ; crates retirées
-  refusées ; sources hors crates.io refusées.
-- `.gitignore` : `target/`, `data/`, `.env*`, `*.pem`, `*.key`, `*.crt`, `*.db*`, `config.toml`.
+- `rust-toolchain.toml`: latest stable version at the time of T1.1 (1.97 at least), with
+  `rustfmt` and `clippy`. `Cargo.lock` is committed, `resolver = "3"`, edition 2024.
+- Workspace lints: `unsafe_code = "deny"`, `clippy::unwrap_used` and `expect_used` as
+  warnings, allowed in tests (`clippy.toml`).
+- `deny.toml`: Linux and Windows targets; licenses MIT, Apache-2.0 (with or without the LLVM
+  exception), BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0; yanked crates
+  denied; sources outside crates.io denied.
+- `.gitignore`: `target/`, `data/`, `.env*`, `*.pem`, `*.key`, `*.crt`, `*.db*`, `config.toml`.
 
 ## GitHub Actions
 
-Règles communes : runners `ubuntu-latest` et `windows-latest` hébergés par GitHub ;
-`permissions: contents: read` au niveau du workflow, élargies job par job ; `timeout-minutes: 30` ;
-Rust installé par `rustup toolchain install` (lit `rust-toolchain.toml`).
+Common rules: GitHub-hosted `ubuntu-latest` and `windows-latest` runners;
+`permissions: contents: read` at workflow level, widened job by job; `timeout-minutes: 30`;
+Rust installed with `rustup toolchain install` (reads `rust-toolchain.toml`).
 
-Versions vérifiées le 14 décembre 2026, à épingler telles quelles (Dependabot les mettra à jour) :
+Versions checked on December 14, 2026, to pin as is (Dependabot will update them):
 
 | Action | Version | SHA |
 | --- | --- | --- |
@@ -53,46 +53,45 @@ Versions vérifiées le 14 décembre 2026, à épingler telles quelles (Dependab
 
 ### `ci.yml`
 
-Déclencheurs : `pull_request`, `push` sur `main`. `concurrency` par référence avec annulation.
+Triggers: `pull_request`, `push` on `main`. `concurrency` per ref with cancellation.
 
-| Job | Contenu | Lancé si |
+| Job | Content | Runs if |
 | --- | --- | --- |
-| `changes` | liste les parties modifiées avec `git diff --name-only` | toujours |
-| `check` (matrice Linux et Windows, `fail-fast: false`) | `cargo fmt --all --check` (Linux), `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | code Rust, `proto/` |
+| `changes` | lists the changed parts with `git diff --name-only` | always |
+| `check` (Linux and Windows matrix, `fail-fast: false`) | `cargo fmt --all --check` (Linux), `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | Rust code, `proto/` |
 | `deny` | `cargo-deny-action` | `Cargo.*`, `deny.toml` |
-| `image` (à partir de T1.10) | construit l'image sans la publier, puis `docker/smoke.sh` | serveur, `docker/` |
-| `web` (phase 5) | `npm ci`, lint, typage, tests, build | `web/`, `proto/` |
+| `image` (from T1.10) | builds the image without publishing it, then `docker/smoke.sh` | server, `docker/` |
+| `web` (phase 5) | `npm ci`, lint, type check, tests, build | `web/`, `proto/` |
 
-Un changement sous `.github/` relance tout. Le filtrage se fait par `if:` sur les jobs, pas par
-`paths:` sur le workflow : un job sauté ne bloque pas la PR.
+A change under `.github/` reruns everything. Filtering is done with `if:` on the jobs, not with
+`paths:` on the workflow: a skipped job does not block the PR.
 
-Clippy tourne aussi sous Windows, sinon le code `cfg(windows)` n'est jamais analysé. À partir de
-T1.8, le job Windows publie `vocal-cli.exe` en artefact (7 jours) pour les tests manuels.
+Clippy also runs on Windows, otherwise `cfg(windows)` code is never analyzed. From T1.8 on, the
+Windows job publishes `vocal-cli.exe` as an artifact (7 days) for manual tests.
 
 ### `release.yml` (T1.10)
 
-Déclencheur : tag `v*`, posé par le propriétaire. Une seule version pour tout le dépôt.
+Trigger: `v*` tag, pushed by the owner. A single version for the whole repository.
 
-1. `server` : binaire Linux statique (`x86_64-unknown-linux-musl`), artefact.
-2. `windows` : `cargo build --release --locked -p vocal-cli`, artefact.
-3. `image` (`packages: write`) : image publiée sur `ghcr.io/<propriétaire>/<dépôt>` avec
+1. `server`: static Linux binary (`x86_64-unknown-linux-musl`), artifact.
+2. `windows`: `cargo build --release --locked -p vocal-cli`, artifact.
+3. `image` (`packages: write`): image published to `ghcr.io/<owner>/<repository>` with
    `GITHUB_TOKEN`.
-4. `publish` (`contents: write`, après 1 à 3) : fichiers et `SHA256SUMS`, puis
-   `gh release create` avec notes générées ; les versions `v0.*` sont des préversions.
+4. `publish` (`contents: write`, after 1 to 3): files and `SHA256SUMS`, then
+   `gh release create` with generated notes; `v0.*` versions are pre-releases.
 
-En phase 2 : installeur Tauri (NSIS, sans droits administrateur) et signature des mises à jour
-avec les secrets `TAURI_SIGNING_PRIVATE_KEY` et `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, fournis
-par le propriétaire.
+In phase 2: Tauri installer (NSIS, without administrator rights) and update signing with the
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, provided by the
+owner.
 
-### `dependabot.yml` et modèle de PR
+### `dependabot.yml` and PR template
 
-Mises à jour hebdomadaires groupées pour `cargo` et `github-actions` (`npm` en phase 2). Le modèle
-de PR demande : identifiant de tâche, résumé, critères cochés, tests manuels restants, nouvelles
-dépendances.
+Weekly grouped updates for `cargo` and `github-actions` (`npm` in phase 2). The PR template
+asks for: task id, summary, checked criteria, remaining manual tests, new dependencies.
 
-## Réglages du dépôt (faits par le propriétaire, pas par l'agent)
+## Repository settings (done by the owner, not by the agent)
 
-- Protéger `main` : PR obligatoire, jobs `check` et `deny` requis.
-- Jeton des workflows en lecture seule par défaut.
-- Approbation requise pour les workflows venant d'un fork.
-- Activer la détection de secrets avec blocage au push.
+- Protect `main`: PR required, `check` and `deny` jobs required.
+- Workflow token read-only by default.
+- Approval required for workflows coming from a fork.
+- Enable secret scanning with push protection.

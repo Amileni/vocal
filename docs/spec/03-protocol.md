@@ -1,0 +1,97 @@
+# Protocol (version 1)
+
+## QUIC connection
+
+- ALPN: `vocal/1`. TLS 1.3. UDP port 4433 by default.
+- Keep-alive 5 s, idle timeout 15 s.
+- Client-side reconnection: 0.5 s, 1 s, 2 s, 4 s, 8 s, then every 10 s, with ±20 % jitter.
+  An authentication refusal stops the attempts.
+
+## Streams
+
+The first byte sent on a bidirectional stream opened by the client gives its type:
+
+| Byte | Stream | Phase |
+| --- | --- | --- |
+| `0x01` | control (only one per connection, high priority) | 1 |
+| `0x02` | file upload (low priority) | 3 |
+| `0x03` | file download (low priority) | 3 |
+
+Unknown type: the server resets the stream.
+
+On the control stream, each message is a big-endian `u32` (length) followed by the protobuf
+`ClientMessage` or `ServerMessage`. Maximum length: 1 MiB; above that, close the connection.
+
+Required order: `Hello`, then an authentication, then everything else. Any other message
+before authentication closes the connection. Authentication timeout: 10 s.
+
+## Compatibility
+
+Never reuse or renumber a field of `vocal.proto`: use `reserved`.
+An incompatible change increments `PROTOCOL_VERSION` and the ALPN.
+
+## Voice: QUIC datagrams
+
+Big-endian integers. Opus payload: 1 to 1000 bytes.
+
+Client → server (8-byte header):
+
+| Bytes | Field |
+| --- | --- |
+| 0 | version = 1 |
+| 1 | flags: `0x01` end of talk spurt, `0x02` stereo; unknown bits ignored |
+| 2..4 | `u16` sequence number, +1 per packet, wraps |
+| 4..8 | `u32` timestamp in 48 kHz samples, wraps |
+
+Server → client (12 bytes): the same 8 bytes, then the sender's `u32` session id (bytes
+8..12). The sender is derived from the connection, never from the received packet.
+
+## Relay rules
+
+The server drops the packet, without closing the connection, if: version ≠ 1; payload empty
+or > 1000 bytes; sender not in a channel, without the `SPEAK` permission or muted by the
+server; more than 250 datagrams in the last second. Otherwise it sends it to every other
+member of the channel who is not deafened.
+
+Datagram send buffer: 16 KiB, oldest dropped first. Voice is never retransmitted or queued.
+
+## Files (phase 3)
+
+- Upload: type `0x02`, one `UploadRequest` frame, reply `UploadAccepted` or `Error`, then
+  exactly `size` bytes; the server checks size and BLAKE3 and replies `UploadDone`.
+- Download: type `0x03`, one `DownloadRequest` frame, reply `DownloadHeader` then the bytes.
+  Permissions are checked on every request.
+
+## Catch-up (phase 3)
+
+Every message creation, edit or deletion adds an event with an increasing `seq` number,
+global to the server. The client keeps the last applied `seq` and sends `Sync { after_seq }`
+after authentication. The server replies in batches of 500 (`has_more`), filtered by current
+permissions, then pushes live events.
+
+Newly granted access to a channel does not replay old `seq` values: the client then loads the
+history with `GetHistory`. Revoked access removes the channel from the local cache.
+
+## Channels in phase 1
+
+No database: the server creates one channel per audio profile, with ids 1 to 5 in the order
+`Voice`, `LowLatency`, `Eco`, `Music`, `Lossy`. Everything is allowed. `DevAuth` gives
+`user_id = session_id`; it is refused if `dev_key` is empty.
+
+## Test sink (phase 1)
+
+A stream of type `0x7F` sends bytes that the server reads and discards, at low priority.
+Accepted only if `dev_key` is not empty. Used to measure voice during a transfer.
+
+## HTTP (phase 2)
+
+| Route | Purpose |
+| --- | --- |
+| `GET /healthz` | `200` if the server and the database respond |
+| `GET /invite/{token}` | page: account creation and download link |
+| `POST /api/v1/invites/redeem` | `{token, username, password}` → `201` |
+| `GET /download` | redirects to `download_url` |
+
+HTTP listens behind a reverse proxy that terminates HTTPS. Per-IP limits use
+`X-Forwarded-For` only if the connection comes from a proxy listed in `trusted_proxies`
+(configuration key added in phase 2).

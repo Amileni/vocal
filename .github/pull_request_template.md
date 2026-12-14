@@ -1,28 +1,28 @@
-## Tâche
+## Task
 
-<!-- Identifiant de la tâche, par exemple T1.2, et lien vers docs/plans/. -->
+<!-- Task id, for example T1.2, and link to docs/plans/. -->
 
-## Résumé
+## Summary
 
-<!-- Ce qui change et pourquoi. -->
+<!-- What changes and why. -->
 
-## Critères
+## Criteria
 
-<!-- Critères de la tâche, recopiés du plan et cochés. -->
+<!-- The task's criteria, copied from the plan and checked. -->
 
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
 - [ ] `cargo test --workspace --locked`
-- [ ] Documentation à jour
+- [ ] Docs up to date
 
-## Tests manuels restants
+## Remaining manual tests
 
-<!-- Entrées de docs/tests-manuels.md ajoutées ou encore « à faire ». « Aucun » sinon. -->
+<!-- Entries of docs/manual-tests.md added or still "to do". "None" otherwise. -->
 
-## Nouvelles dépendances
+## New dependencies
 
-<!-- Crate, version, licence et justification ; `cargo deny check` passe. « Aucune » sinon. -->
+<!-- Crate, version, license and justification; `cargo deny check` passes. "None" otherwise. -->
 
-## Décisions
+## Decisions
 
-<!-- Ambiguïtés tranchées et ajoutées à docs/decisions.md. « Aucune » sinon. -->
+<!-- Ambiguities resolved and added to docs/decisions.md. "None" otherwise. -->
