@@ -70,12 +70,12 @@ pub fn decode_server_voice(datagram: &[u8]) -> Result<(VoiceHeader, u32, &[u8]),
 pub enum ProtocolError { FrameTooLarge, Decode, Truncated, BadVersion, EmptyPayload, PayloadTooLarge }
 ```
 
-- [ ] `frame_decoder_handles_split_input` : octet par octet, un seul message sort, à la fin.
-- [ ] `frame_decoder_rejects_oversize_length` : préfixe `0x00100001` → `FrameTooLarge` avant le corps.
-- [ ] `client_voice_layout` : drapeaux 1, seq `0x0102`, horodatage `0x03040506`, charge `[0xAA]`
+- [x] `frame_decoder_handles_split_input` : octet par octet, un seul message sort, à la fin.
+- [x] `frame_decoder_rejects_oversize_length` : préfixe `0x00100001` → `FrameTooLarge` avant le corps.
+- [x] `client_voice_layout` : drapeaux 1, seq `0x0102`, horodatage `0x03040506`, charge `[0xAA]`
       → `[1,1,1,2,3,4,5,6,0xAA]`.
-- [ ] `server_voice_layout` : émetteur 7 → octets 8..12 = `[0,0,0,7]`.
-- [ ] `voice_rejects_invalid` : 0 octet, 1001 octets, version 2, datagramme de 7 octets → les
+- [x] `server_voice_layout` : émetteur 7 → octets 8..12 = `[0,0,0,7]`.
+- [x] `voice_rejects_invalid` : 0 octet, 1001 octets, version 2, datagramme de 7 octets → les
       quatre erreurs correspondantes.
 
 ## T1.3 Serveur : connexion et authentification de développement
