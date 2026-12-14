@@ -3,12 +3,32 @@
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
 Status: phase 1 in progress. The server accepts QUIC connections with development
-authentication and relays voice within channels (T1.4). The Opus codec (T1.5) and the jitter
-buffer (T1.6) are in place, and the client library connects, reconnects and exchanges voice
-packets (T1.7); the audio pipeline and `vocal-cli` come next.
+authentication and relays voice within channels (T1.4). `vocal-cli` sends and records voice
+through WAV files (T1.8), on Linux and Windows; live audio on Windows comes next (T1.9).
 
-Running the server without Docker: [`config.example.toml`](config.example.toml) and
+## Trying `vocal-cli`
+
+Each pull request's CI run keeps `vocal-cli` for Linux and Windows for 7 days (Actions tab,
+artifacts `vocal-cli-linux-x86_64` and `vocal-cli-windows-x86_64`). With a server running
+(see below; its log shows the certificate fingerprint):
+
+```bash
+export VOCAL_DEV_KEY=the-dev-key-of-the-server
+vocal-cli --server vocal.example.org:4433 --name bob --fingerprint <hex> join Voice --output received.wav
+vocal-cli --server vocal.example.org:4433 --name alice join 1 --input speech.wav
+```
+
+The fingerprint is remembered after the first connection. `--input` takes a 48 kHz WAV file
+(mono or stereo); `--output` writes what is heard until Ctrl-C. `vocal-cli --help` lists the
+options.
+
+## Running the server
+
+The server runs as a standalone binary or in Docker. Without Docker:
+[`config.example.toml`](config.example.toml) and
 [`contrib/vocal-server.service`](contrib/vocal-server.service) (installation steps in the file).
+
+## Development
 
 Local checks (Rust installed with `rustup`; the version is read from `rust-toolchain.toml`):
 
@@ -27,8 +47,6 @@ First message to give the agent:
 
 > Read AGENTS.md, then carry out task T1.0 of docs/plans/phase-1.md (repository creation),
 > then T1.1 in a pull request.
-
-The server runs as a standalone binary or in Docker.
 
 ## License
 
