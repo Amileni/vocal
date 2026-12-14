@@ -3,7 +3,8 @@
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
 Status: phase 1 in progress. The server accepts QUIC connections with development
-authentication and relays voice within channels (T1.4); the client side comes next.
+authentication and relays voice within channels (T1.4). The Opus codec is in place
+(T1.5); the jitter buffer and the client side come next.
 
 Running the server without Docker: [`config.example.toml`](config.example.toml) and
 [`contrib/vocal-server.service`](contrib/vocal-server.service) (installation steps in the file).
