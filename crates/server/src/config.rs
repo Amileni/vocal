@@ -178,7 +178,11 @@ web_dir = ""
 "#,
         );
         let config = Config::load(&path).unwrap();
+        // "/data" is absolute on Unix; on Windows it lands on the drive of the config directory.
+        #[cfg(unix)]
         assert_eq!(config.data_dir, std::path::PathBuf::from("/data"));
+        #[cfg(windows)]
+        assert!(config.data_dir.is_absolute() && config.data_dir.ends_with("data"));
         assert_eq!(config.quic_listen, "0.0.0.0:4433".parse().unwrap());
         assert_eq!(config.tls_cert, None);
         assert_eq!(config.web_dir, None);
