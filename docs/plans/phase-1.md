@@ -48,7 +48,7 @@ cliente sans interface ; client en ligne de commande avec audio par fichiers pui
       par chaque crate.
 - [x] Test `client_message_round_trips` : un `Hello` encodé puis décodé est identique.
 - [x] Workflows et outillage conformes à `07-tests-ci.md`.
-- [ ] CI verte sur Linux et Windows.
+- [x] CI verte sur Linux et Windows.
 
 ## T1.2 Trames et en-tête vocal
 
