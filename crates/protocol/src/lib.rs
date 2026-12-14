@@ -1,5 +1,16 @@
 //! Protocol types, framing and voice header for vocal. No I/O.
 
+mod error;
+mod frame;
+mod voice;
+
+pub use error::ProtocolError;
+pub use frame::{FrameDecoder, MAX_FRAME_LEN, encode_frame};
+pub use voice::{
+    FLAG_END_OF_TALK, FLAG_STEREO, MAX_VOICE_PAYLOAD, VOICE_VERSION, VoiceHeader,
+    decode_client_voice, decode_server_voice, encode_client_voice, encode_server_voice,
+};
+
 /// Version of the control and voice protocol. An incompatible change bumps it and [`ALPN`].
 pub const PROTOCOL_VERSION: u32 = 1;
 
