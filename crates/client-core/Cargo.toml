@@ -12,14 +12,17 @@ publish.workspace = true
 aws-lc-rs.workspace = true
 bytes.workspace = true
 quinn.workspace = true
+rtrb.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net"] }
 tracing.workspace = true
+vocal-audio.workspace = true
 vocal-protocol.workspace = true
 
 [dev-dependencies]
+hound.workspace = true
 tempfile.workspace = true
 vocal-server.workspace = true
 
