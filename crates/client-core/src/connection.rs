@@ -1,0 +1,726 @@
+//! QUIC connection, handshake, requests and reconnection (`docs/spec/03-protocol.md`).
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use bytes::Bytes;
+use quinn::crypto::rustls::QuicClientConfig;
+use quinn::{
+    Connection, ConnectionError, Endpoint, RecvStream, SendStream, TransportConfig, VarInt,
+};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+use vocal_protocol::pb::client_message::Body as Out;
+use vocal_protocol::pb::server_message::Body as In;
+use vocal_protocol::{
+    ALPN, FrameDecoder, PROTOCOL_VERSION, VoiceHeader, decode_server_voice, encode_client_voice,
+    encode_frame, pb,
+};
+
+use crate::trust::Verifier;
+use crate::{ClientError, ClientEvent, ServerTrust};
+
+/// Where to connect and how to authenticate.
+#[derive(Debug, Clone)]
+pub struct ConnectOptions {
+    /// `host:port`, e.g. `vocal.example.org:4433` or `[2001:db8::1]:4433`.
+    pub server: String,
+    pub trust: ServerTrust,
+    pub dev_key: String,
+    pub display_name: String,
+}
+
+const CONTROL_STREAM: u8 = 0x01;
+const KEEP_ALIVE: Duration = Duration::from_secs(5);
+/// 15 s, in milliseconds.
+const IDLE_TIMEOUT_MS: u32 = 15_000;
+/// QUIC handshake, then the whole `Hello` / authentication / `ServerState` exchange.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Events waiting for the application. Control events wait for room; voice is dropped.
+const EVENT_QUEUE: usize = 1024;
+const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
+const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
+const CLOSE_WAIT: Duration = Duration::from_secs(1);
+
+const CLOSE_NORMAL: VarInt = VarInt::from_u32(0);
+const CLOSE_PROTOCOL_ERROR: VarInt = VarInt::from_u32(1);
+const CLOSE_AUTH_FAILED: VarInt = VarInt::from_u32(2);
+const CLOSE_UNSUPPORTED_VERSION: VarInt = VarInt::from_u32(4);
+
+const BACKOFF: [Duration; 5] = [
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+const BACKOFF_MAX: Duration = Duration::from_secs(10);
+const BACKOFF_JITTER: f64 = 0.2;
+
+/// Delay before reconnection attempt `attempt` (0-based): 0.5, 1, 2, 4, 8 s, then 10 s,
+/// scaled by `1 + 0.2 × jitter`, `jitter` in `[-1, 1]`.
+pub fn backoff(attempt: usize, jitter: f64) -> Duration {
+    let base = BACKOFF.get(attempt).copied().unwrap_or(BACKOFF_MAX);
+    base.mul_f64(1.0 + BACKOFF_JITTER * jitter.clamp(-1.0, 1.0))
+}
+
+/// Uniform in `[-1, 1]`; 0 if the system generator fails.
+fn random_jitter() -> f64 {
+    let mut bytes = [0u8; 4];
+    if aws_lc_rs::rand::fill(&mut bytes).is_err() {
+        return 0.0;
+    }
+    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX) * 2.0 - 1.0
+}
+
+/// Host part of `host:port`, without the brackets of an IPv6 address.
+fn split_host(server: &str) -> Option<&str> {
+    let (host, port) = server.rsplit_once(':')?;
+    port.parse::<u16>().ok()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    (!host.is_empty()).then_some(host)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn transport() -> TransportConfig {
+    let mut transport = TransportConfig::default();
+    transport
+        .keep_alive_interval(Some(KEEP_ALIVE))
+        .max_idle_timeout(Some(VarInt::from_u32(IDLE_TIMEOUT_MS).into()))
+        .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER)
+        .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER));
+    transport
+}
+
+/// How a closed connection translates for the client.
+fn from_close(reason: &ConnectionError) -> ClientError {
+    match reason {
+        ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_AUTH_FAILED => {
+            ClientError::AuthFailed(String::from_utf8_lossy(&close.reason).into_owned())
+        }
+        ConnectionError::ApplicationClosed(close)
+            if close.error_code == CLOSE_UNSUPPORTED_VERSION =>
+        {
+            ClientError::UnsupportedVersion
+        }
+        other => ClientError::Connection(other.clone()),
+    }
+}
+
+fn server_error(error: pb::Error) -> ClientError {
+    match error.code() {
+        pb::ErrorCode::AuthFailed => ClientError::AuthFailed(error.message),
+        pb::ErrorCode::UnsupportedVersion => ClientError::UnsupportedVersion,
+        code => ClientError::Server {
+            code,
+            message: error.message,
+        },
+    }
+}
+
+fn expect_ok(reply: In) -> Result<(), ClientError> {
+    match reply {
+        In::Ok(_) => Ok(()),
+        In::Error(error) => Err(server_error(error)),
+        _ => Err(ClientError::Unexpected("expected Ok or Error")),
+    }
+}
+
+// ---------------------------------------------------------------- handshake
+
+/// The control stream during the handshake.
+struct Control {
+    send: SendStream,
+    recv: RecvStream,
+    decoder: FrameDecoder,
+}
+
+impl Control {
+    async fn open(conn: &Connection) -> Result<Self, ClientError> {
+        let (mut send, recv) = conn.open_bi().await?;
+        send.write_all(&[CONTROL_STREAM]).await?;
+        Ok(Self {
+            send,
+            recv,
+            decoder: FrameDecoder::new(),
+        })
+    }
+
+    async fn send(&mut self, request_id: u64, body: Out) -> Result<(), ClientError> {
+        let mut frame = Vec::new();
+        encode_frame(
+            &pb::ClientMessage {
+                request_id,
+                body: Some(body),
+            },
+            &mut frame,
+        )?;
+        self.send.write_all(&frame).await?;
+        Ok(())
+    }
+
+    async fn recv(&mut self) -> Result<In, ClientError> {
+        let mut buf = [0u8; 4096];
+        loop {
+            if let Some(msg) = self.decoder.next::<pb::ServerMessage>()? {
+                return msg.body.ok_or(ClientError::Unexpected("empty message"));
+            }
+            match self.recv.read(&mut buf).await {
+                Ok(Some(n)) => self.decoder.push(buf.get(..n).unwrap_or_default()),
+                Ok(None) => return Err(ClientError::ConnectionLost),
+                Err(quinn::ReadError::ConnectionLost(reason)) => return Err(from_close(&reason)),
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+/// `Hello`, `DevAuth`, then the `ServerState` snapshot.
+async fn handshake(
+    conn: &Connection,
+    options: &ConnectOptions,
+) -> Result<(Control, u32, pb::ServerState), ClientError> {
+    let mut control = Control::open(conn).await?;
+    control
+        .send(
+            1,
+            Out::Hello(pb::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            }),
+        )
+        .await?;
+    match control.recv().await? {
+        In::HelloOk(_) => {}
+        In::Error(error) => return Err(server_error(error)),
+        _ => return Err(ClientError::Unexpected("expected HelloOk")),
+    }
+    control
+        .send(
+            2,
+            Out::DevAuth(pb::DevAuth {
+                dev_key: options.dev_key.clone(),
+                display_name: options.display_name.clone(),
+            }),
+        )
+        .await?;
+    let session_id = match control.recv().await? {
+        In::AuthOk(ok) => ok.session_id,
+        In::Error(error) => return Err(server_error(error)),
+        _ => return Err(ClientError::Unexpected("expected AuthOk")),
+    };
+    loop {
+        match control.recv().await? {
+            In::ServerState(state) => return Ok((control, session_id, state)),
+            // Already part of the snapshot that follows.
+            In::VoiceState(_) => {}
+            _ => return Err(ClientError::Unexpected("expected ServerState")),
+        }
+    }
+}
+
+/// Opens connections to one server: endpoint, TLS configuration and options.
+struct Dialer {
+    endpoint: Endpoint,
+    verifier: Arc<Verifier>,
+    options: ConnectOptions,
+    server_name: String,
+}
+
+impl Dialer {
+    async fn new(options: ConnectOptions) -> Result<Self, ClientError> {
+        let host = split_host(&options.server)
+            .ok_or_else(|| ClientError::Address(options.server.clone()))?;
+        let server_name = match &options.trust {
+            ServerTrust::WebPki { server_name } => server_name.clone(),
+            ServerTrust::Fingerprint(_) => host.to_owned(),
+        };
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier = Arc::new(Verifier::new(&options.trust, provider.clone())?);
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| ClientError::TlsConfig(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier.clone())
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let quic =
+            QuicClientConfig::try_from(tls).map_err(|e| ClientError::TlsConfig(e.to_string()))?;
+        let mut config = quinn::ClientConfig::new(Arc::new(quic));
+        config.transport_config(Arc::new(transport()));
+
+        let addr = resolve(&options.server, None).await?;
+        let bind: SocketAddr = if addr.is_ipv4() {
+            (Ipv4Addr::UNSPECIFIED, 0).into()
+        } else {
+            (Ipv6Addr::UNSPECIFIED, 0).into()
+        };
+        let mut endpoint = Endpoint::client(bind).map_err(ClientError::Endpoint)?;
+        endpoint.set_default_client_config(config);
+        Ok(Self {
+            endpoint,
+            verifier,
+            options,
+            server_name,
+        })
+    }
+
+    /// One attempt. On success `State` has been sent, before any other event of the new
+    /// connection.
+    async fn dial(&self, events: &mpsc::Sender<ClientEvent>) -> Result<Arc<Session>, ClientError> {
+        let ipv4 = self.endpoint.local_addr().map_or(true, |a| a.is_ipv4());
+        let addr = resolve(&self.options.server, Some(ipv4)).await?;
+        self.verifier.take_failure();
+        let connecting = self.endpoint.connect(addr, &self.server_name)?;
+        let conn = match tokio::time::timeout(CONNECT_TIMEOUT, connecting).await {
+            Err(_) => return Err(ClientError::Timeout),
+            Ok(Err(e)) => {
+                return Err(self
+                    .verifier
+                    .take_failure()
+                    .map_or(ClientError::Connection(e), ClientError::from));
+            }
+            Ok(Ok(conn)) => conn,
+        };
+        let (control, session_id, state) =
+            match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&conn, &self.options)).await {
+                Ok(Ok(done)) => done,
+                Ok(Err(e)) => {
+                    let e = match (e, conn.close_reason()) {
+                        (ClientError::ConnectionLost, Some(reason)) => from_close(&reason),
+                        (e, _) => e,
+                    };
+                    conn.close(CLOSE_NORMAL, b"handshake failed");
+                    return Err(e);
+                }
+                Err(_) => {
+                    conn.close(CLOSE_NORMAL, b"handshake timed out");
+                    return Err(ClientError::Timeout);
+                }
+            };
+        let _ = events.send(ClientEvent::State(state)).await;
+        Ok(Session::start(conn, control, session_id, events.clone()))
+    }
+}
+
+/// First address of `server`; with `ipv4`, the first one of that family.
+async fn resolve(server: &str, ipv4: Option<bool>) -> Result<SocketAddr, ClientError> {
+    let resolve_error = |source| ClientError::Resolve {
+        server: server.to_owned(),
+        source,
+    };
+    tokio::net::lookup_host(server)
+        .await
+        .map_err(resolve_error)?
+        .find(|a| ipv4.is_none_or(|v4| a.is_ipv4() == v4))
+        .ok_or_else(|| {
+            resolve_error(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no usable address",
+            ))
+        })
+}
+
+// ---------------------------------------------------------------- one connection
+
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<In>>>>;
+
+/// An authenticated connection and its reader tasks.
+struct Session {
+    conn: Connection,
+    session_id: u32,
+    send: tokio::sync::Mutex<SendStream>,
+    pending: Pending,
+    next_request_id: AtomicU64,
+    tasks: [JoinHandle<()>; 2],
+}
+
+impl Session {
+    fn start(
+        conn: Connection,
+        control: Control,
+        session_id: u32,
+        events: mpsc::Sender<ClientEvent>,
+    ) -> Arc<Self> {
+        let Control {
+            send,
+            recv,
+            decoder,
+        } = control;
+        let pending = Pending::default();
+        let tasks = [
+            tokio::spawn(read_control(
+                conn.clone(),
+                recv,
+                decoder,
+                pending.clone(),
+                events.clone(),
+            )),
+            tokio::spawn(read_voice(conn.clone(), events)),
+        ];
+        Arc::new(Self {
+            conn,
+            session_id,
+            send: tokio::sync::Mutex::new(send),
+            pending,
+            // 1 and 2 were used by the handshake.
+            next_request_id: AtomicU64::new(3),
+            tasks,
+        })
+    }
+
+    /// Stops forwarding events from this connection.
+    fn stop(&self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+
+    async fn request(&self, body: Out) -> Result<In, ClientError> {
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        lock(&self.pending).insert(request_id, tx);
+        let result = self.exchange(request_id, body, rx).await;
+        lock(&self.pending).remove(&request_id);
+        result
+    }
+
+    async fn exchange(
+        &self,
+        request_id: u64,
+        body: Out,
+        reply: oneshot::Receiver<In>,
+    ) -> Result<In, ClientError> {
+        let mut frame = Vec::new();
+        encode_frame(
+            &pb::ClientMessage {
+                request_id,
+                body: Some(body),
+            },
+            &mut frame,
+        )?;
+        self.send.lock().await.write_all(&frame).await?;
+        tokio::select! {
+            reply = reply => reply.map_err(|_| ClientError::ConnectionLost),
+            _ = self.conn.closed() => Err(ClientError::ConnectionLost),
+            _ = tokio::time::sleep(REPLY_TIMEOUT) => Err(ClientError::Timeout),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Routes replies to their request and forwards server events.
+async fn read_control(
+    conn: Connection,
+    mut recv: RecvStream,
+    mut decoder: FrameDecoder,
+    pending: Pending,
+    events: mpsc::Sender<ClientEvent>,
+) {
+    let mut buf = vec![0u8; 4096];
+    loop {
+        loop {
+            let msg = match decoder.next::<pb::ServerMessage>() {
+                Ok(Some(msg)) => msg,
+                Ok(None) => break,
+                Err(error) => {
+                    warn!(%error, "invalid control frame from the server");
+                    conn.close(CLOSE_PROTOCOL_ERROR, b"invalid control frame");
+                    return;
+                }
+            };
+            let Some(body) = msg.body else { continue };
+            if msg.request_id != 0 {
+                let waiter = lock(&pending).remove(&msg.request_id);
+                if let Some(waiter) = waiter {
+                    let _ = waiter.send(body);
+                }
+                continue;
+            }
+            let event = match body {
+                In::ServerState(state) => ClientEvent::State(state),
+                In::VoiceState(state) => ClientEvent::Member(state),
+                _ => continue,
+            };
+            let _ = events.send(event).await;
+        }
+        match recv.read(&mut buf).await {
+            Ok(Some(n)) => decoder.push(buf.get(..n).unwrap_or_default()),
+            Ok(None) | Err(_) => return,
+        }
+    }
+}
+
+/// Forwards relayed voice; drops invalid datagrams and those the application has no room for.
+async fn read_voice(conn: Connection, events: mpsc::Sender<ClientEvent>) {
+    while let Ok(datagram) = conn.read_datagram().await {
+        let (header, speaker, offset) = match decode_server_voice(&datagram) {
+            Ok((header, speaker, payload)) => (header, speaker, datagram.len() - payload.len()),
+            Err(error) => {
+                debug!(%error, "invalid voice datagram dropped");
+                continue;
+            }
+        };
+        let event = ClientEvent::Voice {
+            speaker,
+            header,
+            payload: datagram.slice(offset..),
+        };
+        match events.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => debug!("event queue full, voice dropped"),
+            Err(mpsc::error::TrySendError::Closed(_)) => return,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- client
+
+struct Shared {
+    live: Mutex<Option<Arc<Session>>>,
+    /// Voice channel to rejoin after a reconnection.
+    channel: Mutex<Option<u64>>,
+    closing: AtomicBool,
+}
+
+/// A connection to a vocal server that reconnects by itself.
+pub struct Client {
+    shared: Arc<Shared>,
+    endpoint: Endpoint,
+    supervisor: JoinHandle<()>,
+}
+
+impl Client {
+    /// Connects and authenticates. A failure here is returned as is, without retrying;
+    /// reconnection starts only once connected.
+    pub async fn connect(
+        options: ConnectOptions,
+    ) -> Result<(Client, mpsc::Receiver<ClientEvent>), ClientError> {
+        let dialer = Dialer::new(options).await?;
+        let (events, receiver) = mpsc::channel(EVENT_QUEUE);
+        let session = dialer.dial(&events).await?;
+        info!(session_id = session.session_id, "connected");
+        let shared = Arc::new(Shared {
+            live: Mutex::new(Some(session.clone())),
+            channel: Mutex::new(None),
+            closing: AtomicBool::new(false),
+        });
+        let endpoint = dialer.endpoint.clone();
+        let supervisor = tokio::spawn(supervise(dialer, shared.clone(), session, events));
+        Ok((
+            Client {
+                shared,
+                endpoint,
+                supervisor,
+            },
+            receiver,
+        ))
+    }
+
+    /// Current session id (the speaker id others see), `None` while reconnecting.
+    pub fn session_id(&self) -> Option<u32> {
+        lock(&self.shared.live).as_ref().map(|s| s.session_id)
+    }
+
+    fn live(&self) -> Result<Arc<Session>, ClientError> {
+        lock(&self.shared.live)
+            .clone()
+            .ok_or(ClientError::NotConnected)
+    }
+
+    /// Joins a voice channel; it is joined again after a reconnection.
+    pub async fn join(&self, channel_id: u64) -> Result<(), ClientError> {
+        let session = self.live()?;
+        expect_ok(
+            session
+                .request(Out::JoinVoice(pb::JoinVoice { channel_id }))
+                .await?,
+        )?;
+        *lock(&self.shared.channel) = Some(channel_id);
+        Ok(())
+    }
+
+    /// Leaves the voice channel.
+    pub async fn leave(&self) -> Result<(), ClientError> {
+        let session = self.live()?;
+        expect_ok(session.request(Out::LeaveVoice(pb::LeaveVoice {})).await?)?;
+        *lock(&self.shared.channel) = None;
+        Ok(())
+    }
+
+    /// Sends one voice packet. Never queued: `NotConnected` while reconnecting.
+    pub fn send_voice(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
+        let mut datagram = Vec::with_capacity(8 + payload.len());
+        encode_client_voice(header, payload, &mut datagram)?;
+        let conn = lock(&self.shared.live)
+            .as_ref()
+            .map(|s| s.conn.clone())
+            .ok_or(ClientError::NotConnected)?;
+        conn.send_datagram(Bytes::from(datagram))?;
+        Ok(())
+    }
+
+    /// Closes the connection and stops reconnecting. The event channel then closes.
+    pub async fn close(self) {
+        self.shut();
+        self.endpoint.close(CLOSE_NORMAL, b"client closing");
+        let _ = tokio::time::timeout(CLOSE_WAIT, self.endpoint.wait_idle()).await;
+    }
+
+    fn shut(&self) {
+        self.shared.closing.store(true, Ordering::SeqCst);
+        self.supervisor.abort();
+        if let Some(session) = lock(&self.shared.live).take() {
+            session.conn.close(CLOSE_NORMAL, b"client closing");
+            session.stop();
+        }
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.shut();
+    }
+}
+
+/// Watches the connection and reconnects until a final error or [`Client::close`].
+async fn supervise(
+    dialer: Dialer,
+    shared: Arc<Shared>,
+    mut session: Arc<Session>,
+    events: mpsc::Sender<ClientEvent>,
+) {
+    loop {
+        let reason = session.conn.closed().await;
+        lock(&shared.live).take();
+        session.stop();
+        if shared.closing.load(Ordering::SeqCst) {
+            return;
+        }
+        let error = from_close(&reason);
+        if error.is_final() {
+            warn!(%error, "disconnected");
+            let _ = events.send(ClientEvent::Disconnected(error)).await;
+            return;
+        }
+        info!(%reason, "connection lost, reconnecting");
+        let _ = events.send(ClientEvent::Reconnecting).await;
+        session = match reconnect(&dialer, &shared, &events).await {
+            Some(session) => session,
+            None => return,
+        };
+    }
+}
+
+/// Attempts on the backoff schedule; `None` after a final error.
+async fn reconnect(
+    dialer: &Dialer,
+    shared: &Shared,
+    events: &mpsc::Sender<ClientEvent>,
+) -> Option<Arc<Session>> {
+    let mut attempt = 0usize;
+    loop {
+        tokio::time::sleep(backoff(attempt, random_jitter())).await;
+        attempt = attempt.saturating_add(1);
+        let session = match dialer.dial(events).await {
+            Ok(session) => session,
+            Err(error) if error.is_final() => {
+                warn!(%error, "reconnection refused");
+                let _ = events.send(ClientEvent::Disconnected(error)).await;
+                return None;
+            }
+            Err(error) => {
+                debug!(%error, attempt, "reconnection attempt failed");
+                continue;
+            }
+        };
+        let channel = *lock(&shared.channel);
+        if let Some(channel_id) = channel {
+            let rejoin = session
+                .request(Out::JoinVoice(pb::JoinVoice { channel_id }))
+                .await
+                .and_then(expect_ok);
+            match rejoin {
+                Ok(()) => {}
+                Err(ClientError::Server { code, message }) => {
+                    warn!(
+                        channel_id,
+                        ?code,
+                        message,
+                        "cannot rejoin the voice channel"
+                    );
+                    *lock(&shared.channel) = None;
+                }
+                Err(error) => {
+                    debug!(%error, "rejoin failed");
+                    session.conn.close(CLOSE_NORMAL, b"rejoin failed");
+                    session.stop();
+                    continue;
+                }
+            }
+        }
+        info!(session_id = session.session_id, "reconnected");
+        *lock(&shared.live) = Some(session.clone());
+        let _ = events.send(ClientEvent::Reconnected).await;
+        return Some(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_follows_spec() {
+        let secs = |attempt, jitter| backoff(attempt, jitter).as_secs_f64();
+        let expected = [0.5, 1.0, 2.0, 4.0, 8.0, 10.0, 10.0];
+        for (attempt, base) in expected.into_iter().enumerate() {
+            assert!(
+                (secs(attempt, 0.0) - base).abs() < 1e-9,
+                "attempt {attempt}"
+            );
+            assert!((secs(attempt, -1.0) - base * 0.8).abs() < 1e-9);
+            assert!((secs(attempt, 1.0) - base * 1.2).abs() < 1e-9);
+        }
+        assert_eq!(backoff(1000, 5.0), backoff(1000, 1.0));
+    }
+
+    #[test]
+    fn jitter_stays_in_range() {
+        for _ in 0..1000 {
+            let j = random_jitter();
+            assert!((-1.0..=1.0).contains(&j), "{j}");
+        }
+    }
+
+    #[test]
+    fn host_is_split_from_port() {
+        assert_eq!(split_host("127.0.0.1:4433"), Some("127.0.0.1"));
+        assert_eq!(split_host("[2001:db8::1]:4433"), Some("2001:db8::1"));
+        assert_eq!(
+            split_host("vocal.example.org:4433"),
+            Some("vocal.example.org")
+        );
+        assert_eq!(split_host("vocal.example.org"), None);
+        assert_eq!(split_host(":4433"), None);
+        assert_eq!(split_host("vocal.example.org:http"), None);
+    }
+}
