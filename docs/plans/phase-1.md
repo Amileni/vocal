@@ -117,19 +117,19 @@ impl Router {
 impl RateWindow { pub fn allow(&mut self, now: Instant) -> bool; }   // 250 per sliding second
 ```
 
-- [ ] `rate_window_drops_251st_packet`.
-- [ ] `relays_only_within_channel`: A and B in channel 1, C in channel 2; only B receives A.
-- [ ] `speaker_id_comes_from_connection`.
-- [ ] `deafened_member_receives_nothing`; `muted` sender not relayed.
-- [ ] `invalid_datagram_is_dropped_connection_kept`.
-- [ ] `disconnect_notifies_others`: `VoiceState` with `connected = false`.
-- [ ] Every 60 s the server logs the p50 and p99 relay time (datagram read → sent to the
+- [x] `rate_window_drops_251st_packet`.
+- [x] `relays_only_within_channel`: A and B in channel 1, C in channel 2; only B receives A.
+- [x] `speaker_id_comes_from_connection`.
+- [x] `deafened_member_receives_nothing`; `muted` sender not relayed.
+- [x] `invalid_datagram_is_dropped_connection_kept`.
+- [x] `disconnect_notifies_others`: `VoiceState` with `connected = false`.
+- [x] Every 60 s the server logs the p50 and p99 relay time (datagram read → sent to the
       recipients).
 
 Running without Docker (same task as above):
 
-- [ ] `config.example.toml` and `contrib/vocal-server.service`.
-- [ ] Test `binary_starts_from_example_config`: the binary starts outside a container and
+- [x] `config.example.toml` and `contrib/vocal-server.service`.
+- [x] Test `binary_starts_from_example_config`: the binary starts outside a container and
       stops cleanly.
 
 ## T1.5 Opus codec
