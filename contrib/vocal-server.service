@@ -1,0 +1,61 @@
+# systemd unit for vocal-server without Docker.
+#
+# Install:
+#   sudo useradd --system --home-dir /var/lib/vocal --shell /usr/sbin/nologin vocal
+#   sudo install -m 0755 vocal-server /usr/local/bin/vocal-server
+#   sudo install -d -m 0750 -o root -g vocal /etc/vocal
+#   sudo install -m 0640 -o root -g vocal config.example.toml /etc/vocal/config.toml
+#   (set data_dir = "/var/lib/vocal" in /etc/vocal/config.toml)
+#   sudo install -m 0644 contrib/vocal-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now vocal-server
+# Logs: journalctl -u vocal-server (the certificate fingerprint is logged at startup).
+
+[Unit]
+Description=vocal voice chat server
+Documentation=https://github.com/Amileni/vocal
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=vocal
+Group=vocal
+ExecStart=/usr/local/bin/vocal-server --config /etc/vocal/config.toml
+Restart=on-failure
+RestartSec=2s
+# SIGTERM stops the server cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+
+# /var/lib/vocal, owned by the vocal user: the only writable place.
+StateDirectory=vocal
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/vocal
+
+# Hardening: no privileges are needed (port 4433 is above 1024).
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

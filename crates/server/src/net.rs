@@ -13,6 +13,10 @@ use crate::tls::ServerCert;
 
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Voice datagrams waiting to be sent; the oldest are dropped first (`03-protocol.md`).
+const DATAGRAM_SEND_BUFFER: usize = 16 * 1024;
+/// Voice datagrams received but not yet read by the relay.
+const DATAGRAM_RECEIVE_BUFFER: usize = 64 * 1024;
 /// Control stream plus later file streams (phase 3).
 const MAX_BIDI_STREAMS: u32 = 16;
 
@@ -29,7 +33,9 @@ pub(crate) fn server_config(cert: ServerCert) -> anyhow::Result<quinn::ServerCon
         .keep_alive_interval(Some(KEEP_ALIVE))
         .max_idle_timeout(Some(IDLE_TIMEOUT.try_into()?))
         .max_concurrent_bidi_streams(VarInt::from_u32(MAX_BIDI_STREAMS))
-        .max_concurrent_uni_streams(VarInt::from_u32(0));
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
+        .datagram_send_buffer_size(DATAGRAM_SEND_BUFFER)
+        .datagram_receive_buffer_size(Some(DATAGRAM_RECEIVE_BUFFER));
 
     let mut config = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
     config.transport_config(Arc::new(transport));

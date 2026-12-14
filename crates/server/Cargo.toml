@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 aws-lc-rs.workspace = true
 prost.workspace = true
 quinn.workspace = true

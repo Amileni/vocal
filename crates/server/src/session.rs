@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use quinn::{Connection, Incoming, ReadError, RecvStream, SendStream, VarInt, WriteError};
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, timeout, timeout_at};
 use tracing::{debug, info};
@@ -12,6 +13,8 @@ use vocal_protocol::pb::{self, client_message::Body as In, server_message::Body 
 use vocal_protocol::{FrameDecoder, PROTOCOL_VERSION, ProtocolError, encode_frame};
 
 use crate::ServerOptions;
+use crate::relay::{self, RelayStats};
+use crate::router::Router;
 
 /// Concurrent connections that have not authenticated yet (`docs/spec/06-security.md`).
 pub(crate) const MAX_UNAUTHENTICATED: usize = 20;
@@ -23,6 +26,7 @@ pub(crate) const CLOSE_AUTH_FAILED: VarInt = VarInt::from_u32(2);
 pub(crate) const CLOSE_AUTH_TIMEOUT: VarInt = VarInt::from_u32(3);
 pub(crate) const CLOSE_UNSUPPORTED_VERSION: VarInt = VarInt::from_u32(4);
 pub(crate) const CLOSE_SHUTDOWN: VarInt = VarInt::from_u32(5);
+pub(crate) const CLOSE_TOO_SLOW: VarInt = VarInt::from_u32(6);
 
 /// Stream reset code for stream types that are unknown or not accepted.
 const STREAM_REJECTED: VarInt = VarInt::from_u32(1);
@@ -30,6 +34,9 @@ const STREAM_CONTROL: u8 = 0x01;
 const CONTROL_PRIORITY: i32 = 10;
 /// How long a refusal waits for the peer to receive the `Error` message before closing.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// Server events waiting to be written on one control stream; a client that lets it fill up
+/// is disconnected.
+const OUTBOUND_QUEUE: usize = 256;
 
 /// Phase 1: everything is allowed (`docs/spec/03-protocol.md`). Bits 0 to 11.
 const ALL_PERMISSIONS: u32 = (1 << 12) - 1;
@@ -46,6 +53,7 @@ const CHANNELS: [(u64, &str, pb::AudioProfile); 5] = [
 /// State shared by every connection.
 pub(crate) struct Shared {
     pub unauthenticated: Arc<Semaphore>,
+    pub relay_stats: RelayStats,
     dev_key: String,
     options: ServerOptions,
     state: Mutex<State>,
@@ -55,16 +63,62 @@ pub(crate) struct Shared {
 struct State {
     next_session_id: u32,
     members: BTreeMap<u32, Member>,
+    router: Router,
 }
 
 struct Member {
     display_name: String,
+    muted: bool,
+    deafened: bool,
+    conn: Connection,
+    outbound: mpsc::Sender<pb::ServerMessage>,
+}
+
+impl State {
+    fn voice_state(&self, session_id: u32, member: &Member, connected: bool) -> pb::VoiceState {
+        pb::VoiceState {
+            session_id,
+            user_id: session_id.into(),
+            display_name: member.display_name.clone(),
+            channel_id: self.router.channel_of(session_id).unwrap_or(0),
+            muted: member.muted,
+            deafened: member.deafened,
+            connected,
+            badges: Vec::new(),
+        }
+    }
+
+    /// Queues an event for every member but `except`. A member whose queue is full is
+    /// disconnected rather than allowed to hold memory.
+    fn broadcast(&self, event: pb::VoiceState, except: Option<u32>) {
+        let msg = pb::ServerMessage {
+            request_id: 0,
+            body: Some(Out::VoiceState(event)),
+        };
+        for (&id, member) in &self.members {
+            if Some(id) == except {
+                continue;
+            }
+            if let Err(TrySendError::Full(_)) = member.outbound.try_send(msg.clone()) {
+                debug!(session = id, "control queue full");
+                member.conn.close(CLOSE_TOO_SLOW, b"control queue full");
+            }
+        }
+    }
+
+    /// Broadcasts the current voice state of `session_id` to everyone, itself included.
+    fn announce(&self, session_id: u32) {
+        if let Some(member) = self.members.get(&session_id) {
+            self.broadcast(self.voice_state(session_id, member, true), None);
+        }
+    }
 }
 
 impl Shared {
     pub(crate) fn new(dev_key: String, options: ServerOptions) -> Self {
         Self {
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
+            relay_stats: RelayStats::new(),
             dev_key,
             options,
             state: Mutex::new(State::default()),
@@ -76,7 +130,13 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn register(self: &Arc<Self>, display_name: String) -> SessionGuard {
+    /// Adds an authenticated session and tells the others about it.
+    fn register(
+        self: &Arc<Self>,
+        display_name: String,
+        conn: Connection,
+        outbound: mpsc::Sender<pb::ServerMessage>,
+    ) -> SessionGuard {
         let mut state = self.state();
         let id = loop {
             state.next_session_id = state.next_session_id.wrapping_add(1).max(1);
@@ -85,7 +145,15 @@ impl Shared {
                 break id;
             }
         };
-        state.members.insert(id, Member { display_name });
+        let member = Member {
+            display_name,
+            muted: false,
+            deafened: false,
+            conn,
+            outbound,
+        };
+        state.broadcast(state.voice_state(id, &member, true), None);
+        state.members.insert(id, member);
         SessionGuard {
             shared: self.clone(),
             id,
@@ -105,26 +173,65 @@ impl Shared {
                 my_permissions: ALL_PERMISSIONS,
             })
             .collect();
-        let members = self
-            .state()
+        let state = self.state();
+        let members = state
             .members
             .iter()
-            .map(|(&session_id, member)| pb::VoiceState {
-                session_id,
-                user_id: session_id.into(),
-                display_name: member.display_name.clone(),
-                channel_id: 0,
-                muted: false,
-                deafened: false,
-                connected: true,
-                badges: Vec::new(),
-            })
+            .map(|(&id, member)| state.voice_state(id, member, true))
             .collect();
         pb::ServerState { channels, members }
     }
+
+    /// Returns `false` for an unknown channel.
+    fn join(&self, session: u32, channel: u64) -> bool {
+        if !CHANNELS.iter().any(|&(id, _, _)| id == channel) {
+            return false;
+        }
+        let mut state = self.state();
+        state.router.join(session, channel);
+        state.announce(session);
+        true
+    }
+
+    fn leave(&self, session: u32) {
+        let mut state = self.state();
+        state.router.leave(session);
+        state.announce(session);
+    }
+
+    fn set_voice_state(&self, session: u32, muted: bool, deafened: bool) {
+        let mut guard = self.state();
+        let state = &mut *guard;
+        if let Some(member) = state.members.get_mut(&session) {
+            member.muted = muted;
+            member.deafened = deafened;
+            state.router.set_deafened(session, deafened);
+        }
+        state.announce(session);
+    }
+
+    /// Fills `targets` with the connections that must receive `sender`'s voice. Returns
+    /// `false` (and leaves `targets` empty) if the sender may not speak: outside a channel or
+    /// muted. Every member has `SPEAK` in phase 1.
+    pub(crate) fn voice_targets(&self, sender: u32, targets: &mut Vec<Connection>) -> bool {
+        targets.clear();
+        let state = self.state();
+        let Some(member) = state.members.get(&sender) else {
+            return false;
+        };
+        if member.muted || state.router.channel_of(sender).is_none() {
+            return false;
+        }
+        for id in state.router.recipients(sender).iter() {
+            if let Some(recipient) = state.members.get(id) {
+                targets.push(recipient.conn.clone());
+            }
+        }
+        true
+    }
 }
 
-/// Removes the session from the shared state when the connection ends.
+/// Removes the session from the shared state when the connection ends, and tells the others.
 struct SessionGuard {
     shared: Arc<Shared>,
     id: u32,
@@ -132,7 +239,13 @@ struct SessionGuard {
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        self.shared.state().members.remove(&self.id);
+        let mut guard = self.shared.state();
+        let state = &mut *guard;
+        let Some(member) = state.members.remove(&self.id) else {
+            return;
+        };
+        state.router.forget(self.id);
+        state.broadcast(state.voice_state(self.id, &member, false), None);
     }
 }
 
@@ -153,8 +266,9 @@ pub(crate) async fn run(incoming: Incoming, slot: OwnedSemaphorePermit, shared: 
         }
     };
 
+    let (outbound_tx, mut outbound) = mpsc::channel(OUTBOUND_QUEUE);
     let (mut control, session) =
-        match timeout_at(deadline, authenticate(&conn, &shared, slot)).await {
+        match timeout_at(deadline, authenticate(&conn, &shared, slot, outbound_tx)).await {
             Ok(Ok(authenticated)) => authenticated,
             Ok(Err(rejection)) => {
                 rejection.apply(&conn).await;
@@ -167,8 +281,11 @@ pub(crate) async fn run(incoming: Incoming, slot: OwnedSemaphorePermit, shared: 
             }
         };
     info!(session = session.id, %remote, "session authenticated");
+    let relay = tokio::spawn(relay::run(conn.clone(), session.id, shared.clone()));
 
-    match serve(&conn, &mut control).await {
+    let result = serve(&conn, &mut control, session.id, &shared, &mut outbound).await;
+    relay.abort();
+    match result {
         Ok(()) => conn.close(CLOSE_NORMAL, b"control stream closed"),
         Err(Fail::Protocol(reason)) => {
             debug!(session = session.id, reason, "protocol error");
@@ -185,6 +302,7 @@ async fn authenticate(
     conn: &Connection,
     shared: &Arc<Shared>,
     slot: OwnedSemaphorePermit,
+    outbound: mpsc::Sender<pb::ServerMessage>,
 ) -> Result<(Control, SessionGuard), Rejection> {
     let mut control = accept_control(conn).await?;
 
@@ -239,7 +357,7 @@ async fn authenticate(
         ));
     }
 
-    let session = shared.register(auth.display_name);
+    let session = shared.register(auth.display_name, conn.clone(), outbound);
     drop(slot);
     control
         .send(
@@ -258,8 +376,15 @@ async fn authenticate(
     Ok((control, session))
 }
 
-/// Authenticated session: answers control messages until the stream or connection ends.
-async fn serve(conn: &Connection, control: &mut Control) -> Result<(), Fail> {
+/// Authenticated session: answers control messages and forwards server events until the
+/// stream or connection ends.
+async fn serve(
+    conn: &Connection,
+    control: &mut Control,
+    session: u32,
+    shared: &Shared,
+    outbound: &mut mpsc::Receiver<pb::ServerMessage>,
+) -> Result<(), Fail> {
     loop {
         tokio::select! {
             stream = conn.accept_bi() => {
@@ -267,22 +392,43 @@ async fn serve(conn: &Connection, control: &mut Control) -> Result<(), Fail> {
                 let (send, recv) = stream.map_err(|_| Fail::Lost)?;
                 reject_stream(send, recv);
             }
+            Some(event) = outbound.recv() => control.send_message(&event).await?,
             msg = control.next() => {
                 let Some(msg) = msg? else {
                     return Ok(());
                 };
-                let reply = match msg.body {
-                    Some(In::Ping(ping)) => Out::Pong(pb::Pong {
-                        client_time_ms: ping.client_time_ms,
-                    }),
-                    Some(In::Hello(_) | In::DevAuth(_) | In::PasswordAuth(_) | In::TokenAuth(_)) => {
-                        error(pb::ErrorCode::BadRequest, "already authenticated")
-                    }
-                    _ => error(pb::ErrorCode::BadRequest, "not supported"),
-                };
+                let reply = handle(msg.body, session, shared);
                 control.send(msg.request_id, reply).await?;
             }
         }
+    }
+}
+
+/// Reply to one control message of an authenticated session.
+fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
+    match body {
+        Some(In::Ping(ping)) => Out::Pong(pb::Pong {
+            client_time_ms: ping.client_time_ms,
+        }),
+        Some(In::JoinVoice(join)) => {
+            if shared.join(session, join.channel_id) {
+                Out::Ok(pb::Ok {})
+            } else {
+                error(pb::ErrorCode::NotFound, "unknown channel")
+            }
+        }
+        Some(In::LeaveVoice(_)) => {
+            shared.leave(session);
+            Out::Ok(pb::Ok {})
+        }
+        Some(In::SetVoiceState(state)) => {
+            shared.set_voice_state(session, state.muted, state.deafened);
+            Out::Ok(pb::Ok {})
+        }
+        Some(In::Hello(_) | In::DevAuth(_) | In::PasswordAuth(_) | In::TokenAuth(_)) => {
+            error(pb::ErrorCode::BadRequest, "already authenticated")
+        }
+        _ => error(pb::ErrorCode::BadRequest, "not supported"),
     }
 }
 
@@ -459,8 +605,12 @@ impl Control {
             request_id,
             body: Some(body),
         };
+        self.send_message(&msg).await
+    }
+
+    async fn send_message(&mut self, msg: &pb::ServerMessage) -> Result<(), Fail> {
         self.write_buf.clear();
-        encode_frame(&msg, &mut self.write_buf)?;
+        encode_frame(msg, &mut self.write_buf)?;
         self.send.write_all(&self.write_buf).await?;
         Ok(())
     }
