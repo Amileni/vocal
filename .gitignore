@@ -1,0 +1,8 @@
+target/
+data/
+.env*
+*.pem
+*.key
+*.crt
+*.db*
+config.toml
