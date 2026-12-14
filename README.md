@@ -3,8 +3,9 @@
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
 Status: phase 1 in progress. The server accepts QUIC connections with development
-authentication and relays voice within channels (T1.4). `vocal-cli` sends and records voice
-through WAV files (T1.8), on Linux and Windows; live audio on Windows comes next (T1.9).
+authentication and relays voice within channels (T1.4). `vocal-cli` talks through the
+microphone and speakers on Windows (T1.9), and sends and records WAV files on Linux and Windows
+(T1.8).
 
 ## Trying `vocal-cli`
 
@@ -19,8 +20,12 @@ vocal-cli --server vocal.example.org:4433 --name alice join 1 --input speech.wav
 ```
 
 The fingerprint is remembered after the first connection. `--input` takes a 48 kHz WAV file
-(mono or stereo); `--output` writes what is heard until Ctrl-C. `vocal-cli --help` lists the
-options.
+(mono or stereo); `--output` writes what is heard until Ctrl-C.
+
+On Windows, without `--input` and `--output`, `vocal-cli` uses the default microphone and
+speakers. `vocal-cli --list-devices` shows the devices; `join` takes `--input-device` and
+`--output-device` (a name or a unique part of it), `--exclusive` for WASAPI exclusive mode,
+and `--backend cpal` to bypass WASAPI. `vocal-cli --help` lists the options.
 
 ## Running the server
 
