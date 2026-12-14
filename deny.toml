@@ -20,6 +20,8 @@ allow = [
     "CC0-1.0",
 ]
 confidence-threshold = 0.93
+# The allow list comes from the spec; some entries are not used yet.
+unused-allowed-license = "allow"
 
 # The workspace's own crates are AGPL-3.0-only and never published (`publish = false`).
 [licenses.private]
