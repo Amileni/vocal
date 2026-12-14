@@ -170,12 +170,12 @@ impl JitterBuffer {
 }
 ```
 
-- [ ] `reorders_packets` (0, 2, 1); `ignores_duplicates_and_late_packets`.
-- [ ] `gap_uses_next_packet_fec`; without a next packet: `Conceal` for 100 ms at most, then
+- [x] `reorders_packets` (0, 2, 1); `ignores_duplicates_and_late_packets`.
+- [x] `gap_uses_next_packet_fec`; without a next packet: `Conceal` for 100 ms at most, then
       `Silence`.
-- [ ] `end_of_talk_gives_silence`; `seq_and_timestamp_wrap`.
-- [ ] `target_grows_with_jitter`: ±40 ms simulated, target rising, never above 120 ms.
-- [ ] `clock_drift_does_not_accumulate`: sender 0.1 % faster then slower for 10 simulated
+- [x] `end_of_talk_gives_silence`; `seq_and_timestamp_wrap`.
+- [x] `target_grows_with_jitter`: ±40 ms simulated, target rising, never above 120 ms.
+- [x] `clock_drift_does_not_accumulate`: sender 0.1 % faster then slower for 10 simulated
       minutes, delay ≤ target + 2 frames.
 
 ## T1.7 Client library
