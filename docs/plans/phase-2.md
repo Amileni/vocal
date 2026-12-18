@@ -278,7 +278,7 @@ connections. CSP: `default-src 'self'`, no remote content.
 **Depends on:** T2.9, decisions D1 to D3. **Files:** `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/icons/`, `.github/workflows/release.yml`, `docs/installation.md`.
 
-- [ ] Application icon drawn as SVG, exported with `tauri icon` (D2).
+- [ ] Application icons generated from `assets/icon/vocal-1024.png` with `tauri icon` (D2).
 - [ ] NSIS installer, per-user (`currentUser`, no administrator rights), WebView2 download
       bootstrapper.
 - [ ] `tauri-plugin-updater`: checks at startup, asks before installing; public key in
@@ -313,7 +313,7 @@ D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
 | Id | Question | Proposal |
 | --- | --- | --- |
 | D1 | Final name of the application (window title, installer, Start menu) | **`vocal`**, same as the repository and crates |
-| D2 | Icon | **drawn by the agent** in T2.10 (SVG source and 1024 × 1024 PNG in the repository), shown to the owner in the PR |
+| D2 | Icon | **drawn by the agent**: `assets/icon/vocal.svg` and `vocal-1024.png` |
 | D3 | Update signing keys | **at T2.10**: owner runs `npx tauri signer generate`, keeps the private key, adds the two secrets, gives the public key |
 | D4 | How to create invitations before the phase 4 administration panel | `CreateInvite` message (field 40) and an "Invite" button for those with `MANAGE_USERS` |
 | D5 | How channels are created before phase 4 | migration creates "Lobby" (`Voice`), "Low latency" and "Music"; changes by `vocal-server channel add/rename/remove` with the server stopped |

@@ -64,5 +64,5 @@
 | 2026-12-14 | `vocal-cli` builds (T1.8) | the CI `check` job builds `vocal-cli` in release on Linux and Windows and keeps it 7 days (`vocal-cli-linux-x86_64`, `vocal-cli-windows-x86_64`); the Linux build was asked for by the owner | spec asks for the Windows one; the owner tests on both systems |
 | 2026-12-14 | Client and audio API additions (T1.8) | `VoiceSender` (send from another thread), `server_host`, `parse_fingerprint`, `ClientError::Audio`; `AudioError` gains `File`, `Format`, `Device` and is no longer `Copy`; integration test helpers move to `tests/common` | needed by the pipeline and the CLI |
 | 2026-12-18 | Application name (phase 2) | `vocal`, same as the repository | owner's choice |
-| 2026-12-18 | Application icon (phase 2) | drawn by the agent in T2.10 | owner's choice |
+| 2026-12-18 | Application icon (phase 2) | drawn by the agent before phase 2: `assets/icon/vocal.svg` (source) and `vocal-1024.png` | owner's choice |
 | 2026-12-18 | Phase 2 open choices D4 to D11 | approved as proposed in `docs/plans/phase-2.md` | owner's choice |
