@@ -144,8 +144,10 @@ async fn speak(sender: VoiceSender, epoch: Instant, start: Instant, end: Instant
         seq: 0,
         timestamp: 0,
     };
+    // Absolute deadlines: a late wake-up (about 15.6 ms timer steps on Windows) is caught up
+    // at once, so the rate stays 50 packets per second, as a sender paced by its device.
     let mut tick = tokio::time::interval_at(start, FRAME);
-    tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    tick.set_missed_tick_behavior(MissedTickBehavior::Burst);
     loop {
         if tick.tick().await >= end {
             return sent;
