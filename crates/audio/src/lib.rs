@@ -9,6 +9,8 @@ mod error;
 mod file;
 mod jitter;
 mod profile;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod reopen;
 mod resample;
 #[cfg(windows)]
 #[allow(unsafe_code)] // MMCSS registration only; see the SAFETY comments.

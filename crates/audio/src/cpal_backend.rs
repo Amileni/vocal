@@ -1,20 +1,27 @@
 //! `cpal` streams (Windows): the fallback when WASAPI cannot open a device, or `--backend cpal`.
 //!
 //! The device's default configuration is used; the converters adapt rate, channels and sample
-//! type. `cpal` follows the system default device by itself.
+//! type. `cpal` follows the system default device by itself. After a fatal error (a named
+//! device unplugged, for instance), the stream is reopened, on the default device if the named
+//! one is gone.
 
 use std::fmt;
+use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SizedSample};
+use cpal::{ErrorKind, FromSample, Sample, SizedSample};
 use rtrb::{Consumer, Producer};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::AudioError;
 use crate::device::{
     CaptureConverter, DeviceFormat, DeviceInfo, DeviceKind, PlaybackConverter, SampleFormat,
     pick_device,
 };
+use crate::reopen::{Lent, Opener, Reporter, Supervised};
+
+/// Pause between two attempts to reopen a lost device, as for WASAPI.
+const RETRY: Duration = Duration::from_millis(500);
 
 fn device_error(context: &str, error: impl fmt::Display) -> AudioError {
     AudioError::Device(format!("cpal {context}: {error}"))
@@ -90,16 +97,110 @@ fn device_format(config: &cpal::SupportedStreamConfig) -> DeviceFormat {
     }
 }
 
-/// A playing `cpal` stream; dropping it stops the stream.
-pub(crate) struct Stream {
-    _stream: cpal::Stream,
+/// The ring of a `cpal` stream.
+enum Ring {
+    Capture(Producer<f32>),
+    Playback(Consumer<f32>),
 }
 
-impl fmt::Debug for Stream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("cpal::Stream")
+/// Opens, and after a fatal error reopens, one `cpal` stream.
+struct CpalOpener {
+    kind: DeviceKind,
+    device: Option<String>,
+    channels: u16,
+}
+
+impl Opener for CpalOpener {
+    type Ring = Ring;
+    type Stream = cpal::Stream;
+    type Error = cpal::Error;
+
+    fn open(
+        &mut self,
+        reopening: bool,
+        ring: Lent<Ring>,
+        reporter: Reporter<cpal::Error>,
+    ) -> Result<cpal::Stream, AudioError> {
+        let device = match find(self.kind, self.device.as_deref()) {
+            Ok(device) => device,
+            Err(error) if reopening && self.device.is_some() => {
+                warn!(%error, "using the default device");
+                find(self.kind, None)?
+            }
+            Err(error) => return Err(error),
+        };
+        let (config, what) = match self.kind {
+            DeviceKind::Input => (
+                device
+                    .default_input_config()
+                    .map_err(|e| device_error("input configuration", e))?,
+                "microphone",
+            ),
+            DeviceKind::Output => (
+                device
+                    .default_output_config()
+                    .map_err(|e| device_error("output configuration", e))?,
+                "speakers",
+            ),
+        };
+        let format = device_format(&config);
+        let stream = match self.kind {
+            DeviceKind::Input => {
+                let converter = CaptureConverter::new(format, self.channels)?;
+                match config.sample_format() {
+                    cpal::SampleFormat::F32 => {
+                        input::<f32>(&device, &config, converter, ring, reporter)
+                    }
+                    cpal::SampleFormat::I16 => {
+                        input::<i16>(&device, &config, converter, ring, reporter)
+                    }
+                    cpal::SampleFormat::I32 => {
+                        input::<i32>(&device, &config, converter, ring, reporter)
+                    }
+                    other => {
+                        return Err(AudioError::Format(format!("cpal sample format {other}")));
+                    }
+                }
+                .map_err(|e| device_error("input stream", e))?
+            }
+            DeviceKind::Output => {
+                let converter = PlaybackConverter::new(format, self.channels)?;
+                match config.sample_format() {
+                    cpal::SampleFormat::F32 => {
+                        output::<f32>(&device, &config, converter, ring, reporter)
+                    }
+                    cpal::SampleFormat::I16 => {
+                        output::<i16>(&device, &config, converter, ring, reporter)
+                    }
+                    cpal::SampleFormat::I32 => {
+                        output::<i32>(&device, &config, converter, ring, reporter)
+                    }
+                    other => {
+                        return Err(AudioError::Format(format!("cpal sample format {other}")));
+                    }
+                }
+                .map_err(|e| device_error("output stream", e))?
+            }
+        };
+        stream.play().map_err(|e| device_error("start", e))?;
+        let action = if reopening { "reopened" } else { "opened" };
+        info!(device = %name(&device), rate = config.sample_rate(), channels = config.channels(),
+            "{what} {action} with cpal");
+        Ok(stream)
+    }
+
+    /// Glitches and automatic rerouting to the new default device leave the stream running.
+    fn is_fatal(error: &cpal::Error) -> bool {
+        !matches!(
+            error.kind(),
+            ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+        )
     }
 }
+
+/// A playing `cpal` stream, reopened after a fatal error; dropping it stops the stream.
+#[derive(Debug)]
+pub(crate) struct Stream(#[allow(dead_code)] Supervised<cpal::Error>);
 
 impl Stream {
     /// Opens the microphone.
@@ -108,24 +209,12 @@ impl Stream {
         channels: u16,
         sink: Producer<f32>,
     ) -> Result<Stream, AudioError> {
-        let device = find(DeviceKind::Input, device)?;
-        let config = device
-            .default_input_config()
-            .map_err(|e| device_error("input configuration", e))?;
-        let converter = CaptureConverter::new(device_format(&config), channels)?;
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => input::<f32>(&device, &config, converter, sink),
-            cpal::SampleFormat::I16 => input::<i16>(&device, &config, converter, sink),
-            cpal::SampleFormat::I32 => input::<i32>(&device, &config, converter, sink),
-            other => {
-                return Err(AudioError::Format(format!("cpal sample format {other}")));
-            }
-        }
-        .map_err(|e| device_error("input stream", e))?;
-        stream.play().map_err(|e| device_error("start", e))?;
-        info!(device = %name(&device), rate = config.sample_rate(), channels = config.channels(),
-            "microphone opened with cpal");
-        Ok(Stream { _stream: stream })
+        let opener = CpalOpener {
+            kind: DeviceKind::Input,
+            device: device.map(str::to_owned),
+            channels,
+        };
+        Supervised::start("vocal-cpal-capture", opener, Ring::Capture(sink), RETRY).map(Stream)
     }
 
     /// Opens the speakers.
@@ -134,24 +223,12 @@ impl Stream {
         channels: u16,
         source: Consumer<f32>,
     ) -> Result<Stream, AudioError> {
-        let device = find(DeviceKind::Output, device)?;
-        let config = device
-            .default_output_config()
-            .map_err(|e| device_error("output configuration", e))?;
-        let converter = PlaybackConverter::new(device_format(&config), channels)?;
-        let stream = match config.sample_format() {
-            cpal::SampleFormat::F32 => output::<f32>(&device, &config, converter, source),
-            cpal::SampleFormat::I16 => output::<i16>(&device, &config, converter, source),
-            cpal::SampleFormat::I32 => output::<i32>(&device, &config, converter, source),
-            other => {
-                return Err(AudioError::Format(format!("cpal sample format {other}")));
-            }
-        }
-        .map_err(|e| device_error("output stream", e))?;
-        stream.play().map_err(|e| device_error("start", e))?;
-        info!(device = %name(&device), rate = config.sample_rate(), channels = config.channels(),
-            "speakers opened with cpal");
-        Ok(Stream { _stream: stream })
+        let opener = CpalOpener {
+            kind: DeviceKind::Output,
+            device: device.map(str::to_owned),
+            channels,
+        };
+        Supervised::start("vocal-cpal-playback", opener, Ring::Playback(source), RETRY).map(Stream)
     }
 }
 
@@ -159,7 +236,8 @@ fn input<T>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     mut converter: CaptureConverter,
-    mut sink: Producer<f32>,
+    mut ring: Lent<Ring>,
+    reporter: Reporter<cpal::Error>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample,
@@ -168,10 +246,11 @@ where
     device.build_input_stream(
         config.config(),
         move |data: &[T], _: &cpal::InputCallbackInfo| {
-            converter.push_samples(data.iter().map(|&s| f32::from_sample(s)), &mut sink);
+            if let Some(Ring::Capture(sink)) = ring.ring() {
+                converter.push_samples(data.iter().map(|&s| f32::from_sample(s)), sink);
+            }
         },
-        // Errors end the stream; there is nothing to do in the audio thread.
-        |_| {},
+        move |error| reporter.report(error),
         None,
     )
 }
@@ -180,7 +259,8 @@ fn output<T>(
     device: &cpal::Device,
     config: &cpal::SupportedStreamConfig,
     mut converter: PlaybackConverter,
-    mut source: Consumer<f32>,
+    mut ring: Lent<Ring>,
+    reporter: Reporter<cpal::Error>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: SizedSample + FromSample<f32>,
@@ -191,13 +271,18 @@ where
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
             let frames = data.len() / device_channels;
             let mut out = data.iter_mut();
-            converter.fill_samples(&mut source, frames, |sample| {
-                if let Some(slot) = out.next() {
-                    *slot = T::from_sample(sample);
+            match ring.ring() {
+                Some(Ring::Playback(source)) => {
+                    converter.fill_samples(source, frames, |sample| {
+                        if let Some(slot) = out.next() {
+                            *slot = T::from_sample(sample);
+                        }
+                    });
                 }
-            });
+                _ => out.for_each(|slot| *slot = T::EQUILIBRIUM),
+            }
         },
-        |_| {},
+        move |error| reporter.report(error),
         None,
     )
 }
