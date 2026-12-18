@@ -1926,6 +1926,7 @@ dependencies = [
  "vocal-audio",
  "vocal-client-core",
  "vocal-protocol",
+ "vocal-server",
 ]
 
 [[package]]
