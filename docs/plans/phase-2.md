@@ -191,7 +191,17 @@ impl Processor {
     pub fn process(&mut self, mic: &mut [f32], played: &[f32]) -> Activity;
 }
 pub struct Activity { pub speaking: bool, pub level_db: f32 }      // VAD with 200 ms hold
+
+// Extension point for future plugins (decision D13): each direction is an ordered chain.
+pub trait AudioStage: Send {
+    fn name(&self) -> &str;
+    fn process(&mut self, frame: &mut [f32], channels: u16);   // no allocation, no lock
+}
+pub struct StageChain { /* ordered stages, bypassed as a whole by `enabled = false` */ }
 ```
+
+The built-in noise suppression and gain control are `AudioStage`s in the capture chain; the
+playback side has its own chain (empty in phase 2), applied to the mix before playback.
 
 Noise suppression with `nnnoiseless`; automatic gain written here (target −18 dBFS, slow
 attack, no gain above +20 dB); echo cancellation with the crate chosen in decision D8.
@@ -204,6 +214,8 @@ attack, no gain above +20 dB); echo cancellation with the crate chosen in decisi
 - [ ] `echo_is_reduced`: `played` copied into `mic` with 30 ms delay loses ≥ 15 dB after 2 s.
 - [ ] `process_does_not_allocate` (counting allocator in the test).
 - [ ] Every profile frame size works (5, 10, 20 ms).
+- [ ] `custom_stage_runs_in_order`: a test stage added after the built-in ones sees their output;
+      a playback-chain test stage changes what the file sink records.
 
 ## T2.7 Client: transmit modes, volumes and speaking state
 
@@ -323,6 +335,7 @@ D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
 | D9 | Transfer test sink | removed with `DevAuth`; voice during transfers is measured again with real uploads in phase 3 |
 | D10 | Update channel: GitHub's "latest release" skips pre-releases, so `v0.*` pre-releases cannot feed the updater | from phase 2, releases are normal releases (not pre-releases) |
 | D11 | Authenticode code signing (removes the SmartScreen warning, costs money) | not in phase 2; SmartScreen step documented; free signing for open source projects (SignPath Foundation) to be considered once releases exist |
+| D13 | Plugins (interface and audio processing, added by others later) | no plugin system in phase 2, but the audio processing is built as `AudioStage` chains and the interface keeps panels separate, so a later phase can load sandboxed (WebAssembly) plugins; phase 7 added to the roadmap |
 | D12 | Personal voice isolation (keep only the user's own voice, like Teams) | not in phase 2; evaluated after phase 2 as its own study (open models, licenses, latency, CPU) |
 
 **End of phase:** M-05 under 5 minutes and M-03 under 60 ms, as reported by the owner.

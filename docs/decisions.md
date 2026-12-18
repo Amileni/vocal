@@ -66,3 +66,4 @@
 | 2026-12-18 | Application name (phase 2) | `vocal`, same as the repository | owner's choice |
 | 2026-12-18 | Application icon (phase 2) | drawn by the agent before phase 2: `assets/icon/vocal.svg` (source) and `vocal-1024.png` | owner's choice |
 | 2026-12-18 | Phase 2 open choices D4 to D11 | approved as proposed in `docs/plans/phase-2.md` | owner's choice |
+| 2026-12-18 | Opening the project to plugins | phase 7: sandboxed WebAssembly client plugins (audio stages, interface panels); phase 2 prepares  chains | owner's wish for features added by others later; a sandbox keeps friends safe from third-party code |
