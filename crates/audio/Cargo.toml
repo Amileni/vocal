@@ -13,10 +13,16 @@ hound.workspace = true
 opusic-c.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 vocal-protocol.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cpal.workspace = true
+wasapi.workspace = true
+windows.workspace = true
 
 [lints]
 workspace = true
