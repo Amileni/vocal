@@ -278,6 +278,7 @@ connections. CSP: `default-src 'self'`, no remote content.
 **Depends on:** T2.9, decisions D1 to D3. **Files:** `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/icons/`, `.github/workflows/release.yml`, `docs/installation.md`.
 
+- [ ] Application icon drawn as SVG, exported with `tauri icon` (D2).
 - [ ] NSIS installer, per-user (`currentUser`, no administrator rights), WebView2 download
       bootstrapper.
 - [ ] `tauri-plugin-updater`: checks at startup, asks before installing; public key in
@@ -305,13 +306,15 @@ connections. CSP: `default-src 'self'`, no remote content.
 - M-07: echo cancellation with speakers instead of a headset.
 - M-08: update from version N to N+1 through the application.
 
-## Decisions for the owner before starting
+## Decisions
+
+D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
 
 | Id | Question | Proposal |
 | --- | --- | --- |
-| D1 | Final name of the application (window title, installer, Start menu) | owner's choice; `vocal` stays the crate and repository name |
-| D2 | Icon | owner provides a 1024 × 1024 PNG, or the agent draws a simple placeholder |
-| D3 | Update signing keys | owner runs `npx tauri signer generate`, keeps the private key, adds the two secrets, gives the public key |
+| D1 | Final name of the application (window title, installer, Start menu) | **`vocal`**, same as the repository and crates |
+| D2 | Icon | **drawn by the agent** in T2.10 (SVG source and 1024 × 1024 PNG in the repository), shown to the owner in the PR |
+| D3 | Update signing keys | **at T2.10**: owner runs `npx tauri signer generate`, keeps the private key, adds the two secrets, gives the public key |
 | D4 | How to create invitations before the phase 4 administration panel | `CreateInvite` message (field 40) and an "Invite" button for those with `MANAGE_USERS` |
 | D5 | How channels are created before phase 4 | migration creates "Lobby" (`Voice`), "Low latency" and "Music"; changes by `vocal-server channel add/rename/remove` with the server stopped |
 | D6 | Application identifier (`%APPDATA%` folder, Credential Manager entry) | `io.github.amileni.vocal` (no domain to buy) |
@@ -319,6 +322,7 @@ connections. CSP: `default-src 'self'`, no remote content.
 | D8 | Echo cancellation crate | pure Rust WebRTC AEC3 port (`aec3`), checked with `cargo deny`; otherwise echo cancellation moves to a later phase and headsets are recommended |
 | D9 | Transfer test sink | removed with `DevAuth`; voice during transfers is measured again with real uploads in phase 3 |
 | D10 | Update channel: GitHub's "latest release" skips pre-releases, so `v0.*` pre-releases cannot feed the updater | from phase 2, releases are normal releases (not pre-releases) |
-| D11 | Authenticode code signing (removes the SmartScreen warning, costs money) | not in phase 2; SmartScreen step documented |
+| D11 | Authenticode code signing (removes the SmartScreen warning, costs money) | not in phase 2; SmartScreen step documented; free signing for open source projects (SignPath Foundation) to be considered once releases exist |
+| D12 | Personal voice isolation (keep only the user's own voice, like Teams) | not in phase 2; evaluated after phase 2 as its own study (open models, licenses, latency, CPU) |
 
 **End of phase:** M-05 under 5 minutes and M-03 under 60 ms, as reported by the owner.
