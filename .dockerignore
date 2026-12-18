@@ -1,0 +1,11 @@
+target/
+data/
+.git/
+.github/
+docs/
+.env*
+*.pem
+*.key
+*.crt
+*.db*
+config.toml

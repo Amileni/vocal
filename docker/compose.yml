@@ -1,0 +1,19 @@
+# vocal-server with Docker Compose (docs/installation.md).
+# The ./data directory holds config.toml and must belong to UID 10001:
+#   sudo chown -R 10001:10001 data
+services:
+  vocal-server:
+    image: ghcr.io/amileni/vocal:latest
+    # To build from this repository instead: docker compose build
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    # No Docker NAT on voice: the server binds the host's UDP port 4433 directly.
+    network_mode: host
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./data:/data
