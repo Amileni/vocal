@@ -31,7 +31,10 @@ pub(crate) const CLOSE_TOO_SLOW: VarInt = VarInt::from_u32(6);
 /// Stream reset code for stream types that are unknown or not accepted.
 const STREAM_REJECTED: VarInt = VarInt::from_u32(1);
 const STREAM_CONTROL: u8 = 0x01;
+/// Test sink: bytes read and discarded, to measure voice during a transfer (phase 1).
+const STREAM_SINK: u8 = 0x7F;
 const CONTROL_PRIORITY: i32 = 10;
+const SINK_PRIORITY: i32 = -10;
 /// How long a refusal waits for the peer to receive the `Error` message before closing.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Server events waiting to be written on one control stream; a client that lets it fill up
@@ -388,9 +391,8 @@ async fn serve(
     loop {
         tokio::select! {
             stream = conn.accept_bi() => {
-                // Only one control stream; other stream types come in later phases.
                 let (send, recv) = stream.map_err(|_| Fail::Lost)?;
-                reject_stream(send, recv);
+                tokio::spawn(side_stream(send, recv, !shared.dev_key.is_empty()));
             }
             Some(event) = outbound.recv() => control.send_message(&event).await?,
             msg = control.next() => {
@@ -447,6 +449,24 @@ async fn accept_control(conn: &Connection) -> Result<Control, Fail> {
         }
         reject_stream(send, recv);
     }
+}
+
+/// A stream opened after the control stream. Only one control stream per connection; file
+/// streams come in phase 3. The sink is accepted only while `DevAuth` is enabled.
+async fn side_stream(mut send: SendStream, mut recv: RecvStream, sink_allowed: bool) {
+    let mut kind = [0u8; 1];
+    if recv.read_exact(&mut kind).await.is_err() {
+        return;
+    }
+    if kind[0] != STREAM_SINK || !sink_allowed {
+        reject_stream(send, recv);
+        return;
+    }
+    // Priority only fails on a stream that is already closed.
+    let _ = send.set_priority(SINK_PRIORITY);
+    while let Ok(Some(_)) = recv.read_chunk(usize::MAX, false).await {}
+    // Fails only if the connection is gone.
+    let _ = send.finish();
 }
 
 fn reject_stream(mut send: SendStream, mut recv: RecvStream) {
