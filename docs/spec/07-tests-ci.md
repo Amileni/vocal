@@ -62,7 +62,7 @@ Triggers: `pull_request`, `push` on `main`. `concurrency` per ref with cancellat
 | `check` (Linux and Windows matrix, `fail-fast: false`) | `cargo fmt --all --check` (Linux), `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | Rust code, `proto/` |
 | `deny` | `cargo-deny-action` | `Cargo.*`, `deny.toml` |
 | `image` (from T1.10) | builds the image without publishing it, then `docker/smoke.sh` | server, `docker/` |
-| `desktop` (from T2.8, Linux and Windows) | in `apps/desktop`: `npm ci`, lint, type check, Vitest, build; npm licenses (Linux) against the `deny.toml` list | `apps/desktop/` |
+| `desktop` (from T2.8, Linux and Windows) | in `apps/desktop`: `npm ci`, lint, type check, Vitest, build; npm licenses (Linux) of the shipped packages against the `deny.toml` list without MPL-2.0 and the LLVM exception | `apps/desktop/` |
 | `web` (phase 5) | `npm ci`, lint, type check, tests, build | `web/`, `proto/` |
 
 A change under `.github/` reruns everything. Filtering is done with `if:` on the jobs, not with
