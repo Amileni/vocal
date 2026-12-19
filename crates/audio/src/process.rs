@@ -48,7 +48,8 @@ impl Default for ProcessingSettings {
 pub struct Activity {
     /// Above the threshold, or less than 200 ms after it was.
     pub speaking: bool,
-    /// RMS level of the frame after processing, in dBFS.
+    /// RMS level the threshold is compared with, in dBFS: after echo cancellation and noise
+    /// suppression, before the gain.
     pub level_db: f32,
 }
 
@@ -154,6 +155,9 @@ pub struct Processor {
     out: Queue,
     /// Whether the queues hold the state of a processed stream.
     primed: bool,
+    /// Last voice activity decision and level, kept across 5 ms frames that fill no block.
+    speaking: bool,
+    level: f32,
     block: [f32; BLOCK],
     played: [f32; BLOCK],
 }
@@ -185,6 +189,8 @@ impl Processor {
             played_in: Queue::new(),
             out: Queue::new(),
             primed: false,
+            speaking: false,
+            level: crate::SILENCE_DB,
             block: [0.0; BLOCK],
             played: [0.0; BLOCK],
         };
@@ -225,17 +231,17 @@ impl Processor {
             || mic.len() > MAX_FRAME;
         if bypass {
             self.primed = false;
+            self.level = level_db(mic);
+            let per_channel = mic.len() / usize::from(self.channels.max(1));
+            self.speaking =
+                self.vad
+                    .update(self.level, self.settings.vad_threshold_db, per_channel);
         } else {
             self.process_blocks(mic, played);
         }
-        let level = level_db(mic);
-        let per_channel = mic.len() / usize::from(self.channels.max(1));
-        let speaking = self
-            .vad
-            .update(level, self.settings.vad_threshold_db, per_channel);
         Activity {
-            speaking,
-            level_db: level,
+            speaking: self.speaking,
+            level_db: self.level,
         }
     }
 
@@ -261,6 +267,13 @@ impl Processor {
                 echo.capture(&mut self.block);
             }
             self.noise.process(&mut self.block, 1);
+            // Voice activity before the gain, so the threshold keeps its meaning and the gain
+            // can hold still in pauses.
+            self.level = level_db(&self.block);
+            self.speaking = self
+                .vad
+                .update(self.level, self.settings.vad_threshold_db, BLOCK);
+            self.gain.speaking = self.speaking;
             self.gain.process(&mut self.block, 1);
             self.stages.process(&mut self.block, 1);
             self.out.push(&self.block);

@@ -201,7 +201,12 @@ fn agc_reaches_target() {
 
 #[test]
 fn agc_never_adds_more_than_20_db() {
-    let mut processor = Processor::new(AudioProfile::Voice, only(|s| s.gain_control = true));
+    // The threshold under the signal: the gain only adapts during voice activity.
+    let settings = only(|s| {
+        s.gain_control = true;
+        s.vad_threshold_db = -60.0;
+    });
+    let mut processor = Processor::new(AudioProfile::Voice, settings);
     let speech = speech_like(10.0, -55.0);
     let out = run(&mut processor, 480, &speech, &[]);
     let gain = level_db(tail(&out, 1.0)) - level_db(tail(&speech, 1.0));
@@ -238,19 +243,45 @@ fn vad_hold_is_200_ms() {
 
 #[test]
 fn vad_threshold_is_respected() {
-    let settings = only(|s| s.vad_threshold_db = -30.0);
-    let mut processor = Processor::new(AudioProfile::Voice, settings);
-    let signal = tone(2.0, -36.0);
-    let mut buffer = vec![0.0; 480];
-    for chunk in signal.as_chunks::<480>().0 {
-        buffer.copy_from_slice(chunk);
-        let activity = processor.process(&mut buffer, &[]);
-        assert!(
-            !activity.speaking,
-            "opened at {:.1} dBFS",
-            activity.level_db
-        );
+    // Every stage off, then the defaults (gain control on): the gain must not open it.
+    for base in [only(|_| {}), ProcessingSettings::default()] {
+        let settings = ProcessingSettings {
+            vad_threshold_db: -30.0,
+            ..base
+        };
+        let mut processor = Processor::new(AudioProfile::Voice, settings);
+        let signal = tone(5.0, -36.0);
+        let mut buffer = vec![0.0; 480];
+        for chunk in signal.as_chunks::<480>().0 {
+            buffer.copy_from_slice(chunk);
+            let activity = processor.process(&mut buffer, &[]);
+            assert!(
+                !activity.speaking,
+                "opened at {:.1} dBFS with {settings:?}",
+                activity.level_db
+            );
+        }
     }
+}
+
+#[test]
+fn agc_holds_its_gain_in_pauses() {
+    let mut processor = Processor::new(AudioProfile::Voice, only(|s| s.gain_control = true));
+    // Speech, 2 s of quiet noise under the voice activity threshold, speech again.
+    let mut input = speech_like(4.0, -25.0);
+    input.extend(white_noise(2.0, -55.0));
+    input.extend(speech_like(1.0, -25.0));
+    let out = run(&mut processor, 480, &input, &[]);
+    let window = (0.1 * RATE) as usize;
+    let first_end = 4 * SAMPLE_RATE as usize;
+    let second_start = 6 * SAMPLE_RATE as usize;
+    let gain = |at: usize| level_db(&out[at..at + window]) - level_db(&input[at..at + window]);
+    let before = gain(first_end - window);
+    let after = gain(second_start);
+    assert!(
+        (after - before).abs() <= 3.0,
+        "gain {before:.1} dB before the pause, {after:.1} dB after"
+    );
 }
 
 #[test]
