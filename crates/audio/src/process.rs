@@ -2,9 +2,11 @@
 //! suppression, automatic gain and voice activity detection, plus the `AudioStage` chains that
 //! later plugins will extend (decision D13).
 //!
-//! The built-in stages work on 10 ms mono blocks. A 10 or 20 ms frame is one or two blocks; a
-//! 5 ms frame waits for the next one, so processing adds 5 ms to the `LowLatency` profile.
-//! Disabled processing, and the `Music` profile, pass the frame through untouched.
+//! Echo cancellation and noise suppression work on 10 ms mono blocks. A 10 or 20 ms frame is
+//! one or two blocks; a 5 ms frame waits for the next one, so these two add 5 ms to the
+//! `LowLatency` profile. With both off, gain control, custom stages and voice activity work on
+//! the frame itself, with no delay. Disabled processing, and the `Music` profile, pass the
+//! frame through untouched.
 
 use crate::AudioProfile;
 use crate::aec::EchoCanceller;
@@ -16,6 +18,11 @@ use crate::vad::{Vad, level_db};
 pub const BLOCK: usize = 480;
 /// Largest frame processed: 20 ms mono. Longer frames pass through untouched.
 const MAX_FRAME: usize = 2 * BLOCK;
+/// Delay of `nnnoiseless`, in samples: one block.
+const NOISE_SUPPRESSION_DELAY: usize = BLOCK;
+/// Delay of `aec3`, in samples (about 9 ms), measured
+/// (`reported_latency_matches_the_measured_delay`).
+const ECHO_CANCELLATION_DELAY: usize = 430;
 /// Room in each queue: one block waiting plus the largest frame.
 const QUEUE: usize = BLOCK + MAX_FRAME;
 
@@ -210,15 +217,40 @@ impl Processor {
     }
 
     /// Stages run after the built-in ones (noise suppression, then gain control), on the same
-    /// 10 ms mono blocks.
+    /// mono audio: 10 ms blocks while echo cancellation or noise suppression is on, otherwise
+    /// the frames themselves.
     pub fn capture_stages_mut(&mut self) -> &mut StageChain {
         &mut self.stages
     }
 
-    /// Delay added to the microphone signal, in samples per channel: 240 for 5 ms frames,
-    /// otherwise 0.
-    pub fn latency_samples(&self) -> usize {
+    /// Whether the settings need 10 ms blocks: echo cancellation and noise suppression do.
+    fn needs_blocks(&self) -> bool {
+        self.settings.noise_suppression || (self.settings.echo_cancellation && self.echo.is_some())
+    }
+
+    /// Samples a frame waits for its block: 240 for 5 ms frames, otherwise 0.
+    fn block_wait(&self) -> usize {
         (BLOCK - self.frame_samples % BLOCK) % BLOCK
+    }
+
+    /// Delay added to the microphone signal with the current settings, in samples per
+    /// channel: noise suppression adds 10 ms (RNNoise's overlapping windows), echo
+    /// cancellation about 9 ms (inside `aec3`, measured), and while either is on a
+    /// 5 ms frame waits 5 ms for its block. Gain control, custom stages and voice activity add
+    /// nothing.
+    pub fn latency_samples(&self) -> usize {
+        let bypass = !self.settings.enabled || self.music || self.channels != 1;
+        if bypass || !self.needs_blocks() {
+            return 0;
+        }
+        let mut latency = self.block_wait();
+        if self.settings.noise_suppression {
+            latency += NOISE_SUPPRESSION_DELAY;
+        }
+        if self.settings.echo_cancellation && self.echo.is_some() {
+            latency += ECHO_CANCELLATION_DELAY;
+        }
+        latency
     }
 
     /// Processes one frame of microphone signal in place. `played` is what the speakers
@@ -236,8 +268,10 @@ impl Processor {
             self.speaking =
                 self.vad
                     .update(self.level, self.settings.vad_threshold_db, per_channel);
-        } else {
+        } else if self.needs_blocks() {
             self.process_blocks(mic, played);
+        } else {
+            self.process_frame(mic);
         }
         Activity {
             speaking: self.speaking,
@@ -245,11 +279,24 @@ impl Processor {
         }
     }
 
+    /// Without echo cancellation and noise suppression: gain and custom stages on the frame
+    /// itself, with no delay.
+    fn process_frame(&mut self, mic: &mut [f32]) {
+        self.primed = false;
+        self.level = level_db(mic);
+        self.speaking = self
+            .vad
+            .update(self.level, self.settings.vad_threshold_db, mic.len());
+        self.gain.speaking = self.speaking;
+        self.gain.process(mic, 1);
+        self.stages.process(mic, 1);
+    }
+
     fn process_blocks(&mut self, mic: &mut [f32], played: &[f32]) {
         if !self.primed {
             self.mic_in.clear_with_zeros(0);
             self.played_in.clear_with_zeros(0);
-            self.out.clear_with_zeros(self.latency_samples());
+            self.out.clear_with_zeros(self.block_wait());
             self.primed = true;
         }
         self.mic_in.push(mic);
@@ -300,10 +347,22 @@ mod tests {
     }
 
     #[test]
-    fn latency_depends_on_the_frame() {
-        let latency = |p| Processor::new(p, ProcessingSettings::default()).latency_samples();
-        assert_eq!(latency(AudioProfile::LowLatency), 240);
-        assert_eq!(latency(AudioProfile::Voice), 0);
-        assert_eq!(latency(AudioProfile::Eco), 0);
+    fn latency_depends_on_the_frame_and_the_settings() {
+        let latency = |p, settings| Processor::new(p, settings).latency_samples();
+        let all = ProcessingSettings::default();
+        assert_eq!(latency(AudioProfile::LowLatency, all), 240 + 480 + 430);
+        assert_eq!(latency(AudioProfile::Voice, all), 480 + 430);
+        assert_eq!(latency(AudioProfile::Eco, all), 480 + 430);
+        let gain_only = ProcessingSettings {
+            noise_suppression: false,
+            echo_cancellation: false,
+            ..all
+        };
+        assert_eq!(latency(AudioProfile::LowLatency, gain_only), 0);
+        let off = ProcessingSettings {
+            enabled: false,
+            ..all
+        };
+        assert_eq!(latency(AudioProfile::LowLatency, off), 0);
     }
 }

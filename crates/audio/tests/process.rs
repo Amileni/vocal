@@ -357,12 +357,38 @@ fn every_profile_frame_size_works() {
 
 #[test]
 fn low_latency_frames_are_delayed_by_5_ms() {
-    let settings = only(|_| {});
-    let mut processor = Processor::new(AudioProfile::LowLatency, settings);
+    // With echo cancellation on, a 5 ms frame waits 5 ms for its block, on top of the delay of
+    // the canceller's own band filters, which every profile has.
+    let first_sound = |profile| {
+        let mut processor = Processor::new(profile, only(|s| s.echo_cancellation = true));
+        let mut signal = vec![0.0; 4800];
+        signal[100] = 0.5;
+        let out = run(&mut processor, frame_samples(profile), &signal, &[]);
+        out.iter().position(|&s| s.abs() > 1e-4).unwrap()
+    };
+    let voice = first_sound(AudioProfile::Voice);
+    let low_latency = first_sound(AudioProfile::LowLatency);
+    assert_eq!(low_latency - voice, 240);
+    eprintln!("echo canceller delay: {} samples", voice - 100);
+}
+
+#[test]
+fn without_echo_and_noise_processing_adds_no_delay() {
+    // Gain control and a custom stage only: the 5 ms frames are processed as they come.
+    let mut processor = Processor::new(AudioProfile::LowLatency, only(|s| s.gain_control = true));
+    processor
+        .capture_stages_mut()
+        .push(Box::new(Scale { factor: 0.5 }));
+    assert_eq!(processor.latency_samples(), 0);
     let mut signal = vec![0.0; 2400];
     signal[100] = 0.5;
     let out = run(&mut processor, 240, &signal, &[]);
-    assert_eq!(out.iter().position(|&s| s != 0.0), Some(100 + 240));
+    assert_eq!(out.iter().position(|&s| s != 0.0), Some(100));
+    assert!(
+        (out[100] - 0.25).abs() < 1e-3,
+        "the stage still runs: {}",
+        out[100]
+    );
 }
 
 /// Multiplies every sample.
@@ -433,4 +459,46 @@ fn custom_stage_runs_in_order() {
     let mut frame = speech[..480].to_vec();
     processor.process(&mut frame, &[]);
     assert_eq!(frame, speech[..480]);
+}
+
+/// Lag, within `around ± 40` samples, where `out` best matches `input`, and the normalized
+/// correlation there.
+fn best_lag(input: &[f32], out: &[f32], around: usize) -> (usize, f32) {
+    let range = 48_000..input.len() - 2_000;
+    let energy = |x: &[f32], d: usize| range.clone().map(|i| x[i + d] * x[i + d]).sum::<f32>();
+    (around.saturating_sub(40)..around + 40)
+        .map(|d| {
+            let c: f32 = range.clone().map(|i| input[i] * out[i + d]).sum();
+            (d, c / (energy(input, 0) * energy(out, d)).sqrt())
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap()
+}
+
+#[test]
+fn reported_latency_matches_the_measured_delay() {
+    let combos = [
+        only(|s| s.echo_cancellation = true),
+        only(|s| s.noise_suppression = true),
+        only(|s| {
+            s.echo_cancellation = true;
+            s.noise_suppression = true;
+        }),
+        only(|s| s.gain_control = true),
+    ];
+    for profile in [AudioProfile::Voice, AudioProfile::LowLatency] {
+        for settings in combos {
+            let mut processor = Processor::new(profile, settings);
+            let expected = processor.latency_samples();
+            let frame = frame_samples(profile);
+            let mut input = white_noise(2.0, -12.0);
+            input.truncate(input.len() / 960 * 960);
+            let out = run(&mut processor, frame, &input, &[]);
+            let (lag, correlation) = best_lag(&input, &out, expected);
+            assert!(
+                lag.abs_diff(expected) <= 8 && correlation > 0.5,
+                "{profile:?} {settings:?}: reported {expected}, measured {lag} (r = {correlation:.2})"
+            );
+        }
+    }
 }
