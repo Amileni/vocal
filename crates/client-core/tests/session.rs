@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::*;
 use tokio::sync::mpsc;
-use vocal_client_core::{Client, ClientError, ClientEvent, ServerTrust};
+use vocal_client_core::{Client, ClientError, ClientEvent, Credentials, ServerTrust};
 use vocal_protocol::{VoiceHeader, pb};
 
 fn member_in(event: &ClientEvent, session_id: u32, channel_id: u64) -> bool {
@@ -61,7 +61,7 @@ async fn assert_voice_reaches(
 #[tokio::test]
 async fn connects_with_pinned_fingerprint() {
     let server = TestServer::start().await;
-    let (client, mut events) = connect(server.options("alice")).await;
+    let (client, mut events) = connect(server.options("alice").await).await;
     let ClientEvent::State(state) = next_event(&mut events).await else {
         panic!("first event must be the server state");
     };
@@ -75,7 +75,7 @@ async fn fingerprint_mismatch_fails() {
     let server = TestServer::start().await;
     let mut wrong = server.fingerprint;
     wrong[0] ^= 0xFF;
-    let mut options = server.options("alice");
+    let mut options = server.options("alice").await;
     options.trust = ServerTrust::Fingerprint(wrong);
     match Client::connect(options).await {
         Err(ClientError::FingerprintMismatch { actual }) => assert_eq!(actual, server.fingerprint),
@@ -87,7 +87,7 @@ async fn fingerprint_mismatch_fails() {
 #[tokio::test]
 async fn webpki_rejects_self_signed_certificate() {
     let server = TestServer::start().await;
-    let mut options = server.options("alice");
+    let mut options = server.options("alice").await;
     options.trust = ServerTrust::WebPki {
         server_name: "localhost".to_owned(),
     };
@@ -101,8 +101,8 @@ async fn webpki_rejects_self_signed_certificate() {
 #[tokio::test]
 async fn voice_goes_between_clients() {
     let server = TestServer::start().await;
-    let (alice, mut alice_events) = connect(server.options("alice")).await;
-    let (bob, mut bob_events) = connect(server.options("bob")).await;
+    let (alice, mut alice_events) = connect(server.options("alice").await).await;
+    let (bob, mut bob_events) = connect(server.options("bob").await).await;
     alice.join(1).await.unwrap();
     bob.join(1).await.unwrap();
     let alice_id = alice.session_id().unwrap();
@@ -128,7 +128,7 @@ async fn voice_goes_between_clients() {
 #[tokio::test]
 async fn reconnects_and_rejoins() {
     let mut server = TestServer::start().await;
-    let (alice, mut events) = connect(server.options("alice")).await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
     alice.join(1).await.unwrap();
 
     server.stop().await;
@@ -138,7 +138,7 @@ async fn reconnects_and_rejoins() {
         alice.send_voice(HEADER, b"opus"),
         Err(ClientError::NotConnected)
     ));
-    server.restart(DEV_KEY).await;
+    server.restart().await;
 
     // Fresh state first, then the rejoin, then `Reconnected`.
     let ClientEvent::State(state) = next_event(&mut events).await else {
@@ -161,7 +161,7 @@ async fn reconnects_and_rejoins() {
     let rejoined = in_channel.contains(&new_id);
 
     // Bob joins channel 1 of the restarted server: Alice is there and hears him.
-    let (bob, mut bob_events) = connect(server.options("bob")).await;
+    let (bob, mut bob_events) = connect(server.options("bob").await).await;
     let ClientEvent::State(state) = next_event(&mut bob_events).await else {
         panic!("first event must be the server state");
     };
@@ -186,18 +186,32 @@ async fn auth_failure_is_not_retried() {
     let mut server = TestServer::start().await;
 
     // At connection time: the error is returned.
-    let mut options = server.options("mallory");
-    options.dev_key = "wrong-key".to_owned();
+    let mut options = server.options("mallory").await;
+    options.credentials = Credentials::Password {
+        username: "mallory".to_owned(),
+        password: "wrong password".to_owned(),
+        device_name: "test".to_owned(),
+    };
     assert!(matches!(
         Client::connect(options).await,
         Err(ClientError::AuthFailed(_))
     ));
 
-    // During reconnection: the server comes back with another key.
-    let (alice, mut events) = connect(server.options("alice")).await;
+    // During reconnection: the token was revoked meanwhile, so the server refuses it.
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::TokenIssued(_))).await;
+    server
+        .handle()
+        .db()
+        .call(|conn| {
+            conn.execute("DELETE FROM sessions", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     server.stop().await;
     wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnecting)).await;
-    server.restart("another-key").await;
+    server.restart().await;
     match next_event(&mut events).await {
         ClientEvent::Disconnected(ClientError::AuthFailed(_)) => {}
         other => panic!("expected Disconnected(AuthFailed), got {other:?}"),
@@ -210,14 +224,59 @@ async fn auth_failure_is_not_retried() {
 }
 
 #[tokio::test]
-async fn sink_transfer_completes() {
-    let server = TestServer::start().await;
-    let (client, _events) = connect(server.options("Alice")).await;
-    tokio::time::timeout(STEP, client.send_to_sink(3 << 20))
+async fn password_login_issues_a_token_used_on_reconnect() {
+    let mut server = TestServer::start().await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    assert!(matches!(
+        next_event(&mut events).await,
+        ClientEvent::State(_)
+    ));
+    let ClientEvent::TokenIssued(token) = next_event(&mut events).await else {
+        panic!("a password login must issue a token");
+    };
+    assert_eq!(token.len(), 32);
+
+    // The reconnection uses the token: no second session is created.
+    server.stop().await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnecting)).await;
+    server.restart().await;
+    wait_event(&mut events, |e| {
+        assert!(
+            !matches!(e, ClientEvent::TokenIssued(_)),
+            "new token on reconnect"
+        );
+        matches!(e, ClientEvent::Reconnected)
+    })
+    .await;
+    let sessions: i64 = server
+        .handle()
+        .db()
+        .call(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))?))
         .await
-        .expect("transfer timed out")
         .unwrap();
-    // The session is still usable.
-    client.join(1).await.unwrap();
-    client.close().await;
+    assert_eq!(sessions, 1);
+
+    // The token alone logs in from a new client.
+    let mut options = server.options("alice").await;
+    options.credentials = Credentials::Token(token);
+    let (again, mut again_events) = connect(options).await;
+    assert!(matches!(
+        next_event(&mut again_events).await,
+        ClientEvent::State(_)
+    ));
+    again.close().await;
+    alice.close().await;
+}
+
+#[test]
+fn credentials_debug_hides_secrets() {
+    let password = Credentials::Password {
+        username: "alice".to_owned(),
+        password: "correct horse battery".to_owned(),
+        device_name: "laptop".to_owned(),
+    };
+    let text = format!("{password:?} {:?}", Credentials::Token(vec![0xAB; 32]));
+    assert!(text.contains("alice"), "{text}");
+    assert!(!text.contains("correct horse"), "{text}");
+    assert!(!text.contains("171"), "{text}");
 }

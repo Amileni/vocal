@@ -3,9 +3,9 @@
 //! Every client joins the same channel; the speakers send one packet per 20 ms whose payload
 //! starts with the send time, so each receiver measures the one-way time from a sender's
 //! `send_voice` to its own event (client, network, server relay, network, client). All clients
-//! share one clock, which makes this one-way time exact. `--bulk-mib` sends that much data to
-//! the server's test sink on the first speaker's connection, so voice and the transfer share
-//! the same QUIC connection, as a file upload will.
+//! share one clock, which makes this one-way time exact. All clients log in with the same
+//! account: the first one with the given credentials, the others with the session token it
+//! received.
 
 use std::fmt;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
-use vocal_client_core::{Client, ClientEvent, ConnectOptions, VoiceSender};
+use vocal_client_core::{Client, ClientEvent, ConnectOptions, Credentials, VoiceSender};
 use vocal_protocol::VoiceHeader;
 
 /// One packet per 20 ms, as the `Voice` profile sends.
@@ -29,14 +29,12 @@ const DRAIN_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone)]
 pub struct BenchOptions {
-    /// Used for every client; `display_name` gets `-1`, `-2`... appended.
+    /// Used by the first client; the others use the token it receives after a password login.
     pub connect: ConnectOptions,
     pub clients: usize,
     pub speakers: usize,
     pub duration: Duration,
     pub channel: u64,
-    /// Bytes sent to the test sink, starting at a quarter of the duration.
-    pub bulk_bytes: Option<u64>,
 }
 
 /// Voice packets over a period.
@@ -67,25 +65,13 @@ impl VoiceStats {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct BulkStats {
-    pub bytes: u64,
-    pub elapsed: Duration,
-    /// Voice packets sent while the transfer was running.
-    pub voice: VoiceStats,
-    /// The same, from the speaker whose connection carries the transfer only.
-    pub transfer_speaker: VoiceStats,
-    /// The same, from the other speakers only; `None` with a single speaker. If these are
-    /// delayed too, the queue is in the shared link rather than in the transfer's connection.
-    pub other_speakers: Option<VoiceStats>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub struct BenchReport {
     pub clients: usize,
     pub speakers: usize,
     pub duration: Duration,
     pub voice: VoiceStats,
-    pub bulk: Option<BulkStats>,
+    /// Session token received by the first client after a password login.
+    pub issued_token: Option<Vec<u8>>,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -121,24 +107,6 @@ impl fmt::Display for BenchReport {
             self.duration.as_secs_f64()
         )?;
         write_voice(f, "voice", &self.voice)?;
-        if let Some(bulk) = &self.bulk {
-            let mib = bulk.bytes as f64 / f64::from(1u32 << 20);
-            writeln!(
-                f,
-                "transfer: {mib:.1} MiB to the sink in {:.2} s ({:.1} MiB/s)",
-                bulk.elapsed.as_secs_f64(),
-                mib / bulk.elapsed.as_secs_f64().max(1e-9)
-            )?;
-            write_voice(f, "voice during the transfer", &bulk.voice)?;
-            write_voice(
-                f,
-                "  from the transfer's connection",
-                &bulk.transfer_speaker,
-            )?;
-            if let Some(others) = &bulk.other_speakers {
-                write_voice(f, "  from the other speakers", others)?;
-            }
-        }
         Ok(())
     }
 }
@@ -149,17 +117,10 @@ fn micros(epoch: Instant, at: Instant) -> u64 {
 }
 
 /// Sends one packet per frame from `start` until `end`; returns the send times.
-async fn speak(
-    sender: VoiceSender,
-    index: u8,
-    epoch: Instant,
-    start: Instant,
-    end: Instant,
-) -> Vec<u64> {
+async fn speak(sender: VoiceSender, epoch: Instant, start: Instant, end: Instant) -> Vec<u64> {
     let mut sent = Vec::new();
+    // Bytes 0..8: send time.
     let mut payload = [0u8; PAYLOAD_LEN];
-    // Bytes 0..8: send time; byte 8: speaker index.
-    payload[8] = index;
     let mut header = VoiceHeader {
         flags: 0,
         seq: 0,
@@ -183,13 +144,13 @@ async fn speak(
     }
 }
 
-/// Records `(speaker index, send time, one-way time)`, times in microseconds, for every voice packet received, until
-/// the client closes.
+/// Records `(send time, one-way time)`, in microseconds, for every voice packet received,
+/// until the client closes.
 async fn receive(
     mut events: mpsc::Receiver<ClientEvent>,
     epoch: Instant,
     count: Arc<AtomicU64>,
-) -> Vec<(u8, u64, u64)> {
+) -> Vec<(u64, u64)> {
     let mut samples = Vec::new();
     while let Some(event) = events.recv().await {
         if let ClientEvent::Voice { payload, .. } = event {
@@ -197,8 +158,7 @@ async fn receive(
             let Some(sent) = payload.first_chunk::<8>().map(|b| u64::from_be_bytes(*b)) else {
                 continue;
             };
-            let index = payload.get(8).copied().unwrap_or_default();
-            samples.push((index, sent, now.saturating_sub(sent)));
+            samples.push((sent, now.saturating_sub(sent)));
             count.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -250,12 +210,24 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
 
     let mut clients = Vec::with_capacity(options.clients);
     let mut event_queues = Vec::with_capacity(options.clients);
+    let mut connect = options.connect.clone();
+    let mut issued_token = None;
     for i in 1..=options.clients {
-        let mut connect = options.connect.clone();
-        connect.display_name = format!("{}-{i}", options.connect.display_name);
-        let (client, events) = Client::connect(connect)
+        let (client, mut events) = Client::connect(connect.clone())
             .await
             .with_context(|| format!("client {i} cannot connect"))?;
+        if matches!(connect.credentials, Credentials::Password { .. }) {
+            // `State` comes first, then the token.
+            let token = loop {
+                match events.recv().await {
+                    Some(ClientEvent::TokenIssued(token)) => break token,
+                    Some(_) => {}
+                    None => anyhow::bail!("client {i} lost its connection"),
+                }
+            };
+            connect.credentials = Credentials::Token(token.clone());
+            issued_token = Some(token);
+        }
         // The server has added the client to the channel when the join is answered.
         client
             .join(options.channel)
@@ -279,34 +251,16 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
         .map(|(k, client)| {
             // Spread the speakers over one frame.
             let offset = FRAME * u32::try_from(k).unwrap_or(0) / options.speakers as u32;
-            let index = u8::try_from(k).unwrap_or(u8::MAX);
-            tokio::spawn(speak(
-                client.voice_sender(),
-                index,
-                epoch,
-                epoch + offset,
-                end,
-            ))
+            tokio::spawn(speak(client.voice_sender(), epoch, epoch + offset, end))
         })
         .collect();
 
-    let bulk = async {
-        let (Some(bytes), Some(client)) = (options.bulk_bytes, clients.first()) else {
-            return Ok(None);
-        };
-        tokio::time::sleep_until(epoch + options.duration / 4).await;
-        let start = Instant::now();
-        client.send_to_sink(bytes).await?;
-        anyhow::Ok(Some((bytes, start, Instant::now())))
-    };
-    let (bulk, ()) = tokio::join!(bulk, tokio::time::sleep_until(end));
-    let bulk = bulk.context("transfer to the sink failed")?;
+    tokio::time::sleep_until(end).await;
 
-    let mut sent_by = Vec::with_capacity(speakers.len());
+    let mut sent = Vec::new();
     for speaker in speakers {
-        sent_by.push(speaker.await?);
+        sent.extend(speaker.await?);
     }
-    let sent: Vec<u64> = sent_by.concat();
     let receivers_per_packet = options.clients as u64 - 1;
     let expected = sent.len() as u64 * receivers_per_packet;
     let drain_end = Instant::now() + DRAIN;
@@ -316,51 +270,17 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
     for client in clients {
         client.close().await;
     }
-    let mut tagged = Vec::new();
+    let mut samples = Vec::new();
     for receiver in receivers {
-        tagged.extend(receiver.await?);
+        samples.extend(receiver.await?);
     }
-    let samples_of = |keep: &dyn Fn(u8) -> bool| -> Vec<(u64, u64)> {
-        tagged
-            .iter()
-            .filter(|(i, _, _)| keep(*i))
-            .map(|&(_, t, d)| (t, d))
-            .collect()
-    };
-    let samples = samples_of(&|_| true);
 
     Ok(BenchReport {
         clients: options.clients,
         speakers: options.speakers,
         duration: options.duration,
         voice: voice_stats(&sent, &samples, receivers_per_packet, 0, u64::MAX),
-        bulk: bulk.map(|(bytes, start, stop)| BulkStats {
-            bytes,
-            elapsed: stop - start,
-            voice: voice_stats(
-                &sent,
-                &samples,
-                receivers_per_packet,
-                micros(epoch, start),
-                micros(epoch, stop),
-            ),
-            transfer_speaker: voice_stats(
-                sent_by.first().map_or(&[][..], Vec::as_slice),
-                &samples_of(&|i| i == 0),
-                receivers_per_packet,
-                micros(epoch, start),
-                micros(epoch, stop),
-            ),
-            other_speakers: (options.speakers > 1).then(|| {
-                voice_stats(
-                    &sent_by.get(1..).unwrap_or_default().concat(),
-                    &samples_of(&|i| i != 0),
-                    receivers_per_packet,
-                    micros(epoch, start),
-                    micros(epoch, stop),
-                )
-            }),
-        }),
+        issued_token,
     })
 }
 
@@ -371,35 +291,44 @@ mod tests {
 
     use super::*;
 
-    const DEV_KEY: &str = "bench-test-key";
+    const PASSWORD: &str = "bench password";
 
     async fn server(dir: &std::path::Path) -> ServerHandle {
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            format!(
-                "data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\ndev_key = \"{DEV_KEY}\"\n"
-            ),
+            "data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\n",
         )
         .unwrap();
-        vocal_server::start(Config::load(&path).unwrap(), ServerOptions::default())
+        let server = vocal_server::start(Config::load(&path).unwrap(), ServerOptions::default())
             .await
-            .unwrap()
+            .unwrap();
+        vocal_server::accounts::create_user(
+            server.db(),
+            "bench",
+            PASSWORD,
+            &[vocal_server::perm::MEMBER],
+        )
+        .await
+        .unwrap();
+        server
     }
 
-    fn options(server: &ServerHandle, seconds: f64, bulk_bytes: Option<u64>) -> BenchOptions {
+    fn options(server: &ServerHandle, seconds: f64) -> BenchOptions {
         BenchOptions {
             connect: ConnectOptions {
                 server: server.local_addr().to_string(),
                 trust: ServerTrust::Fingerprint(server.cert_fingerprint()),
-                dev_key: DEV_KEY.to_owned(),
-                display_name: "bench".to_owned(),
+                credentials: Credentials::Password {
+                    username: "bench".to_owned(),
+                    password: PASSWORD.to_owned(),
+                    device_name: "bench".to_owned(),
+                },
             },
             clients: 10,
             speakers: 3,
             duration: Duration::from_secs_f64(seconds),
             channel: 1,
-            bulk_bytes,
         }
     }
 
@@ -407,34 +336,21 @@ mod tests {
     async fn bench_runs_locally() {
         let dir = tempfile::tempdir().unwrap();
         let server = server(dir.path()).await;
-        let report = run(options(&server, 2.0, None)).await.unwrap();
+        let report = run(options(&server, 2.0)).await.unwrap();
         println!("{report}");
         // 3 speakers for 2 s at 50 packets per second, each heard by 9 clients.
         assert!(report.voice.sent >= 3 * 90, "{report}");
         assert_eq!(report.voice.expected, report.voice.sent * 9);
         assert_eq!(report.voice.lost(), 0, "{report}");
         assert!(report.voice.p50 <= report.voice.p99);
-        assert!(report.bulk.is_none());
-        server.shutdown().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn bench_measures_voice_during_a_transfer() {
-        let dir = tempfile::tempdir().unwrap();
-        let server = server(dir.path()).await;
-        let report = run(options(&server, 2.0, Some(4 << 20))).await.unwrap();
-        println!("{report}");
-        let bulk = report.bulk.clone().expect("transfer statistics");
-        assert_eq!(bulk.bytes, 4 << 20);
-        assert!(bulk.elapsed > Duration::ZERO);
-        assert!(report.voice.received > 0, "{report:?}");
-        // Split: the speaker on the transfer's connection and the two others.
-        let others = bulk.other_speakers.clone().expect("other speakers");
-        assert_eq!(bulk.transfer_speaker.sent + others.sent, bulk.voice.sent);
-        assert_eq!(
-            bulk.transfer_speaker.received + others.received,
-            bulk.voice.received
-        );
+        // One password login; the nine others used its token.
+        assert_eq!(report.issued_token.as_ref().map(Vec::len), Some(32));
+        let sessions: i64 = server
+            .db()
+            .call(|conn| Ok(conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
+            .await
+            .unwrap();
+        assert_eq!(sessions, 1);
         server.shutdown().await;
     }
 

@@ -24,22 +24,48 @@ use vocal_protocol::{
 use crate::trust::Verifier;
 use crate::{ClientError, ClientEvent, ServerTrust};
 
+/// How to authenticate.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Credentials {
+    /// Username and password; the server answers with a session token
+    /// ([`ClientEvent::TokenIssued`]), used for every reconnection afterwards.
+    Password {
+        username: String,
+        password: String,
+        device_name: String,
+    },
+    /// A session token from an earlier password login.
+    Token(Vec<u8>),
+}
+
+/// Never prints the password or the token.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Credentials::Password {
+                username,
+                device_name,
+                ..
+            } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("device_name", device_name)
+                .finish_non_exhaustive(),
+            Credentials::Token(_) => f.write_str("Token(..)"),
+        }
+    }
+}
+
 /// Where to connect and how to authenticate.
 #[derive(Debug, Clone)]
 pub struct ConnectOptions {
     /// `host:port`, e.g. `vocal.example.org:4433` or `[2001:db8::1]:4433`.
     pub server: String,
     pub trust: ServerTrust,
-    pub dev_key: String,
-    pub display_name: String,
+    pub credentials: Credentials,
 }
 
 const CONTROL_STREAM: u8 = 0x01;
-/// Test sink of phase 1 (`docs/spec/03-protocol.md`).
-const SINK_STREAM: u8 = 0x7F;
-/// Below the control stream (default 0, the server uses 10 for its side).
-const SINK_PRIORITY: i32 = -10;
-const SINK_CHUNK: usize = 64 * 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// 15 s, in milliseconds.
 const IDLE_TIMEOUT_MS: u32 = 15_000;
@@ -192,11 +218,17 @@ impl Control {
     }
 }
 
-/// `Hello`, `DevAuth`, then the `ServerState` snapshot.
-async fn handshake(
-    conn: &Connection,
-    options: &ConnectOptions,
-) -> Result<(Control, u32, pb::ServerState), ClientError> {
+/// What the handshake brings back.
+struct Handshake {
+    control: Control,
+    session_id: u32,
+    /// Set after a password login.
+    token: Option<Vec<u8>>,
+    state: pb::ServerState,
+}
+
+/// `Hello`, `PasswordAuth` or `TokenAuth`, then the `ServerState` snapshot.
+async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Handshake, ClientError> {
     let mut control = Control::open(conn).await?;
     control
         .send(
@@ -212,23 +244,36 @@ async fn handshake(
         In::Error(error) => return Err(server_error(error)),
         _ => return Err(ClientError::Unexpected("expected HelloOk")),
     }
-    control
-        .send(
-            2,
-            Out::DevAuth(pb::DevAuth {
-                dev_key: options.dev_key.clone(),
-                display_name: options.display_name.clone(),
-            }),
-        )
-        .await?;
-    let session_id = match control.recv().await? {
-        In::AuthOk(ok) => ok.session_id,
+    let auth = match credentials {
+        Credentials::Password {
+            username,
+            password,
+            device_name,
+        } => Out::PasswordAuth(pb::PasswordAuth {
+            username: username.clone(),
+            password: password.clone(),
+            device_name: device_name.clone(),
+        }),
+        Credentials::Token(token) => Out::TokenAuth(pb::TokenAuth {
+            token: token.clone(),
+        }),
+    };
+    control.send(2, auth).await?;
+    let (session_id, token) = match control.recv().await? {
+        In::AuthOk(ok) => (ok.session_id, (!ok.token.is_empty()).then_some(ok.token)),
         In::Error(error) => return Err(server_error(error)),
         _ => return Err(ClientError::Unexpected("expected AuthOk")),
     };
     loop {
         match control.recv().await? {
-            In::ServerState(state) => return Ok((control, session_id, state)),
+            In::ServerState(state) => {
+                return Ok(Handshake {
+                    control,
+                    session_id,
+                    token,
+                    state,
+                });
+            }
             // Already part of the snapshot that follows.
             In::VoiceState(_) => {}
             _ => return Err(ClientError::Unexpected("expected ServerState")),
@@ -241,6 +286,8 @@ struct Dialer {
     endpoint: Endpoint,
     verifier: Arc<Verifier>,
     options: ConnectOptions,
+    /// Starts as `options.credentials`; becomes the session token after a password login.
+    credentials: Mutex<Credentials>,
     server_name: String,
 }
 
@@ -278,6 +325,7 @@ impl Dialer {
         Ok(Self {
             endpoint,
             verifier,
+            credentials: Mutex::new(options.credentials.clone()),
             options,
             server_name,
         })
@@ -300,8 +348,9 @@ impl Dialer {
             }
             Ok(Ok(conn)) => conn,
         };
-        let (control, session_id, state) =
-            match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&conn, &self.options)).await {
+        let credentials = lock(&self.credentials).clone();
+        let done =
+            match tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake(&conn, &credentials)).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(e)) => {
                     let e = match (e, conn.close_reason()) {
@@ -316,8 +365,17 @@ impl Dialer {
                     return Err(ClientError::Timeout);
                 }
             };
-        let _ = events.send(ClientEvent::State(state)).await;
-        Ok(Session::start(conn, control, session_id, events.clone()))
+        let _ = events.send(ClientEvent::State(done.state)).await;
+        if let Some(token) = done.token {
+            *lock(&self.credentials) = Credentials::Token(token.clone());
+            let _ = events.send(ClientEvent::TokenIssued(token)).await;
+        }
+        Ok(Session::start(
+            conn,
+            done.control,
+            done.session_id,
+            events.clone(),
+        ))
     }
 }
 
@@ -574,31 +632,6 @@ impl Client {
     /// Sends one voice packet. Never queued: `NotConnected` while reconnecting.
     pub fn send_voice(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
         send_voice(&self.shared, header, payload)
-    }
-
-    /// Sends `len` bytes to the server's test sink (phase 1, needs `DevAuth`) at low
-    /// priority, and returns once the server has read them all. Used to measure voice during a
-    /// large transfer on the same connection.
-    pub async fn send_to_sink(&self, len: u64) -> Result<(), ClientError> {
-        let conn = self.live()?.conn.clone();
-        let (mut send, _recv) = conn.open_bi().await?;
-        // Priority only fails on a stream that is already closed; the write below reports it.
-        let _ = send.set_priority(SINK_PRIORITY);
-        send.write_all(&[SINK_STREAM]).await?;
-        let chunk = Bytes::from(vec![0u8; SINK_CHUNK]);
-        let mut left = len;
-        while left > 0 {
-            let n = usize::try_from(left).map_or(SINK_CHUNK, |l| l.min(SINK_CHUNK));
-            send.write_chunk(chunk.slice(..n)).await?;
-            left -= n as u64;
-        }
-        send.finish()
-            .map_err(|_| ClientError::Unexpected("sink stream closed"))?;
-        match send.stopped().await {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) => Err(ClientError::Unexpected("sink stream refused")),
-            Err(_) => Err(ClientError::ConnectionLost),
-        }
     }
 
     /// A handle that sends voice from another thread.

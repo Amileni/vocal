@@ -9,12 +9,15 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::sync::mpsc;
-use vocal_client_core::{Client, ClientEvent, ConnectOptions, ServerTrust};
+use vocal_client_core::{Client, ClientEvent, ConnectOptions, Credentials, ServerTrust};
+use vocal_server::accounts::AccountError;
+use vocal_server::perm::MEMBER;
 use vocal_server::{Config, ServerHandle, ServerOptions};
 
 /// Upper bound for one wait. A reconnection normally needs about 0.5 s.
 pub const STEP: Duration = Duration::from_secs(20);
-pub const DEV_KEY: &str = "test-dev-key";
+/// Password of every test account.
+pub const PASSWORD: &str = "correct horse battery";
 
 /// A server that can be stopped and started again on the same port with the same certificate.
 pub struct TestServer {
@@ -24,11 +27,11 @@ pub struct TestServer {
     pub fingerprint: [u8; 32],
 }
 
-async fn start_at(dir: &Path, listen: SocketAddr, dev_key: &str) -> std::io::Result<ServerHandle> {
+async fn start_at(dir: &Path, listen: SocketAddr) -> std::io::Result<ServerHandle> {
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
-        format!("data_dir = \"data\"\nquic_listen = \"{listen}\"\ndev_key = \"{dev_key}\"\n"),
+        format!("data_dir = \"data\"\nquic_listen = \"{listen}\"\n"),
     )?;
     let config = Config::load(&path).unwrap();
     let options = ServerOptions {
@@ -42,7 +45,7 @@ async fn start_at(dir: &Path, listen: SocketAddr, dev_key: &str) -> std::io::Res
 impl TestServer {
     pub async fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let handle = start_at(dir.path(), "127.0.0.1:0".parse().unwrap(), DEV_KEY)
+        let handle = start_at(dir.path(), "127.0.0.1:0".parse().unwrap())
             .await
             .unwrap();
         Self {
@@ -58,10 +61,10 @@ impl TestServer {
     }
 
     /// Starts again on the same port; the port may take a moment to be released.
-    pub async fn restart(&mut self, dev_key: &str) {
+    pub async fn restart(&mut self) {
         let deadline = tokio::time::Instant::now() + STEP;
         loop {
-            match start_at(self.dir.path(), self.addr, dev_key).await {
+            match start_at(self.dir.path(), self.addr).await {
                 Ok(handle) => {
                     assert_eq!(handle.cert_fingerprint(), self.fingerprint);
                     self.handle = Some(handle);
@@ -76,12 +79,27 @@ impl TestServer {
         }
     }
 
-    pub fn options(&self, name: &str) -> ConnectOptions {
+    pub fn handle(&self) -> &ServerHandle {
+        self.handle.as_ref().expect("the server is stopped")
+    }
+
+    /// Password options for the Member account `username`, created if needed.
+    pub async fn options(&self, username: &str) -> ConnectOptions {
+        let created =
+            vocal_server::accounts::create_user(self.handle().db(), username, PASSWORD, &[MEMBER])
+                .await;
+        assert!(
+            matches!(created, Ok(_) | Err(AccountError::UsernameTaken)),
+            "{created:?}"
+        );
         ConnectOptions {
             server: self.addr.to_string(),
             trust: ServerTrust::Fingerprint(self.fingerprint),
-            dev_key: DEV_KEY.to_owned(),
-            display_name: name.to_owned(),
+            credentials: Credentials::Password {
+                username: username.to_owned(),
+                password: PASSWORD.to_owned(),
+                device_name: "test".to_owned(),
+            },
         }
     }
 }
