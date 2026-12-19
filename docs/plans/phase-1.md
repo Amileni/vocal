@@ -224,9 +224,9 @@ join <channel> [--input in.wav] [--output out.wav]`.
 **Produces:** options `--list-devices`, `--backend wasapi|cpal`, `--exclusive`, `--input-device`,
 `--output-device`.
 
-- [ ] Tests `resample_44100_to_48000` (frequency preserved) and `mono_mic_to_stereo_profile`.
-- [ ] Fallback to `cpal` if WASAPI fails, reason logged.
-- [ ] Add to `docs/manual-tests.md`: M-01 two-PC conversation; M-02 headset unplugged;
+- [x] Tests `resample_44100_to_48000` (frequency preserved) and `mono_mic_to_stereo_profile`.
+- [x] Fallback to `cpal` if WASAPI fails, reason logged.
+- [x] Add to `docs/manual-tests.md`: M-01 two-PC conversation; M-02 headset unplugged;
       M-03 mouth-to-ear latency; M-04 30 minutes without audible drift.
 
 ## T1.10 Image, release and measurements
