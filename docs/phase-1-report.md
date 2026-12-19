@@ -6,6 +6,7 @@ through the server with `vocal-cli`, and N1 and N2 are measured (`docs/spec/01-p
 | Target | Result | Status |
 | --- | --- | --- |
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.062 ms (10 clients, 3 speakers), 0.155 ms (100 streams) | met |
+| Voice during a large transfer (phase 1 risk 2) | p99 170 ms during a 25 MiB upload on a home network, no loss | degraded: see the proposal |
 | N2: mouth-to-ear latency < 60 ms median (fiber) | to be measured | waits for manual test M-03 (owner) |
 
 ## Machine and method
@@ -36,28 +37,58 @@ through the server with `vocal-cli`, and N1 and N2 are measured (`docs/spec/01-p
 
 The 25 MiB transfer took 0.06 s (395 MiB/s) over loopback.
 
+### Owner's run (P-01, partial), December 19, 2026
+
+Server in Docker (`docker/compose.yml`, host network) on the owner's Linux server; `vocal-cli`
+(release build) on a Linux laptop on the same home network, so all ten clients share the
+laptop's link. Same command, 60 s each. A `vocal-cli join Voice` session of the owner stayed in
+the channel during both runs, so each packet was relayed to one more client than counted (10
+instead of 9): about 10 % more traffic, which does not change the comparison.
+
+| Run | Voice packets expected | Lost | One-way p50 | One-way p99 | Max |
+| --- | --- | --- | --- | --- | --- |
+| 10 clients, 3 speakers | 81,000 | 0 | 2.94 ms | 24.63 ms | 97.42 ms |
+| same, with a 25 MiB transfer | 81,000 | 0 | 3.19 ms | 118.95 ms | 267.56 ms |
+| during the transfer only (3.0 s, 8.3 MiB/s) | 4,041 | 0 | 47.82 ms | 169.90 ms | 180.08 ms |
+
 ## Reading
 
 - **N1 is met** with a wide margin: the server relays a packet in 62 µs at the 99th percentile
   with 10 clients, and 155 µs with 100 streams. Docker with the host network costs nothing
   measurable.
 - **No loss** in any run, transfer included.
-- **Transfer:** over loopback, the transfer ends in 60 ms, so only 9 packets per speaker were
-  sent during it. The p99 rose from about 1 ms to 2.5 ms over those packets, with no loss. This
-  does **not** show what happens on a real link: loopback has no bottleneck, so QUIC congestion
-  control never has to hold voice behind the transfer. That is the risk named in the phase 1
-  plan, and it needs a run where the server's upload or the client's link is the bottleneck,
-  for example `vocal-cli bench --bulk-mib 25` from a home connection to the real server (manual
-  test P-01). Shaping the loopback with `tc netem` was not possible on this machine.
-- **Proposal if P-01 shows voice degrading during a transfer** (not applied): move file
-  transfers to a second, dedicated QUIC connection, so each connection has its own congestion
-  window and voice datagrams never wait behind file data; or, further, carry voice on an
-  encrypted UDP transport outside QUIC. The first one is a small change on the client and keeps
-  one protocol.
+- **Transfer over loopback:** the transfer ends in 60 ms, so it hardly shows: no loss, p99
+  from about 1 ms to 2.5 ms over the packets sent during it. Loopback has no bottleneck.
+- **Transfer over a real link (P-01): voice degrades.** Nothing is lost, but while the 25 MiB
+  go out (3 s at 8.3 MiB/s, about 70 Mbit/s, the laptop's link speed), the median one-way time
+  rises from 3 ms to 48 ms and the p99 from 25 ms to 170 ms. That is far above the P-01
+  criterion (p99 at most 20 ms above the run without transfer) and would be heard as a delay
+  of a sixth of a second whenever someone uploads a file. The phase 1 risk is confirmed.
+- **What the run cannot tell yet:** whether only the voice sent on the transfer's connection is
+  delayed (QUIC sends the datagrams behind the file data under one congestion window), or the
+  voice of every connection (the transfer fills a queue of the shared link, Wi-Fi or router
+  buffer). The bench gives one figure for all speakers, and in this run all clients share the
+  laptop's link.
+
+### Proposal (not applied)
+
+1. **Measure first:** report the bench per speaker, so the speaker whose connection carries
+   the transfer can be compared with the others on the same link. Small change to `vocal-cli`.
+2. **If only that connection suffers:** move file transfers to a second, dedicated QUIC
+   connection (or limit the share of the congestion window that file streams may use), so
+   voice datagrams never wait behind file data. A small client change that keeps one protocol.
+3. **If every connection suffers:** the queue is in the link, and no transport change on the
+   voice side can fix it. Pace file transfers below the link rate: a transfer rate limit on the
+   client (for example 80 % of the measured rate), or a delay-based congestion controller
+   (BBR, available in quinn) on the file connection, which keeps the link's queues short.
+
+An encrypted UDP transport outside QUIC would only help in case 2, at a much higher cost than
+a second connection, so it is not proposed first.
 
 ## Still to do by the owner
 
 - M-03 (mouth-to-ear latency, gives N2) and the other hardware tests in
   [`manual-tests.md`](manual-tests.md).
-- P-01: the bench with and without `--bulk-mib 25` over a real Internet link.
-- D-01: the Docker installation on the real server.
+- P-01: done on the home network (results above); a run from another network is still to do,
+  and the proposal above needs the owner's choice.
+- D-01: install and connection done; restart and stop times still to check.
