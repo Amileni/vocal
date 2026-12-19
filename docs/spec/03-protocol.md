@@ -75,13 +75,20 @@ history with `GetHistory`. Revoked access removes the channel from the local cac
 ## Channels in phase 1
 
 No database: the server creates one channel per audio profile, with ids 1 to 5 in the order
-`Voice`, `LowLatency`, `Eco`, `Music`, `Lossy`. Everything is allowed. `DevAuth` gives
-`user_id = session_id`; it is refused if `dev_key` is empty.
+`Voice`, `LowLatency`, `Eco`, `Music`, `Lossy`. Everything is allowed. Phase 2 keeps these five
+channels until they come from the database (T2.5).
 
-## Test sink (phase 1)
+## Authentication (phase 2)
 
-A stream of type `0x7F` sends bytes that the server reads and discards, at low priority.
-Accepted only if `dev_key` is not empty. Used to measure voice during a transfer.
+- `PasswordAuth { username, password, device_name }`: on success `AuthOk` carries a new
+  32-byte session token, kept by the client; the server stores its SHA-256 only.
+- `TokenAuth { token }`: `AuthOk.token` stays empty; each use pushes the expiry back to 90 days.
+- Any refusal (unknown user, wrong password, disabled account, unknown or expired token) is the
+  same `Error { AUTH_FAILED }`, then the connection closes. After 5 failures in a minute for
+  one (IP, username) pair, the next attempts get `RATE_LIMITED`.
+- `Logout` (after authentication): revokes the token of the current session, replies `Ok`,
+  then the server closes the connection.
+- `DevAuth` (field 11) and the `0x7F` test sink of phase 1 are removed.
 
 ## HTTP (phase 2)
 

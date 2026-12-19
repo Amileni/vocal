@@ -28,8 +28,10 @@ below; the addresses are examples (`vocal.example.org`, `192.0.2.10`).
   Then set `tls_cert = "/etc/letsencrypt/live/vocal.example.org/fullchain.pem"` and
   `tls_key = "/etc/letsencrypt/live/vocal.example.org/privkey.pem"`. The key stays readable by
   that user only: never make it world-readable.
-- **Development key (phase 1):** `dev_key` enables the development authentication used by
-  `vocal-cli`. Pick a long random value, for example `openssl rand -hex 24`. Empty disables it.
+- **Accounts (phase 2):** everyone logs in with a username and a password; the development
+  key of phase 1 is gone. A configuration file that still has a `dev_key` line is refused at
+  startup: delete that line. The first administrator and invitations come with the HTTP
+  listener (phase 2, T2.4).
 
 ## With Docker
 
@@ -42,11 +44,10 @@ sudo curl -fsSLo data/config.toml https://raw.githubusercontent.com/Amileni/voca
 ```
 
 In `data/config.toml`, set `data_dir = "/data"` (the path inside the container; the default
-`"data"` would mean `/data/data`) and `dev_key`:
+`"data"` would mean `/data/data`):
 
 ```bash
 sudo sed -i 's|^data_dir = .*|data_dir = "/data"|' /opt/vocal/data/config.toml
-sudo nano /opt/vocal/data/config.toml   # dev_key = "..."
 ```
 
 Then, **after** every file is in place, give the data directory to the container's user,
@@ -66,7 +67,7 @@ socket. With a public certificate, add its directories as read-only volumes, for
 
 Until the owner publishes the first release, the image is not on `ghcr.io` yet: build it from a
 clone of the repository: prepare `docker/data/config.toml` as above (`data_dir = "/data"`,
-`dev_key`, then `chown -R 10001:10001 docker/data`), then run
+then `chown -R 10001:10001 docker/data`), then run
 `docker compose -f docker/compose.yml build` and `docker compose -f docker/compose.yml up -d`.
 
 **Update:** `sudo docker compose pull && sudo docker compose up -d`.
@@ -93,7 +94,7 @@ distribution.
    sudo install -m 0755 vocal-server-x86_64-linux /usr/local/bin/vocal-server
    sudo install -d -m 0750 -o root -g vocal /etc/vocal
    sudo install -m 0640 -o root -g vocal config.example.toml /etc/vocal/config.toml
-   # In /etc/vocal/config.toml: data_dir = "/var/lib/vocal", and dev_key.
+   # In /etc/vocal/config.toml: data_dir = "/var/lib/vocal".
    sudo install -m 0644 vocal-server.service /etc/systemd/system/
    sudo systemctl daemon-reload && sudo systemctl enable --now vocal-server
    journalctl -u vocal-server | grep fingerprint

@@ -2,10 +2,9 @@
 
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
-Status: phase 1 in progress. The server accepts QUIC connections with development
-authentication and relays voice within channels (T1.4). `vocal-cli` talks through the
-microphone and speakers on Windows (T1.9), and sends and records WAV files on Linux and Windows
-(T1.8).
+Status: phase 2 in progress. The server keeps accounts in a SQLite database, logs people in
+with a password or a session token, and relays voice within channels. `vocal-cli` talks through
+the microphone and speakers on Windows, and sends and records WAV files on Linux and Windows.
 
 ## Trying `vocal-cli`
 
@@ -14,12 +13,14 @@ artifacts `vocal-cli-linux-x86_64` and `vocal-cli-windows-x86_64`). With a serve
 (see below; its log shows the certificate fingerprint):
 
 ```bash
-export VOCAL_DEV_KEY=the-dev-key-of-the-server
-vocal-cli --server vocal.example.org:4433 --name bob --fingerprint <hex> join Voice --output received.wav
-vocal-cli --server vocal.example.org:4433 --name alice join 1 --input speech.wav
+vocal-cli --server vocal.example.org:4433 --username bob --fingerprint <hex> join Lobby --output received.wav
+VOCAL_PASSWORD=... vocal-cli --server vocal.example.org:4433 --username alice join 1 --input speech.wav
 ```
 
-The fingerprint is remembered after the first connection. `--input` takes a 48 kHz WAV file
+The password comes from `VOCAL_PASSWORD` or is asked for. The fingerprint and the session token
+the server returns are remembered after the first connection (`known_servers` and `tokens`, in
+`%APPDATA%\vocal` on Windows, `~/.config/vocal` elsewhere), so the password is needed again
+only once the token expires or is revoked. `--input` takes a 48 kHz WAV file
 (mono or stereo); `--output` writes what is heard until Ctrl-C.
 
 On Windows, without `--input` and `--output`, `vocal-cli` uses the default microphone and
