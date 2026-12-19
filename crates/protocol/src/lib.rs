@@ -2,6 +2,7 @@
 
 mod error;
 mod frame;
+pub mod perm;
 mod voice;
 
 pub use error::ProtocolError;

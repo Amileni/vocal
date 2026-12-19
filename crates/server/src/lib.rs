@@ -3,6 +3,7 @@
 mod config;
 pub mod db;
 mod net;
+pub mod perm;
 mod rate;
 mod relay;
 mod router;
