@@ -70,6 +70,21 @@ instead of 9): about 10 % more traffic, which does not change the comparison.
   buffer). The bench gives one figure for all speakers, and in this run all clients share the
   laptop's link.
 
+### Second owner's run, with the split (December 19, 2026)
+
+Same setup (laptop on Wi-Fi, server on a cable), `bench --bulk-mib 25`, no other session:
+
+| Voice sent during the transfer (2.6 s, 9.7 MiB/s) | Expected | Lost | p50 | p99 | Max |
+| --- | --- | --- | --- | --- | --- |
+| all speakers | 3,465 | 0 | 25.87 ms | 84.79 ms | 105.26 ms |
+| from the transfer's connection | 1,152 | 0 | 27.81 ms | 84.79 ms | 105.26 ms |
+| from the other speakers (other connections, same link) | 2,313 | 0 | 24.55 ms | 80.64 ms | 98.74 ms |
+
+The other connections are delayed as much as the transfer's own: the queue is in the shared
+link (the laptop's Wi-Fi upload), not in the QUIC connection. A second QUIC connection for
+files would not help here; pacing transfers below the link rate (case 3 below) is the fix to
+study. A run over a cable is still useful to see whether Wi-Fi alone explains it.
+
 ### Proposal (not applied)
 
 1. **Measure first:** `vocal-cli bench --bulk-mib` now splits the voice sent during the
