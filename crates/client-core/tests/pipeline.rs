@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use common::*;
 use tokio::sync::mpsc;
 use vocal_audio::{
-    AudioProfile, AudioStage, FileCapture, FileSink, ProcessingSettings, StageChain,
+    AudioError, AudioProfile, AudioStage, CaptureBackend, FileCapture, FileSink,
+    ProcessingSettings, StageChain,
 };
 use vocal_client_core::{
     Client, ClientEvent, LossSim, Pipeline, PipelineOptions, TransmitMode, VoiceInput,
@@ -582,6 +583,45 @@ async fn switch_devices_keeps_session() {
         low >= 60 && high >= 60,
         "440 Hz in {low}, 660 Hz in {high} windows"
     );
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+/// A microphone that cannot be opened.
+struct BrokenCapture;
+
+impl CaptureBackend for BrokenCapture {
+    fn start(&mut self, _channels: u16, _sink: rtrb::Producer<f32>) -> Result<(), AudioError> {
+        Err(AudioError::Device("unplugged".to_owned()))
+    }
+
+    fn stop(&mut self) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_switch_keeps_the_old_devices() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.wav"), dir.path().join("out.wav"));
+    write_tone(&input, 440.0, 0.5, 3.0);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let listener = listen(&mut bob, &output, None);
+    let talker = talk(&alice, &input);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let switched = listener.switch_devices(
+        Box::new(BrokenCapture),
+        Box::new(FileSink::new(&dir.path().join("new.wav"))),
+    );
+    assert!(switched.is_err());
+    finish_talking(vec![talker]).await;
+    listener.stop();
+
+    // The old sink kept recording after the failed switch.
+    let out = read_mono(&output);
+    let with_tone = count_windows(&out, |w| rms(w) > 0.1 && tone_share(w, 440.0) > 0.5);
+    assert!(with_tone >= 120, "tone in {with_tone} of 150 windows");
     alice.client.close().await;
     bob.client.close().await;
 }

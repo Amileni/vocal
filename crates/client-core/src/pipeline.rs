@@ -243,11 +243,19 @@ impl Pipeline {
 
         let (reference_in, reference_out) = rtrb::RingBuffer::new(REFERENCE_RING_MS * per_ms);
         let out = match options.playback {
-            Some(playback) => Some(pipeline.start_playback(playback)?),
+            Some(playback) => {
+                let (playback, out) = pipeline.start_playback(playback)?;
+                lock(&pipeline.devices).playback = Some(playback);
+                Some(out)
+            }
             None => None,
         };
         let input = match options.capture {
-            Some(capture) => Some(pipeline.start_capture(capture)?),
+            Some(capture) => {
+                let (capture, input) = pipeline.start_capture(capture)?;
+                lock(&pipeline.devices).capture = Some(capture);
+                Some(input)
+            }
             None => None,
         };
 
@@ -290,32 +298,24 @@ impl Pipeline {
         Ok(pipeline)
     }
 
-    /// Starts `capture` and keeps it; returns the end the talker reads.
+    /// Starts `capture`; returns it with the end the talker reads.
     fn start_capture(
         &self,
         mut capture: Box<dyn CaptureBackend>,
-    ) -> Result<rtrb::Consumer<f32>, ClientError> {
+    ) -> Result<(Box<dyn CaptureBackend>, rtrb::Consumer<f32>), ClientError> {
         let (producer, consumer) = rtrb::RingBuffer::new(CAPTURE_RING_MS * self.per_ms);
         capture.start(self.channels, producer)?;
-        let old = lock(&self.devices).capture.replace(capture);
-        if let Some(mut old) = old {
-            old.stop();
-        }
-        Ok(consumer)
+        Ok((capture, consumer))
     }
 
-    /// Starts `playback` and keeps it; returns the end the mixer fills.
+    /// Starts `playback`; returns it with the end the mixer fills.
     fn start_playback(
         &self,
         mut playback: Box<dyn PlaybackBackend>,
-    ) -> Result<rtrb::Producer<f32>, ClientError> {
+    ) -> Result<(Box<dyn PlaybackBackend>, rtrb::Producer<f32>), ClientError> {
         let (producer, consumer) = rtrb::RingBuffer::new(PLAYBACK_RING_MS * self.per_ms);
         playback.start(self.channels, consumer)?;
-        let old = lock(&self.devices).playback.replace(playback);
-        if let Some(mut old) = old {
-            old.stop();
-        }
-        Ok(producer)
+        Ok((playback, producer))
     }
 
     /// Where to push received voice.
@@ -356,11 +356,30 @@ impl Pipeline {
         capture: Box<dyn CaptureBackend>,
         playback: Box<dyn PlaybackBackend>,
     ) -> Result<(), ClientError> {
-        let out = self.start_playback(playback)?;
+        let (mut playback, out) = self.start_playback(playback)?;
+        let (capture, input) = match self.start_capture(capture) {
+            Ok(started) => started,
+            Err(error) => {
+                playback.stop();
+                return Err(error);
+            }
+        };
         *lock(&self.control.new_output) = Some(out);
-        lock(&self.input.inbound).active = true;
-        let input = self.start_capture(capture)?;
         *lock(&self.control.new_input) = Some(input);
+        lock(&self.input.inbound).active = true;
+        let (old_capture, old_playback) = {
+            let mut devices = lock(&self.devices);
+            (
+                devices.capture.replace(capture),
+                devices.playback.replace(playback),
+            )
+        };
+        if let Some(mut old) = old_capture {
+            old.stop();
+        }
+        if let Some(mut old) = old_playback {
+            old.stop();
+        }
         Ok(())
     }
 
