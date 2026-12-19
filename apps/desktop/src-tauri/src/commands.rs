@@ -14,6 +14,8 @@ use vocal_client_core::{
 };
 use vocal_protocol::pb;
 
+use crate::ptt::{Binding, Watched};
+use crate::settings::{AudioSettings, PersonVolume, Settings};
 use crate::tokens::TokenStore;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -120,6 +122,14 @@ impl From<&pb::Channel> for ChannelView {
     }
 }
 
+/// An invitation link to give to a friend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub url: String,
+    pub expires_at_ms: i64,
+}
+
 /// The one event stream the interface listens to.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -129,6 +139,8 @@ pub enum UiEvent {
     #[serde(rename_all = "camelCase")]
     State {
         session_id: Option<u32>,
+        /// The user may create invitations (`MANAGE_USERS`, decision D4).
+        can_invite: bool,
         channels: Vec<ChannelView>,
         members: Vec<MemberView>,
     },
@@ -162,7 +174,20 @@ pub enum UiEvent {
 
 /// Opens the audio devices for a call.
 pub trait AudioDevices: Send + Sync {
-    fn open(&self) -> AudioPair;
+    fn open(&self, settings: &AudioSettings) -> AudioPair;
+    /// Device names for the settings screen; empty where live audio is not supported.
+    fn list(&self, settings: &AudioSettings) -> DeviceLists {
+        let _ = settings;
+        DeviceLists::default()
+    }
+}
+
+/// Devices the settings screen offers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLists {
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 /// Capture and playback for one call; `None` where the device could not be opened.
@@ -179,6 +204,8 @@ struct Live {
     client: Arc<Client>,
     shared: Arc<LiveShared>,
     task: JoinHandle<()>,
+    /// `host:port`, the key of the per-person volumes.
+    server: String,
 }
 
 /// Read by the event task.
@@ -194,6 +221,15 @@ pub struct Core {
     audio: Arc<dyn AudioDevices>,
     emit: Emit,
     live: tokio::sync::Mutex<Option<Live>>,
+    /// The live connection's pipeline holder and server, for the push-to-talk thread and
+    /// settings changes, which do not wait for `live`.
+    current: Mutex<Option<(Arc<LiveShared>, String)>>,
+    settings: Mutex<Settings>,
+    /// `None`: settings are not saved (tests).
+    settings_path: Option<std::path::PathBuf>,
+    ptt_pressed: std::sync::atomic::AtomicBool,
+    /// The push-to-talk binding the watcher follows.
+    ptt: Arc<Watched>,
 }
 
 /// Where the token of an account on a server is kept.
@@ -202,12 +238,131 @@ fn token_key(server: &str, username: &str) -> String {
 }
 
 impl Core {
-    pub fn new(tokens: Arc<dyn TokenStore>, audio: Arc<dyn AudioDevices>, emit: Emit) -> Self {
+    /// With `settings_path`, settings are read from it now and written to it on each change.
+    pub fn new(
+        tokens: Arc<dyn TokenStore>,
+        audio: Arc<dyn AudioDevices>,
+        emit: Emit,
+        settings_path: Option<std::path::PathBuf>,
+    ) -> Self {
+        let settings = settings_path
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        let ptt = Arc::new(Watched::default());
+        ptt.set(binding(&settings));
         Self {
             tokens,
             audio,
             emit,
             live: tokio::sync::Mutex::new(None),
+            current: Mutex::new(None),
+            settings: Mutex::new(settings),
+            settings_path,
+            ptt_pressed: std::sync::atomic::AtomicBool::new(false),
+            ptt,
+        }
+    }
+
+    /// The binding the push-to-talk watcher follows.
+    pub fn ptt_binding(&self) -> Arc<Watched> {
+        self.ptt.clone()
+    }
+
+    /// The push-to-talk key went down or up.
+    pub fn set_ptt(&self, pressed: bool) {
+        self.ptt_pressed
+            .store(pressed, std::sync::atomic::Ordering::Release);
+        if let Some((shared, _)) = lock(&self.current).as_ref()
+            && let Some(pipeline) = lock(&shared.pipeline).as_ref()
+        {
+            pipeline.set_ptt(pressed);
+        }
+    }
+
+    pub fn settings(&self) -> Settings {
+        lock(&self.settings).clone()
+    }
+
+    /// Device names for the settings screen, with the chosen API.
+    pub fn devices(&self) -> DeviceLists {
+        let audio = lock(&self.settings).audio.clone();
+        self.audio.list(&audio)
+    }
+
+    /// Saves new settings and applies them to the call at once; changed devices are switched
+    /// without reconnecting. The volumes are kept as they are (see [`Core::set_volume`]).
+    pub fn update_settings(&self, new: Settings) -> Result<(), CommandError> {
+        let new = new.sanitized();
+        if let Some(key) = new.ptt_key.as_deref()
+            && key.parse::<Binding>().is_err()
+        {
+            return Err(CommandError::Invalid(format!(
+                "unknown push-to-talk key {key:?}"
+            )));
+        }
+        let old = {
+            let mut settings = lock(&self.settings);
+            let volumes = std::mem::take(&mut settings.volumes);
+            let old = std::mem::replace(
+                &mut *settings,
+                Settings {
+                    volumes,
+                    ..new.clone()
+                },
+            );
+            self.save(&settings);
+            old
+        };
+        self.ptt.set(binding(&new));
+        let current = lock(&self.current).as_ref().map(|(s, _)| s.clone());
+        let Some(shared) = current else {
+            return Ok(());
+        };
+        let pipeline = lock(&shared.pipeline);
+        let Some(pipeline) = pipeline.as_ref() else {
+            return Ok(());
+        };
+        pipeline.set_transmit_mode(new.transmit.into());
+        pipeline.set_processing(new.processing_settings());
+        if old.audio != new.audio {
+            match self.audio.open(&new.audio) {
+                AudioPair {
+                    capture: Some(capture),
+                    playback: Some(playback),
+                } => pipeline
+                    .switch_devices(capture, playback)
+                    .map_err(|e| CommandError::Failed(format!("cannot switch the devices: {e}")))?,
+                _ => {
+                    return Err(CommandError::Failed(
+                        "cannot open the chosen devices".to_owned(),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The local volume and mute of a person on the current server, saved and applied.
+    pub fn set_volume(&self, user_id: u64, volume: PersonVolume) -> Result<(), CommandError> {
+        let current = lock(&self.current).clone();
+        let (shared, server) = current.ok_or(CommandError::NotConnected)?;
+        {
+            let mut settings = lock(&self.settings);
+            settings.set_volume(&server, user_id, volume);
+            self.save(&settings);
+        }
+        if let Some(pipeline) = lock(&shared.pipeline).as_ref() {
+            pipeline.set_user_volume(user_id, volume.gain());
+        }
+        Ok(())
+    }
+
+    fn save(&self, settings: &Settings) {
+        if let Some(path) = &self.settings_path
+            && let Err(error) = settings.save(path)
+        {
+            warn!(%error, path = %path.display(), "cannot save the settings");
         }
     }
 
@@ -252,8 +407,9 @@ impl Core {
         };
 
         self.disconnect().await;
+        let fingerprint_text = request.fingerprint.trim().to_owned();
         let options = ConnectOptions {
-            server,
+            server: server.clone(),
             trust,
             credentials,
         };
@@ -280,11 +436,21 @@ impl Core {
             key,
             Arc::downgrade(&client),
         ));
+        *lock(&self.current) = Some((shared.clone(), server.clone()));
         *self.live.lock().await = Some(Live {
             client,
             shared,
             task,
+            server: server.clone(),
         });
+        {
+            // Fill the form next time; never the password.
+            let mut settings = lock(&self.settings);
+            settings.server = server;
+            settings.username = username;
+            settings.fingerprint = fingerprint_text;
+            self.save(&settings);
+        }
         info!(session_id, "connected");
         Ok(session_id)
     }
@@ -294,6 +460,7 @@ impl Core {
         let Some(live) = self.live.lock().await.take() else {
             return;
         };
+        lock(&self.current).take();
         live.task.abort();
         stop_pipeline(&live.shared);
         match Arc::try_unwrap(live.client) {
@@ -313,7 +480,8 @@ impl Core {
             .unwrap_or(AudioProfile::Voice);
         live.client.join(channel_id).await?;
         stop_pipeline(&live.shared);
-        let devices = self.audio.open();
+        let settings = self.settings();
+        let devices = self.audio.open(&settings.audio);
         let missing = match (&devices.capture, &devices.playback) {
             (None, None) => Some("no microphone and no speakers"),
             (None, Some(_)) => Some("no microphone"),
@@ -326,11 +494,17 @@ impl Core {
                 profile,
                 capture: devices.capture,
                 playback: devices.playback,
+                processing: settings.processing_settings(),
+                transmit: settings.transmit.into(),
                 ..PipelineOptions::default()
             },
         );
         match pipeline {
             Ok(pipeline) => {
+                pipeline.set_ptt(self.ptt_pressed.load(std::sync::atomic::Ordering::Acquire));
+                for (user_id, volume) in settings.volumes_for(&live.server) {
+                    pipeline.set_user_volume(user_id, volume.gain());
+                }
                 *lock(&live.shared.voice) = Some(pipeline.input());
                 *lock(&live.shared.pipeline) = Some(pipeline);
                 if let Some(reason) = missing {
@@ -358,6 +532,25 @@ impl Core {
         Ok(())
     }
 
+    /// A single-use invitation link (7 days); needs `MANAGE_USERS`.
+    pub async fn create_invite(&self) -> Result<Invite, CommandError> {
+        let live = self.live.lock().await;
+        let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        match live.client.create_invite().await {
+            Ok(invite) => Ok(Invite {
+                url: invite.url,
+                expires_at_ms: invite.expires_at_ms,
+            }),
+            Err(ClientError::Server {
+                code: pb::ErrorCode::Forbidden,
+                ..
+            }) => Err(CommandError::Failed(
+                "you are not allowed to invite people".to_owned(),
+            )),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Own mute and deafen, as others see them.
     pub async fn set_voice_state(&self, muted: bool, deafened: bool) -> Result<(), CommandError> {
         let live = self.live.lock().await;
@@ -365,6 +558,10 @@ impl Core {
         live.client.set_voice_state(muted, deafened).await?;
         Ok(())
     }
+}
+
+fn binding(settings: &Settings) -> Option<Binding> {
+    settings.ptt_key.as_deref().and_then(|k| k.parse().ok())
 }
 
 fn stop_pipeline(shared: &LiveShared) {
@@ -389,6 +586,12 @@ async fn forward(
     client: Weak<Client>,
 ) {
     let session_id = || client.upgrade().and_then(|c| c.session_id());
+    let can_invite = || {
+        client
+            .upgrade()
+            .and_then(|c| c.global_permissions())
+            .is_some_and(|p| p & vocal_protocol::perm::MANAGE_USERS != 0)
+    };
     while let Some(event) = events.recv().await {
         if let Some(voice) = lock(&shared.voice).as_ref() {
             voice.observe(&event);
@@ -399,6 +602,7 @@ async fn forward(
                 *lock(&shared.channels) = state.channels.clone();
                 UiEvent::State {
                     session_id: session_id(),
+                    can_invite: can_invite(),
                     channels: state.channels.iter().map(ChannelView::from).collect(),
                     members: state.members.iter().map(MemberView::from).collect(),
                 }

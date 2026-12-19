@@ -5,6 +5,8 @@ export type Connection = "connected" | "reconnecting" | "disconnected";
 
 export interface ViewState {
   sessionId: number | null;
+  /** May create invitation links. */
+  canInvite: boolean;
   channels: Channel[];
   members: Map<number, Member>;
   /** Remote sessions currently speaking. */
@@ -19,6 +21,7 @@ export interface ViewState {
 
 export const initialState: ViewState = {
   sessionId: null,
+  canInvite: false,
   channels: [],
   members: new Map(),
   speaking: new Set(),
@@ -34,6 +37,7 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
       return {
         ...state,
         sessionId: event.sessionId ?? state.sessionId,
+        canInvite: event.canInvite,
         channels: event.channels,
         members: new Map(event.members.filter((m) => m.connected).map((m) => [m.sessionId, m])),
         speaking: new Set(),

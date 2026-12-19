@@ -3,17 +3,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use vocal_audio::{FileCapture, FileSink};
+use vocal_desktop::settings::{PersonVolume, Settings, Transmit};
 use vocal_desktop::{
     AudioDevices, AudioPair, CommandError, ConnectRequest, Core, Emit, MemoryStore, TokenStore,
     UiEvent,
 };
-use vocal_server::perm::MEMBER;
+use vocal_server::perm::{ADMINISTRATOR, MEMBER};
 use vocal_server::{Config, ServerHandle, ServerOptions};
 
 const STEP: Duration = Duration::from_secs(20);
@@ -41,6 +43,9 @@ impl Server {
                 .await
                 .unwrap();
         }
+        vocal_server::accounts::create_user(handle.db(), "admin", PASSWORD, &[ADMINISTRATOR])
+            .await
+            .unwrap();
         Self { _dir: dir, handle }
     }
 
@@ -65,10 +70,12 @@ impl Server {
 struct Files {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
+    opened: AtomicUsize,
 }
 
 impl AudioDevices for Files {
-    fn open(&self) -> AudioPair {
+    fn open(&self, _settings: &vocal_desktop::settings::AudioSettings) -> AudioPair {
+        self.opened.fetch_add(1, Ordering::SeqCst);
         AudioPair {
             capture: self
                 .input
@@ -89,6 +96,10 @@ struct App {
 }
 
 fn app(files: Files) -> App {
+    app_with(Arc::new(files), None)
+}
+
+fn app_with(files: Arc<Files>, settings: Option<PathBuf>) -> App {
     let tokens = Arc::new(MemoryStore::default());
     let (tx, events) = mpsc::unbounded_channel();
     let tx = Mutex::new(tx);
@@ -96,7 +107,7 @@ fn app(files: Files) -> App {
         let _ = tx.lock().unwrap().send(event);
     });
     App {
-        core: Core::new(tokens.clone(), Arc::new(files), emit),
+        core: Core::new(tokens.clone(), files, emit, settings),
         tokens,
         events,
     }
@@ -265,11 +276,11 @@ async fn speaking_reaches_the_interface() {
     tone(&input, 3.0);
     let mut alice = app(Files {
         input: Some(input),
-        output: None,
+        ..Files::default()
     });
     let mut bob = app(Files {
-        input: None,
         output: Some(dir.path().join("out.wav")),
+        ..Files::default()
     });
     let alice_session = alice
         .core
@@ -296,4 +307,217 @@ async fn speaking_reaches_the_interface() {
     })
     .await;
     bob.core.disconnect().await;
+}
+
+async fn user_id_of(app: &mut App, name: &str) -> u64 {
+    loop {
+        match wait(app, |e| {
+            matches!(e, UiEvent::State { .. } | UiEvent::Member { .. })
+        })
+        .await
+        {
+            UiEvent::State { members, .. } => {
+                if let Some(m) = members.iter().find(|m| m.display_name == name) {
+                    return m.user_id;
+                }
+            }
+            UiEvent::Member { member } if member.display_name == name => return member.user_id,
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn push_to_talk_setting_gates_the_voice() {
+    let server = Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    tone(&input, 6.0);
+    let alice = app(Files {
+        input: Some(input),
+        ..Files::default()
+    });
+    let mut bob = app(Files {
+        output: Some(dir.path().join("out.wav")),
+        ..Files::default()
+    });
+    let alice_session = alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    alice
+        .core
+        .update_settings(Settings {
+            transmit: Transmit::PushToTalk,
+            ptt_key: Some("F13".to_owned()),
+            ..alice.core.settings()
+        })
+        .unwrap();
+    bob.core
+        .connect(server.request("bob", PASSWORD))
+        .await
+        .unwrap();
+    bob.core.join(1).await.unwrap();
+    alice.core.join(1).await.unwrap();
+    let quiet = tokio::time::timeout(Duration::from_millis(800), async {
+        wait(&mut bob, |e| matches!(e, UiEvent::Speaking { .. })).await
+    })
+    .await;
+    assert!(
+        quiet.is_err(),
+        "voice sent with the key released: {quiet:?}"
+    );
+
+    alice.core.set_ptt(true);
+    wait(&mut bob, |e| {
+        matches!(e, UiEvent::Speaking { session_id, active: true } if *session_id == alice_session)
+    })
+    .await;
+    alice.core.set_ptt(false);
+    wait(&mut bob, |e| {
+        matches!(e, UiEvent::Speaking { session_id, active: false } if *session_id == alice_session)
+    })
+    .await;
+
+    // Back to continuous during the call: voice flows without the key.
+    alice
+        .core
+        .update_settings(Settings {
+            transmit: Transmit::Continuous,
+            ..alice.core.settings()
+        })
+        .unwrap();
+    wait(&mut bob, |e| {
+        matches!(e, UiEvent::Speaking { session_id, active: true } if *session_id == alice_session)
+    })
+    .await;
+    alice.core.disconnect().await;
+    bob.core.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_are_saved_without_secrets_and_volumes_per_server() {
+    let server = Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let mut alice = app_with(Arc::new(Files::default()), Some(path.clone()));
+    assert_eq!(
+        alice.core.set_volume(5, PersonVolume::default()),
+        Err(CommandError::NotConnected)
+    );
+    let bob = app(Files::default());
+    bob.core
+        .connect(server.request("bob", PASSWORD))
+        .await
+        .unwrap();
+    alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    let bob_id = user_id_of(&mut alice, "bob").await;
+    let quiet = PersonVolume {
+        volume: 0.5,
+        muted: true,
+    };
+    alice.core.set_volume(bob_id, quiet).unwrap();
+    assert!(matches!(
+        alice.core.update_settings(Settings {
+            ptt_key: Some("NoSuchKey".to_owned()),
+            ..alice.core.settings()
+        }),
+        Err(CommandError::Invalid(_))
+    ));
+    alice.core.disconnect().await;
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("\"username\": \"alice\""), "{text}");
+    assert!(!text.contains(PASSWORD), "password saved: {text}");
+    let reloaded = Settings::load(&path);
+    let server_key = server.handle.local_addr().to_string();
+    assert_eq!(
+        reloaded.volumes_for(&server_key).collect::<Vec<_>>(),
+        vec![(bob_id, quiet)]
+    );
+    assert_eq!(reloaded.volumes_for("vocal.example.org:4433").count(), 0);
+    // A new start reads them back.
+    let again = app_with(Arc::new(Files::default()), Some(path));
+    assert_eq!(again.core.settings().username, "alice");
+    bob.core.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changed_devices_are_switched_without_reconnecting() {
+    let server = Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    tone(&input, 3.0);
+    let files = Arc::new(Files {
+        input: Some(input),
+        output: Some(dir.path().join("out.wav")),
+        ..Files::default()
+    });
+    let mut alice = app_with(files.clone(), None);
+    alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    alice.core.join(1).await.unwrap();
+    assert_eq!(files.opened.load(Ordering::SeqCst), 1);
+    let mut settings = alice.core.settings();
+    settings.audio.input_device = Some("Headset".to_owned());
+    alice.core.update_settings(settings.clone()).unwrap();
+    assert_eq!(files.opened.load(Ordering::SeqCst), 2);
+    // Same devices again: nothing reopened.
+    alice.core.update_settings(settings).unwrap();
+    assert_eq!(files.opened.load(Ordering::SeqCst), 2);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = alice.events.try_recv() {
+        assert!(!matches!(
+            event,
+            UiEvent::Reconnecting | UiEvent::Disconnected { .. }
+        ));
+    }
+    assert_eq!(alice.core.leave().await, Ok(()));
+    alice.core.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_managers_can_invite() {
+    let server = Server::start().await;
+    let mut alice = app(Files::default());
+    alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    let UiEvent::State { can_invite, .. } =
+        wait(&mut alice, |e| matches!(e, UiEvent::State { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(!can_invite);
+    assert!(matches!(
+        alice.core.create_invite().await,
+        Err(CommandError::Failed(_))
+    ));
+
+    let mut admin = app(Files::default());
+    admin
+        .core
+        .connect(server.request("admin", PASSWORD))
+        .await
+        .unwrap();
+    let UiEvent::State { can_invite, .. } =
+        wait(&mut admin, |e| matches!(e, UiEvent::State { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(can_invite);
+    let invite = admin.core.create_invite().await.unwrap();
+    assert!(invite.url.contains("/invite/"), "{}", invite.url);
+    alice.core.disconnect().await;
+    admin.core.disconnect().await;
 }

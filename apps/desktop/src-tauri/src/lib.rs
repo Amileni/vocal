@@ -5,16 +5,20 @@
 
 mod about;
 mod commands;
+pub mod ptt;
+pub mod settings;
 mod tokens;
 
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, State};
 
+use settings::{AudioSettings, PersonVolume, Settings};
+
 pub use about::{About, about_info};
 pub use commands::{
-    AudioDevices, AudioPair, ChannelView, CommandError, ConnectRequest, Core, Emit, MemberView,
-    UiEvent,
+    AudioDevices, AudioPair, ChannelView, CommandError, ConnectRequest, Core, DeviceLists, Emit,
+    Invite, MemberView, UiEvent,
 };
 pub use tokens::{MemoryStore, TokenStore};
 
@@ -26,17 +30,39 @@ struct DefaultDevices;
 
 impl AudioDevices for DefaultDevices {
     #[cfg(windows)]
-    fn open(&self) -> AudioPair {
-        use vocal_audio::{DeviceCapture, DeviceOptions, DevicePlayback};
+    fn open(&self, settings: &AudioSettings) -> AudioPair {
+        use vocal_audio::{DeviceCapture, DevicePlayback};
         AudioPair {
-            capture: Some(Box::new(DeviceCapture::new(DeviceOptions::default()))),
-            playback: Some(Box::new(DevicePlayback::new(DeviceOptions::default()))),
+            capture: Some(Box::new(DeviceCapture::new(settings.device_options()))),
+            playback: Some(Box::new(DevicePlayback::new(settings.device_options()))),
         }
     }
 
     #[cfg(not(windows))]
-    fn open(&self) -> AudioPair {
+    fn open(&self, _settings: &AudioSettings) -> AudioPair {
         AudioPair::default()
+    }
+
+    fn list(&self, settings: &AudioSettings) -> DeviceLists {
+        use vocal_audio::DeviceKind;
+        let devices = match vocal_audio::list_devices(settings.device_options().backend) {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::debug!(%error, "no device list");
+                return DeviceLists::default();
+            }
+        };
+        let names = |kind| {
+            devices
+                .iter()
+                .filter(|d| d.kind == kind)
+                .map(|d| d.name.clone())
+                .collect()
+        };
+        DeviceLists {
+            inputs: names(DeviceKind::Input),
+            outputs: names(DeviceKind::Output),
+        }
     }
 }
 
@@ -52,29 +78,29 @@ fn token_store() -> Arc<dyn TokenStore> {
 }
 
 #[tauri::command]
-async fn connect(core: State<'_, Core>, request: ConnectRequest) -> Result<u32, CommandError> {
+async fn connect(core: State<'_, Arc<Core>>, request: ConnectRequest) -> Result<u32, CommandError> {
     core.connect(request).await
 }
 
 #[tauri::command]
-async fn disconnect(core: State<'_, Core>) -> Result<(), CommandError> {
+async fn disconnect(core: State<'_, Arc<Core>>) -> Result<(), CommandError> {
     core.disconnect().await;
     Ok(())
 }
 
 #[tauri::command]
-async fn join(core: State<'_, Core>, channel_id: u64) -> Result<(), CommandError> {
+async fn join(core: State<'_, Arc<Core>>, channel_id: u64) -> Result<(), CommandError> {
     core.join(channel_id).await
 }
 
 #[tauri::command]
-async fn leave(core: State<'_, Core>) -> Result<(), CommandError> {
+async fn leave(core: State<'_, Arc<Core>>) -> Result<(), CommandError> {
     core.leave().await
 }
 
 #[tauri::command]
 async fn set_voice_state(
-    core: State<'_, Core>,
+    core: State<'_, Arc<Core>>,
     muted: bool,
     deafened: bool,
 ) -> Result<(), CommandError> {
@@ -82,8 +108,52 @@ async fn set_voice_state(
 }
 
 #[tauri::command]
+async fn create_invite(core: State<'_, Arc<Core>>) -> Result<Invite, CommandError> {
+    core.create_invite().await
+}
+
+#[tauri::command]
 fn about() -> About {
     about_info()
+}
+
+#[tauri::command]
+fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
+    core.settings()
+}
+
+#[tauri::command]
+fn update_settings(core: State<'_, Arc<Core>>, settings: Settings) -> Result<(), CommandError> {
+    core.update_settings(settings)
+}
+
+#[tauri::command]
+fn set_volume(
+    core: State<'_, Arc<Core>>,
+    user_id: u64,
+    volume: PersonVolume,
+) -> Result<(), CommandError> {
+    core.set_volume(user_id, volume)
+}
+
+#[tauri::command]
+async fn list_devices(core: State<'_, Arc<Core>>) -> Result<DeviceLists, CommandError> {
+    let core = core.inner().clone();
+    tokio::task::spawn_blocking(move || core.devices())
+        .await
+        .map_err(|e| CommandError::Failed(e.to_string()))
+}
+
+/// Waits up to 10 s for the next key or side mouse button; `None` if nothing was pressed.
+#[tauri::command]
+async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
+    tokio::task::spawn_blocking(|| {
+        let mut devices = ptt::Devices::open()
+            .ok_or_else(|| CommandError::Failed("cannot read the keyboard and mouse".to_owned()))?;
+        Ok(ptt::capture(&mut devices, std::time::Duration::from_secs(10)).map(|b| b.to_string()))
+    })
+    .await
+    .map_err(|e| CommandError::Failed(e.to_string()))?
 }
 
 /// Starts the application; returns when its window is closed.
@@ -95,7 +165,23 @@ pub fn run() -> tauri::Result<()> {
             let emit: Emit = Arc::new(move |event| {
                 let _ = handle.emit(EVENT, event);
             });
-            app.manage(Core::new(token_store(), Arc::new(DefaultDevices), emit));
+            let settings_path = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .map(|dir| dir.join(settings::FILE_NAME));
+            let core = Arc::new(Core::new(
+                token_store(),
+                Arc::new(DefaultDevices),
+                emit,
+                settings_path,
+            ));
+            let target = core.clone();
+            let watcher = ptt::Watcher::start(ptt::Devices::open, core.ptt_binding(), move |p| {
+                target.set_ptt(p)
+            })?;
+            app.manage(watcher);
+            app.manage(core);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -104,7 +190,13 @@ pub fn run() -> tauri::Result<()> {
             join,
             leave,
             set_voice_state,
-            about
+            create_invite,
+            about,
+            get_settings,
+            update_settings,
+            set_volume,
+            list_devices,
+            capture_ptt_key
         ])
         .run(tauri::generate_context!())
 }

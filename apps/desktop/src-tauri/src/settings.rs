@@ -1,0 +1,367 @@
+//! Application settings, kept in `settings.json` in the application data folder
+//! (`%APPDATA%\io.github.amileni.vocal` on Windows, decision D6). Never a password or a token.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use tracing::warn;
+use vocal_audio::{Backend, DeviceOptions, ProcessingSettings};
+use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
+
+/// File name inside the application data folder.
+pub const FILE_NAME: &str = "settings.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Transmit {
+    PushToTalk,
+    #[default]
+    VoiceActivity,
+    Continuous,
+}
+
+impl From<Transmit> for TransmitMode {
+    fn from(t: Transmit) -> Self {
+        match t {
+            Transmit::PushToTalk => TransmitMode::PushToTalk,
+            Transmit::VoiceActivity => TransmitMode::VoiceActivity,
+            Transmit::Continuous => TransmitMode::Continuous,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AudioApi {
+    /// WASAPI, falling back to `cpal` if a device cannot be opened.
+    #[default]
+    Wasapi,
+    Cpal,
+}
+
+/// Devices and how they are opened.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioSettings {
+    pub api: AudioApi,
+    pub exclusive: bool,
+    /// `None`: the system default.
+    pub input_device: Option<String>,
+    pub output_device: Option<String>,
+}
+
+impl AudioSettings {
+    pub fn device_options(&self) -> DeviceOptions {
+        DeviceOptions {
+            backend: match self.api {
+                AudioApi::Wasapi => Backend::Wasapi,
+                AudioApi::Cpal => Backend::Cpal,
+            },
+            exclusive: self.exclusive,
+            input_device: self.input_device.clone(),
+            output_device: self.output_device.clone(),
+        }
+    }
+}
+
+/// The processing switches; the voice activity threshold lives in [`Settings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Processing {
+    /// The single "all off" switch.
+    pub enabled: bool,
+    pub noise_suppression: bool,
+    pub gain_control: bool,
+    pub echo_cancellation: bool,
+}
+
+impl Default for Processing {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            noise_suppression: true,
+            gain_control: true,
+            echo_cancellation: true,
+        }
+    }
+}
+
+/// Local volume of one person.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PersonVolume {
+    /// 0 to 2 (200 %).
+    pub volume: f32,
+    /// Muted locally; the volume is kept for when the mute is lifted.
+    pub muted: bool,
+}
+
+impl Default for PersonVolume {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            muted: false,
+        }
+    }
+}
+
+impl PersonVolume {
+    /// The gain given to the pipeline.
+    pub fn gain(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume }
+    }
+
+    fn clamped(self) -> Self {
+        let volume = if self.volume.is_nan() {
+            1.0
+        } else {
+            self.volume.clamp(0.0, MAX_USER_VOLUME)
+        };
+        Self { volume, ..self }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    /// Last sign-in, to fill the form (never the password).
+    pub server: String,
+    pub username: String,
+    pub fingerprint: String,
+    pub transmit: Transmit,
+    /// Push-to-talk key or mouse button, as [`crate::ptt::Binding`] writes it; `None`: unset.
+    pub ptt_key: Option<String>,
+    /// Voice activity threshold, in dBFS.
+    pub vad_threshold_db: f32,
+    pub processing: Processing,
+    pub audio: AudioSettings,
+    /// Per server (`host:port`), then per user id.
+    pub volumes: BTreeMap<String, BTreeMap<u64, PersonVolume>>,
+    /// Keys this version does not know (written by a newer one): kept as they are.
+    #[serde(flatten)]
+    pub unknown: Map<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            server: String::new(),
+            username: String::new(),
+            fingerprint: String::new(),
+            transmit: Transmit::default(),
+            ptt_key: None,
+            vad_threshold_db: ProcessingSettings::default().vad_threshold_db,
+            processing: Processing::default(),
+            audio: AudioSettings::default(),
+            volumes: BTreeMap::new(),
+            unknown: Map::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Reads `path`. A missing file gives the defaults; an unreadable one is set aside as
+    /// `settings.json.bad` and gives the defaults too.
+    pub fn load(path: &Path) -> Settings {
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Settings::default(),
+            Err(error) => {
+                warn!(%error, path = %path.display(), "cannot read the settings");
+                return Settings::default();
+            }
+        };
+        match serde_json::from_str::<Settings>(&text) {
+            Ok(settings) => settings.sanitized(),
+            Err(error) => {
+                warn!(%error, path = %path.display(), "invalid settings, using the defaults");
+                let _ = std::fs::rename(path, bad_path(path));
+                Settings::default()
+            }
+        }
+    }
+
+    /// Writes `path` through a temporary file, so a crash never leaves half a file.
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    /// Values out of range are brought back into it.
+    pub fn sanitized(mut self) -> Settings {
+        if !self.vad_threshold_db.is_finite() {
+            self.vad_threshold_db = ProcessingSettings::default().vad_threshold_db;
+        }
+        self.vad_threshold_db = self.vad_threshold_db.clamp(-90.0, 0.0);
+        for people in self.volumes.values_mut() {
+            for person in people.values_mut() {
+                *person = person.clamped();
+            }
+        }
+        self
+    }
+
+    pub fn processing_settings(&self) -> ProcessingSettings {
+        ProcessingSettings {
+            enabled: self.processing.enabled,
+            noise_suppression: self.processing.noise_suppression,
+            gain_control: self.processing.gain_control,
+            echo_cancellation: self.processing.echo_cancellation,
+            vad_threshold_db: self.vad_threshold_db,
+        }
+    }
+
+    /// The volumes set for people on `server`.
+    pub fn volumes_for(&self, server: &str) -> impl Iterator<Item = (u64, PersonVolume)> + '_ {
+        self.volumes
+            .get(server)
+            .into_iter()
+            .flat_map(|people| people.iter().map(|(id, v)| (*id, *v)))
+    }
+
+    /// Sets a person's volume on `server`; back to the default, the entry is removed.
+    pub fn set_volume(&mut self, server: &str, user_id: u64, volume: PersonVolume) {
+        let volume = volume.clamped();
+        if volume == PersonVolume::default() {
+            if let Some(people) = self.volumes.get_mut(server) {
+                people.remove(&user_id);
+                if people.is_empty() {
+                    self.volumes.remove(server);
+                }
+            }
+        } else {
+            self.volumes
+                .entry(server.to_owned())
+                .or_default()
+                .insert(user_id, volume);
+        }
+    }
+}
+
+fn bad_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bad");
+    PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_the_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::load(&dir.path().join(FILE_NAME));
+        assert_eq!(settings, Settings::default());
+        assert_eq!(settings.transmit, Transmit::VoiceActivity);
+        assert!(settings.processing.enabled);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join(FILE_NAME);
+        let mut settings = Settings {
+            server: "vocal.example.org:4433".to_owned(),
+            username: "alice".to_owned(),
+            transmit: Transmit::PushToTalk,
+            ptt_key: Some("Mouse4".to_owned()),
+            vad_threshold_db: -38.0,
+            audio: AudioSettings {
+                api: AudioApi::Cpal,
+                exclusive: true,
+                input_device: Some("Headset".to_owned()),
+                output_device: None,
+            },
+            ..Settings::default()
+        };
+        settings.set_volume(
+            "vocal.example.org:4433",
+            7,
+            PersonVolume {
+                volume: 1.5,
+                muted: true,
+            },
+        );
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"pttKey\": \"Mouse4\""), "{text}");
+        assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
+    }
+
+    #[test]
+    fn unknown_keys_are_kept_and_missing_keys_take_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{ "username": "bob", "theme": "dark", "processing": { "enabled": false, "glow": 1 } }"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.username, "bob");
+        assert!(!settings.processing.enabled);
+        assert!(
+            settings.processing.noise_suppression,
+            "missing key: default"
+        );
+        assert_eq!(settings.transmit, Transmit::VoiceActivity);
+        assert_eq!(settings.unknown.get("theme"), Some(&Value::from("dark")));
+        settings.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+    }
+
+    #[test]
+    fn invalid_file_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load(&path), Settings::default());
+        assert!(dir.path().join("settings.json.bad").exists());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn values_are_brought_into_range() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{ "vadThresholdDb": 12, "volumes": { "s:1": { "3": { "volume": 9 } } } }"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.vad_threshold_db, 0.0);
+        let (id, volume) = settings.volumes_for("s:1").next().unwrap();
+        assert_eq!((id, volume.volume, volume.muted), (3, 2.0, false));
+    }
+
+    #[test]
+    fn default_volume_removes_the_entry() {
+        let mut settings = Settings::default();
+        let louder = PersonVolume {
+            volume: 1.2,
+            muted: false,
+        };
+        settings.set_volume("s:1", 3, louder);
+        assert_eq!(settings.volumes_for("s:1").count(), 1);
+        assert_eq!(louder.gain(), 1.2);
+        settings.set_volume("s:1", 3, PersonVolume::default());
+        assert!(settings.volumes.is_empty());
+        let muted = PersonVolume {
+            volume: 1.2,
+            muted: true,
+        };
+        assert_eq!(muted.gain(), 0.0);
+    }
+}
