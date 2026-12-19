@@ -9,9 +9,11 @@ Before each phase, detail `docs/plans/phase-N.md` in the format of phase 1.
 | 4 Groups and administration | cumulative groups with badges, per-channel permissions, administration panel (protobuf messages 40 to 99), audit log, Moderator and Guest | every case of `05` passes; no action possible without the permission, tested on the server side |
 | 5 Android | PWA (chat and photos), WebSocket carrying the same protobuf messages, Web Push with an all / mentions (default) / nothing setting | message and notification received on a real phone |
 | 6 Bots | incoming webhooks, token API, Rust SDK, "/" commands, own identity and permissions, rate limits | a sample bot in a separate container answers a command |
+| 7 Plugins | client plugins in a WebAssembly sandbox: audio stages (capture and playback chains) and interface panels; declared permissions, installed per user; server plugins considered after | a sample audio plugin and a sample panel load without changing the application |
 
 ## To ask the owner before the phase concerned
 
 - Phase 2: final name, icon, update signing keys.
 - Phase 4: should the channels and permissions of the current TeamSpeak server be carried over?
 - Phase 6: which bots first?
+- Phase 7: which plugins first, and who may install them?
