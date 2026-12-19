@@ -263,7 +263,7 @@ mod common;
 
 #[tokio::test]
 async fn server_start_opens_the_database_in_data_dir() {
-    let (dir, server) = common::start_server(common::DEV_KEY).await;
+    let (dir, server) = common::start_server().await;
     assert!(dir.path().join("data").join("vocal.db").is_file());
     server.db().ping().await.unwrap();
     server.shutdown().await;

@@ -1,7 +1,10 @@
 //! vocal server: QUIC endpoint, sessions and voice relay.
 
+pub mod accounts;
+pub mod auth;
 mod config;
 pub mod db;
+pub mod limits;
 mod net;
 pub mod perm;
 mod rate;
@@ -71,7 +74,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         "vocal-server listening"
     );
 
-    let shared = Arc::new(session::Shared::new(config.dev_key, options));
+    let shared = Arc::new(session::Shared::new(db.clone(), options));
     let accept_task = tokio::spawn(net::accept_loop(endpoint.clone(), shared.clone()));
     let log_task = tokio::spawn(relay::log_relay_times(shared.clone(), RELAY_LOG_PERIOD));
     Ok(ServerHandle {

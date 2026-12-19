@@ -22,35 +22,44 @@ use vocal_protocol::{
     ALPN, FrameDecoder, PROTOCOL_VERSION, VoiceHeader, decode_server_voice, encode_client_voice,
     encode_frame, pb,
 };
+use vocal_server::perm::MEMBER;
 use vocal_server::{Config, RelayCounters, ServerHandle, ServerOptions};
 
 /// Upper bound for any single wait in these tests.
 pub const STEP: Duration = Duration::from_secs(5);
-pub const DEV_KEY: &str = "test-dev-key";
+/// Password of every test account.
+pub const PASSWORD: &str = "correct horse battery";
 
 // ---------------------------------------------------------------- server side
 
-pub fn write_config(dir: &Path, dev_key: &str) -> PathBuf {
+pub fn write_config(dir: &Path) -> PathBuf {
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
-        format!("data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\ndev_key = \"{dev_key}\"\n"),
+        "data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\n",
     )
     .unwrap();
     path
 }
 
-pub async fn start_in(dir: &Path, dev_key: &str, auth_timeout: Duration) -> ServerHandle {
-    let config = Config::load(&write_config(dir, dev_key)).unwrap();
+pub async fn start_in(dir: &Path, auth_timeout: Duration) -> ServerHandle {
+    let config = Config::load(&write_config(dir)).unwrap();
     vocal_server::start(config, ServerOptions { auth_timeout })
         .await
         .unwrap()
 }
 
-pub async fn start_server(dev_key: &str) -> (TempDir, ServerHandle) {
+pub async fn start_server() -> (TempDir, ServerHandle) {
     let dir = tempfile::tempdir().unwrap();
-    let server = start_in(dir.path(), dev_key, Duration::from_secs(10)).await;
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
     (dir, server)
+}
+
+/// Creates a Member account with [`PASSWORD`]; returns its user id.
+pub async fn create_user(server: &ServerHandle, username: &str) -> u64 {
+    vocal_server::accounts::create_user(server.db(), username, PASSWORD, &[MEMBER])
+        .await
+        .unwrap()
 }
 
 // ---------------------------------------------------------------- client side
@@ -198,15 +207,34 @@ impl Control {
         .await;
     }
 
-    pub async fn dev_auth(&mut self, key: &str, name: &str) {
+    pub async fn password_auth(&mut self, username: &str, password: &str) {
         self.send(
             2,
-            client_message::Body::DevAuth(pb::DevAuth {
-                dev_key: key.to_owned(),
-                display_name: name.to_owned(),
+            client_message::Body::PasswordAuth(pb::PasswordAuth {
+                username: username.to_owned(),
+                password: password.to_owned(),
+                device_name: "test".to_owned(),
             }),
         )
         .await;
+    }
+
+    pub async fn token_auth(&mut self, token: &[u8]) {
+        self.send(
+            2,
+            client_message::Body::TokenAuth(pb::TokenAuth {
+                token: token.to_vec(),
+            }),
+        )
+        .await;
+    }
+
+    /// `Hello` then a password authentication; returns the reply to the authentication.
+    pub async fn hello_and_login(&mut self, username: &str, password: &str) -> pb::ServerMessage {
+        self.hello(PROTOCOL_VERSION).await;
+        self.recv().await.unwrap();
+        self.password_auth(username, password).await;
+        self.recv().await.expect("no reply to the authentication")
     }
 }
 
@@ -234,19 +262,29 @@ pub struct Client {
     pub conn: Connection,
     pub control: Control,
     pub session_id: u32,
+    pub user_id: u64,
+    /// Session token from `AuthOk` (password logins only).
+    pub token: Vec<u8>,
     next_request_id: u64,
     events: VecDeque<pb::ServerMessage>,
 }
 
 impl Client {
-    /// Connects, sends `Hello` and `DevAuth`, and consumes the initial `ServerState`.
-    pub async fn login(endpoint: &Endpoint, server: &ServerHandle, name: &str) -> Client {
+    /// Creates the account `username`, then logs in with its password.
+    pub async fn login(endpoint: &Endpoint, server: &ServerHandle, username: &str) -> Client {
+        create_user(server, username).await;
+        Client::login_existing(endpoint, server, username).await
+    }
+
+    /// Connects, sends `Hello` and `PasswordAuth`, and consumes the initial `ServerState`.
+    pub async fn login_existing(
+        endpoint: &Endpoint,
+        server: &ServerHandle,
+        username: &str,
+    ) -> Client {
         let conn = connect(endpoint, server).await.unwrap();
         let mut control = Control::open(&conn).await;
-        control.hello(PROTOCOL_VERSION).await;
-        control.recv().await.unwrap();
-        control.dev_auth(DEV_KEY, name).await;
-        let msg = control.recv().await.unwrap();
+        let msg = control.hello_and_login(username, PASSWORD).await;
         let Some(server_message::Body::AuthOk(auth_ok)) = msg.body else {
             panic!("expected AuthOk, got {msg:?}");
         };
@@ -259,6 +297,8 @@ impl Client {
             conn,
             control,
             session_id: auth_ok.session_id,
+            user_id: auth_ok.user_id,
+            token: auth_ok.token,
             next_request_id: 100,
             events: VecDeque::new(),
         }

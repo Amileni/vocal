@@ -20,9 +20,11 @@ vocal-client-core = { path = "crates/client-core" }
 vocal-protocol = { path = "crates/protocol" }
 vocal-server = { path = "crates/server" }
 anyhow = "1.0.105"
+argon2 = "0.6.0"
 cpal = "0.18.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 hound = "3.5.1"
+rpassword = "7.5.5"
 rtrb = "0.4.1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
@@ -40,6 +42,13 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 wasapi = "0.28.0"
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+# Argon2id (19 MiB, 2 passes) takes seconds without optimizations; tests log in often.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,6 +1,8 @@
-//! One connection: control stream, `Hello`, development authentication, then the session.
+//! One connection: control stream, `Hello`, authentication by password or token, then the
+//! session.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -8,16 +10,23 @@ use quinn::{Connection, Incoming, ReadError, RecvStream, SendStream, VarInt, Wri
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{Instant, timeout, timeout_at};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use vocal_protocol::pb::{self, client_message::Body as In, server_message::Body as Out};
 use vocal_protocol::{FrameDecoder, PROTOCOL_VERSION, ProtocolError, encode_frame};
 
 use crate::ServerOptions;
+use crate::accounts::{self, SessionUser};
+use crate::auth::{self, PasswordPolicy, TOKEN_LEN};
+use crate::db::{Db, DbError};
+use crate::limits::LoginLimiter;
+use crate::perm;
 use crate::relay::{self, RelayStats};
 use crate::router::Router;
 
 /// Concurrent connections that have not authenticated yet (`docs/spec/06-security.md`).
 pub(crate) const MAX_UNAUTHENTICATED: usize = 20;
+/// Password hashes computed at once, so a burst of logins leaves CPU to the relay.
+pub(crate) const MAX_CONCURRENT_HASHES: usize = 2;
 
 /// Application close codes.
 pub(crate) const CLOSE_NORMAL: VarInt = VarInt::from_u32(0);
@@ -31,20 +40,17 @@ pub(crate) const CLOSE_TOO_SLOW: VarInt = VarInt::from_u32(6);
 /// Stream reset code for stream types that are unknown or not accepted.
 const STREAM_REJECTED: VarInt = VarInt::from_u32(1);
 const STREAM_CONTROL: u8 = 0x01;
-/// Test sink: bytes read and discarded, to measure voice during a transfer (phase 1).
-const STREAM_SINK: u8 = 0x7F;
 const CONTROL_PRIORITY: i32 = 10;
-const SINK_PRIORITY: i32 = -10;
 /// How long a refusal waits for the peer to receive the `Error` message before closing.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// Server events waiting to be written on one control stream; a client that lets it fill up
 /// is disconnected.
 const OUTBOUND_QUEUE: usize = 256;
 
-/// Phase 1: everything is allowed (`docs/spec/03-protocol.md`). Bits 0 to 11.
-const ALL_PERMISSIONS: u32 = (1 << 12) - 1;
+/// Channel permissions until channels come from the database (T2.5): everything.
+const ALL_PERMISSIONS: u32 = vocal_protocol::perm::ALL;
 
-/// Phase 1 channels: one per audio profile, ids 1 to 5.
+/// Phase 1 channels, kept until channels come from the database (T2.5).
 const CHANNELS: [(u64, &str, pb::AudioProfile); 5] = [
     (1, "Voice", pb::AudioProfile::Voice),
     (2, "LowLatency", pb::AudioProfile::LowLatency),
@@ -57,7 +63,9 @@ const CHANNELS: [(u64, &str, pb::AudioProfile); 5] = [
 pub(crate) struct Shared {
     pub unauthenticated: Arc<Semaphore>,
     pub relay_stats: RelayStats,
-    dev_key: String,
+    db: Db,
+    hashing: Semaphore,
+    limiter: Mutex<LoginLimiter>,
     options: ServerOptions,
     state: Mutex<State>,
 }
@@ -70,18 +78,21 @@ struct State {
 }
 
 struct Member {
+    user_id: u64,
     display_name: String,
     muted: bool,
     deafened: bool,
     conn: Connection,
     outbound: mpsc::Sender<pb::ServerMessage>,
+    /// SHA-256 of the session token this connection authenticated with; `Logout` revokes it.
+    token_hash: [u8; 32],
 }
 
 impl State {
     fn voice_state(&self, session_id: u32, member: &Member, connected: bool) -> pb::VoiceState {
         pb::VoiceState {
             session_id,
-            user_id: session_id.into(),
+            user_id: member.user_id,
             display_name: member.display_name.clone(),
             channel_id: self.router.channel_of(session_id).unwrap_or(0),
             muted: member.muted,
@@ -118,14 +129,21 @@ impl State {
 }
 
 impl Shared {
-    pub(crate) fn new(dev_key: String, options: ServerOptions) -> Self {
+    pub(crate) fn new(db: Db, options: ServerOptions) -> Self {
         Self {
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             relay_stats: RelayStats::new(),
-            dev_key,
+            db,
+            hashing: Semaphore::new(MAX_CONCURRENT_HASHES),
+            limiter: Mutex::new(LoginLimiter::new()),
             options,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Short lock, never held across an `.await`.
+    fn limiter(&self) -> MutexGuard<'_, LoginLimiter> {
+        self.limiter.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Short lock, never held across an `.await`.
@@ -136,9 +154,10 @@ impl Shared {
     /// Adds an authenticated session and tells the others about it.
     fn register(
         self: &Arc<Self>,
-        display_name: String,
+        user: SessionUser,
         conn: Connection,
         outbound: mpsc::Sender<pb::ServerMessage>,
+        token_hash: [u8; 32],
     ) -> SessionGuard {
         let mut state = self.state();
         let id = loop {
@@ -149,11 +168,13 @@ impl Shared {
             }
         };
         let member = Member {
-            display_name,
+            user_id: user.user_id,
+            display_name: user.display_name,
             muted: false,
             deafened: false,
             conn,
             outbound,
+            token_hash,
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
@@ -183,6 +204,10 @@ impl Shared {
             .map(|(&id, member)| state.voice_state(id, member, true))
             .collect();
         pb::ServerState { channels, members }
+    }
+
+    fn token_hash(&self, session: u32) -> Option<[u8; 32]> {
+        self.state().members.get(&session).map(|m| m.token_hash)
     }
 
     /// Returns `false` for an unknown channel.
@@ -299,7 +324,7 @@ pub(crate) async fn run(incoming: Incoming, slot: OwnedSemaphorePermit, shared: 
     info!(session = session.id, "session ended");
 }
 
-/// `Hello`, then `DevAuth`. On success the unauthenticated slot is released, and `AuthOk`
+/// `Hello`, then `PasswordAuth` or `TokenAuth`. On success the unauthenticated slot is released, and `AuthOk`
 /// then `ServerState` are sent.
 async fn authenticate(
     conn: &Connection,
@@ -335,41 +360,63 @@ async fn authenticate(
         )
         .await?;
 
-    let (request_id, auth) = match control.next().await?.ok_or(Fail::Lost)? {
+    let (request_id, credentials) = match control.next().await?.ok_or(Fail::Lost)? {
         pb::ClientMessage {
             request_id,
-            body: Some(In::DevAuth(auth)),
-        } => (request_id, auth),
+            body: Some(In::PasswordAuth(auth)),
+        } => (request_id, Credentials::Password(auth)),
         pb::ClientMessage {
             request_id,
-            body: Some(In::PasswordAuth(_) | In::TokenAuth(_)),
-        } => {
+            body: Some(In::TokenAuth(auth)),
+        } => (request_id, Credentials::Token(auth.token)),
+        _ => return Err(Rejection::protocol("expected an authentication")),
+    };
+    let login = match credentials {
+        Credentials::Password(auth) => {
+            password_login(shared, conn.remote_address().ip(), auth).await
+        }
+        Credentials::Token(token) => token_login(shared, &token).await,
+    };
+    let login = match login {
+        Ok(login) => login,
+        Err(LoginError::Refused) => {
             return Err(Rejection::auth_failed(
                 control,
                 request_id,
-                "only development authentication is available",
+                "authentication failed",
             ));
         }
-        _ => return Err(Rejection::protocol("expected an authentication")),
+        Err(LoginError::RateLimited) => {
+            return Err(Rejection::Error {
+                control: Box::new(control),
+                request_id,
+                code: pb::ErrorCode::RateLimited,
+                close: CLOSE_AUTH_FAILED,
+                reason: "too many failed logins, try again in a minute",
+            });
+        }
+        Err(LoginError::Internal) => {
+            return Err(Rejection::Error {
+                control: Box::new(control),
+                request_id,
+                code: pb::ErrorCode::Internal,
+                close: CLOSE_PROTOCOL_ERROR,
+                reason: "internal error",
+            });
+        }
     };
-    if !dev_key_matches(&shared.dev_key, &auth.dev_key) {
-        return Err(Rejection::auth_failed(
-            control,
-            request_id,
-            "authentication failed",
-        ));
-    }
 
-    let session = shared.register(auth.display_name, conn.clone(), outbound);
+    let user_id = login.user.user_id;
+    let session = shared.register(login.user, conn.clone(), outbound, login.token_hash);
     drop(slot);
     control
         .send(
             request_id,
             Out::AuthOk(pb::AuthOk {
                 session_id: session.id,
-                user_id: session.id.into(),
-                token: Vec::new(),
-                global_permissions: ALL_PERMISSIONS,
+                user_id,
+                token: login.new_token.map(|t| t.to_vec()).unwrap_or_default(),
+                global_permissions: login.global_permissions,
             }),
         )
         .await?;
@@ -377,6 +424,131 @@ async fn authenticate(
         .send(0, Out::ServerState(shared.server_state()))
         .await?;
     Ok((control, session))
+}
+
+enum Credentials {
+    Password(pb::PasswordAuth),
+    Token(Vec<u8>),
+}
+
+/// A successful login.
+struct Login {
+    user: SessionUser,
+    token_hash: [u8; 32],
+    /// Set after a password login only.
+    new_token: Option<[u8; TOKEN_LEN]>,
+    global_permissions: u32,
+}
+
+#[derive(Debug)]
+enum LoginError {
+    /// Unknown user, wrong password, disabled account, unknown or expired token: the client
+    /// cannot tell them apart.
+    Refused,
+    RateLimited,
+    Internal,
+}
+
+impl From<DbError> for LoginError {
+    fn from(error: DbError) -> Self {
+        warn!(%error, "database error during a login");
+        LoginError::Internal
+    }
+}
+
+/// Checks a password. An unknown username costs the same hash verification as a known one,
+/// and every failure counts against the (IP, username) pair.
+async fn password_login(
+    shared: &Shared,
+    ip: IpAddr,
+    auth: pb::PasswordAuth,
+) -> Result<Login, LoginError> {
+    let username = auth.username.to_ascii_lowercase();
+    if !shared
+        .limiter()
+        .allows(ip, &username, std::time::Instant::now())
+    {
+        return Err(LoginError::RateLimited);
+    }
+    let account = if PasswordPolicy::check_username(&username).is_ok() {
+        let lookup = username.clone();
+        shared
+            .db
+            .call(move |conn| accounts::find_by_username(conn, &lookup))
+            .await?
+    } else {
+        None
+    };
+    let hash = account.as_ref().map_or_else(
+        || auth::dummy_hash().to_owned(),
+        |a| a.password_hash.clone(),
+    );
+    let matches = {
+        let _permit = shared
+            .hashing
+            .acquire()
+            .await
+            .map_err(|_| LoginError::Internal)?;
+        let password = auth.password;
+        tokio::task::spawn_blocking(move || auth::verify_password(&hash, &password))
+            .await
+            .unwrap_or(false)
+    };
+    let account = match account {
+        Some(account) if matches && !account.disabled => account,
+        _ => {
+            shared
+                .limiter()
+                .record_failure(ip, &username, std::time::Instant::now());
+            return Err(LoginError::Refused);
+        }
+    };
+
+    let token = auth::new_token().map_err(|_| LoginError::Internal)?;
+    let token_hash = auth::token_hash(&token);
+    let device_name = auth.device_name;
+    let user_id = account.id;
+    let global_permissions = shared
+        .db
+        .call(move |conn| {
+            accounts::create_session(conn, user_id, &device_name, &token_hash, accounts::now_ms())?;
+            perm::user_permissions(conn, user_id, None)
+        })
+        .await?;
+    Ok(Login {
+        user: SessionUser {
+            user_id,
+            display_name: account.display_name,
+        },
+        token_hash,
+        new_token: Some(token),
+        global_permissions,
+    })
+}
+
+/// Checks a session token and slides its expiry.
+async fn token_login(shared: &Shared, token: &[u8]) -> Result<Login, LoginError> {
+    if token.len() != TOKEN_LEN {
+        return Err(LoginError::Refused);
+    }
+    let token_hash = auth::token_hash(token);
+    let found = shared
+        .db
+        .call(move |conn| {
+            let Some(user) = accounts::use_session(conn, &token_hash, accounts::now_ms())? else {
+                return Ok(None);
+            };
+            let permissions = perm::user_permissions(conn, user.user_id, None)?;
+            Ok(Some((user, permissions)))
+        })
+        .await?;
+    let (user, global_permissions) = found.ok_or(LoginError::Refused)?;
+    Ok(Login {
+        user,
+        token_hash,
+        new_token: None,
+        global_permissions,
+    })
 }
 
 /// Authenticated session: answers control messages and forwards server events until the
@@ -392,18 +564,51 @@ async fn serve(
         tokio::select! {
             stream = conn.accept_bi() => {
                 let (send, recv) = stream.map_err(|_| Fail::Lost)?;
-                tokio::spawn(side_stream(send, recv, !shared.dev_key.is_empty()));
+                // File streams come in phase 3; nothing else is accepted after the control
+                // stream.
+                reject_stream(send, recv);
             }
             Some(event) = outbound.recv() => control.send_message(&event).await?,
             msg = control.next() => {
                 let Some(msg) = msg? else {
                     return Ok(());
                 };
+                if let Some(In::Logout(_)) = msg.body {
+                    logout(control, msg.request_id, session, shared).await?;
+                    return Ok(());
+                }
                 let reply = handle(msg.body, session, shared);
                 control.send(msg.request_id, reply).await?;
             }
         }
     }
+}
+
+/// Revokes the session token, answers `Ok` and finishes the control stream.
+async fn logout(
+    control: &mut Control,
+    request_id: u64,
+    session: u32,
+    shared: &Shared,
+) -> Result<(), Fail> {
+    let revoked = match shared.token_hash(session) {
+        Some(hash) => shared
+            .db
+            .call(move |conn| accounts::revoke_session(conn, &hash))
+            .await
+            .map(|_| ()),
+        None => Ok(()),
+    };
+    let reply = match revoked {
+        Ok(()) => Out::Ok(pb::Ok {}),
+        Err(error) => {
+            warn!(%error, "cannot revoke a session token");
+            error_body(pb::ErrorCode::Internal, "internal error")
+        }
+    };
+    control.send(request_id, reply).await?;
+    control.flush(FLUSH_TIMEOUT).await;
+    Ok(())
 }
 
 /// Reply to one control message of an authenticated session.
@@ -416,7 +621,7 @@ fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
             if shared.join(session, join.channel_id) {
                 Out::Ok(pb::Ok {})
             } else {
-                error(pb::ErrorCode::NotFound, "unknown channel")
+                error_body(pb::ErrorCode::NotFound, "unknown channel")
             }
         }
         Some(In::LeaveVoice(_)) => {
@@ -427,10 +632,10 @@ fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
             shared.set_voice_state(session, state.muted, state.deafened);
             Out::Ok(pb::Ok {})
         }
-        Some(In::Hello(_) | In::DevAuth(_) | In::PasswordAuth(_) | In::TokenAuth(_)) => {
-            error(pb::ErrorCode::BadRequest, "already authenticated")
+        Some(In::Hello(_) | In::PasswordAuth(_) | In::TokenAuth(_)) => {
+            error_body(pb::ErrorCode::BadRequest, "already authenticated")
         }
-        _ => error(pb::ErrorCode::BadRequest, "not supported"),
+        _ => error_body(pb::ErrorCode::BadRequest, "not supported"),
     }
 }
 
@@ -451,43 +656,17 @@ async fn accept_control(conn: &Connection) -> Result<Control, Fail> {
     }
 }
 
-/// A stream opened after the control stream. Only one control stream per connection; file
-/// streams come in phase 3. The sink is accepted only while `DevAuth` is enabled.
-async fn side_stream(mut send: SendStream, mut recv: RecvStream, sink_allowed: bool) {
-    let mut kind = [0u8; 1];
-    if recv.read_exact(&mut kind).await.is_err() {
-        return;
-    }
-    if kind[0] != STREAM_SINK || !sink_allowed {
-        reject_stream(send, recv);
-        return;
-    }
-    // Priority only fails on a stream that is already closed.
-    let _ = send.set_priority(SINK_PRIORITY);
-    while let Ok(Some(_)) = recv.read_chunk(usize::MAX, false).await {}
-    // Fails only if the connection is gone.
-    let _ = send.finish();
-}
-
 fn reject_stream(mut send: SendStream, mut recv: RecvStream) {
     // Both only fail if the stream is already closed.
     let _ = send.reset(STREAM_REJECTED);
     let _ = recv.stop(STREAM_REJECTED);
 }
 
-fn error(code: pb::ErrorCode, message: &str) -> Out {
+fn error_body(code: pb::ErrorCode, message: &str) -> Out {
     Out::Error(pb::Error {
         code: code.into(),
         message: message.to_owned(),
     })
-}
-
-/// `DevAuth` is refused when the server key is empty. Constant-time comparison.
-fn dev_key_matches(expected: &str, given: &str) -> bool {
-    let (a, b) = (expected.as_bytes(), given.as_bytes());
-    !a.is_empty()
-        && a.len() == b.len()
-        && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Why a session cannot go on.
@@ -567,7 +746,11 @@ impl Rejection {
                 reason,
             } => {
                 debug!(remote = %conn.remote_address(), reason, "connection refused");
-                if control.send(request_id, error(code, reason)).await.is_ok() {
+                if control
+                    .send(request_id, error_body(code, reason))
+                    .await
+                    .is_ok()
+                {
                     control.flush(FLUSH_TIMEOUT).await;
                 }
                 conn.close(close, reason.as_bytes());
@@ -640,18 +823,5 @@ impl Control {
         if self.send.finish().is_ok() {
             let _ = timeout(limit, self.send.stopped()).await;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::dev_key_matches;
-
-    #[test]
-    fn dev_key_comparison() {
-        assert!(dev_key_matches("key", "key"));
-        assert!(!dev_key_matches("key", "kez"));
-        assert!(!dev_key_matches("key", "key2"));
-        assert!(!dev_key_matches("", ""));
     }
 }
