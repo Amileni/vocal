@@ -90,17 +90,20 @@ pub fn verify_password(hash: &str, password: &str) -> bool {
         .is_ok()
 }
 
+static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
 /// A hash of a random password, verified for unknown usernames so that they take as long as
-/// known ones.
-pub fn dummy_hash() -> &'static str {
-    static DUMMY: OnceLock<String> = OnceLock::new();
-    DUMMY.get_or_init(|| {
-        let mut password = [0u8; 16];
-        // The hash is only used to spend time; its password does not need to be secret.
-        let _ = aws_lc_rs::rand::fill(&mut password);
-        let password: String = password.iter().map(|b| format!("{b:02x}")).collect();
-        hash_password(&password).unwrap_or_default()
-    })
+/// known ones. Computed once (slow: call it from `spawn_blocking`); the server computes it at
+/// startup and refuses to start if it fails, so a login never answers faster for lack of it.
+pub fn dummy_hash() -> Result<&'static str, AuthError> {
+    if let Some(hash) = DUMMY_HASH.get() {
+        return Ok(hash);
+    }
+    let mut password = [0u8; 16];
+    aws_lc_rs::rand::fill(&mut password).map_err(|_| AuthError::Random)?;
+    let password: String = password.iter().map(|b| format!("{b:02x}")).collect();
+    let hash = hash_password(&password)?;
+    Ok(DUMMY_HASH.get_or_init(|| hash))
 }
 
 /// A new session token: 32 random bytes.
@@ -138,8 +141,10 @@ mod tests {
 
     #[test]
     fn dummy_hash_is_valid_and_matches_nothing_usual() {
-        assert!(dummy_hash().starts_with("$argon2id$"));
-        assert!(!verify_password(dummy_hash(), "password123"));
+        let hash = dummy_hash().unwrap();
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(!verify_password(hash, "password123"));
+        assert_eq!(dummy_hash().unwrap(), hash, "computed once");
     }
 
     #[test]

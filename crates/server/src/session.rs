@@ -463,14 +463,16 @@ async fn password_login(
     ip: IpAddr,
     auth: pb::PasswordAuth,
 ) -> Result<Login, LoginError> {
+    // A username that breaks the public format rules cannot exist: it never reaches the
+    // limiter or the database, so its length cannot grow server memory. It still costs a hash
+    // verification, like any refusal.
     let username = auth.username.to_ascii_lowercase();
-    if !shared
-        .limiter()
-        .allows(ip, &username, std::time::Instant::now())
-    {
+    let valid = PasswordPolicy::check_username(&username).is_ok();
+    let attempt = std::time::Instant::now();
+    if valid && !shared.limiter().try_begin(ip, &username, attempt) {
         return Err(LoginError::RateLimited);
     }
-    let account = if PasswordPolicy::check_username(&username).is_ok() {
+    let account = if valid {
         let lookup = username.clone();
         shared
             .db
@@ -479,10 +481,7 @@ async fn password_login(
     } else {
         None
     };
-    let hash = account.as_ref().map_or_else(
-        || auth::dummy_hash().to_owned(),
-        |a| a.password_hash.clone(),
-    );
+    let stored_hash = account.as_ref().map(|a| a.password_hash.clone());
     let matches = {
         let _permit = shared
             .hashing
@@ -490,19 +489,26 @@ async fn password_login(
             .await
             .map_err(|_| LoginError::Internal)?;
         let password = auth.password;
-        tokio::task::spawn_blocking(move || auth::verify_password(&hash, &password))
-            .await
-            .unwrap_or(false)
+        tokio::task::spawn_blocking(move || {
+            let hash = match &stored_hash {
+                Some(hash) => hash.as_str(),
+                None => auth::dummy_hash()?,
+            };
+            Ok::<_, auth::AuthError>(auth::verify_password(hash, &password))
+        })
+        .await
+        .map_err(|_| LoginError::Internal)?
+        .map_err(|error| {
+            warn!(%error, "cannot prepare the dummy password hash");
+            LoginError::Internal
+        })?
     };
     let account = match account {
         Some(account) if matches && !account.disabled => account,
-        _ => {
-            shared
-                .limiter()
-                .record_failure(ip, &username, std::time::Instant::now());
-            return Err(LoginError::Refused);
-        }
+        // The attempt reserved above stays counted as a failure.
+        _ => return Err(LoginError::Refused),
     };
+    shared.limiter().succeeded(ip, &username, attempt);
 
     let token = auth::new_token().map_err(|_| LoginError::Internal)?;
     let token_hash = auth::token_hash(&token);

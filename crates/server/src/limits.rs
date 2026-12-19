@@ -1,5 +1,9 @@
 //! Login attempts: 5 failures per minute per (IP, username), then refusal
 //! (`docs/spec/06-security.md`).
+//!
+//! An attempt is reserved before the password is checked, under the same lock as the check,
+//! so attempts sent in parallel cannot all pass before the first failure is counted. A
+//! successful login gives its reservation back.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
@@ -22,20 +26,10 @@ impl LoginLimiter {
         Self::default()
     }
 
-    /// Whether this pair may try to log in at `now`.
-    pub fn allows(&mut self, ip: IpAddr, username: &str, now: Instant) -> bool {
-        let key = (ip, username.to_ascii_lowercase());
-        match self.failures.get_mut(&key) {
-            Some(times) => {
-                expire(times, now);
-                times.len() < MAX_FAILURES
-            }
-            None => true,
-        }
-    }
-
-    /// Counts a failed login of this pair at `now`.
-    pub fn record_failure(&mut self, ip: IpAddr, username: &str, now: Instant) {
+    /// Reserves an attempt for this pair at `now`: `false` (nothing reserved) once 5 attempts
+    /// are counted in the last minute. The reservation counts as a failure unless
+    /// [`LoginLimiter::succeeded`] gives it back.
+    pub fn try_begin(&mut self, ip: IpAddr, username: &str, now: Instant) -> bool {
         if self.failures.len() >= SWEEP_ABOVE {
             self.failures.retain(|_, times| {
                 expire(times, now);
@@ -47,8 +41,23 @@ impl LoginLimiter {
             .entry((ip, username.to_ascii_lowercase()))
             .or_default();
         expire(times, now);
-        if times.len() < MAX_FAILURES {
-            times.push_back(now);
+        if times.len() >= MAX_FAILURES {
+            return false;
+        }
+        times.push_back(now);
+        true
+    }
+
+    /// Gives back the attempt reserved at `at` by [`LoginLimiter::try_begin`].
+    pub fn succeeded(&mut self, ip: IpAddr, username: &str, at: Instant) {
+        let key = (ip, username.to_ascii_lowercase());
+        if let Some(times) = self.failures.get_mut(&key) {
+            if let Some(index) = times.iter().rposition(|&t| t == at) {
+                times.remove(index);
+            }
+            if times.is_empty() {
+                self.failures.remove(&key);
+            }
         }
     }
 
@@ -82,17 +91,29 @@ mod tests {
     fn sixth_failure_in_a_minute_is_refused() {
         let t0 = Instant::now();
         let mut limiter = LoginLimiter::new();
+        // Five attempts reserved at once, before any of them is checked.
         for i in 0..5 {
-            assert!(limiter.allows(IP, "alice", t0), "attempt {i}");
-            limiter.record_failure(IP, "alice", t0);
+            assert!(limiter.try_begin(IP, "alice", t0), "attempt {i}");
         }
-        assert!(!limiter.allows(IP, "alice", t0 + Duration::from_secs(59)));
-        assert!(!limiter.allows(IP, "ALICE", t0), "case does not matter");
+        assert!(!limiter.try_begin(IP, "alice", t0 + Duration::from_secs(59)));
+        assert!(!limiter.try_begin(IP, "ALICE", t0), "case does not matter");
         // Other pairs are unaffected.
-        assert!(limiter.allows(IP, "bob", t0));
-        assert!(limiter.allows(OTHER_IP, "alice", t0));
+        assert!(limiter.try_begin(IP, "bob", t0));
+        assert!(limiter.try_begin(OTHER_IP, "alice", t0));
         // A minute later the window has moved on.
-        assert!(limiter.allows(IP, "alice", t0 + Duration::from_secs(60)));
+        assert!(limiter.try_begin(IP, "alice", t0 + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn success_gives_the_attempt_back() {
+        let t0 = Instant::now();
+        let mut limiter = LoginLimiter::new();
+        for i in 0..20u64 {
+            let at = t0 + Duration::from_millis(i);
+            assert!(limiter.try_begin(IP, "alice", at), "login {i}");
+            limiter.succeeded(IP, "alice", at);
+        }
+        assert!(limiter.is_empty());
     }
 
     #[test]
@@ -100,10 +121,10 @@ mod tests {
         let t0 = Instant::now();
         let mut limiter = LoginLimiter::new();
         for i in 0..SWEEP_ABOVE {
-            limiter.record_failure(IP, &format!("user{i}"), t0);
+            limiter.try_begin(IP, &format!("user{i}"), t0);
         }
         assert_eq!(limiter.len(), SWEEP_ABOVE);
-        limiter.record_failure(IP, "late", t0 + WINDOW);
+        limiter.try_begin(IP, "late", t0 + WINDOW);
         assert_eq!(limiter.len(), 1);
     }
 }

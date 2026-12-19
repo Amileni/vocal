@@ -285,14 +285,19 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
 struct Dialer {
     endpoint: Endpoint,
     verifier: Arc<Verifier>,
+    /// Server and trust; its `credentials` are emptied, see `credentials`.
     options: ConnectOptions,
-    /// Starts as `options.credentials`; becomes the session token after a password login.
+    /// The caller's credentials; becomes the session token after a password login.
     credentials: Mutex<Credentials>,
     server_name: String,
 }
 
 impl Dialer {
-    async fn new(options: ConnectOptions) -> Result<Self, ClientError> {
+    async fn new(mut options: ConnectOptions) -> Result<Self, ClientError> {
+        // The credentials live only in the mutex, so the password is dropped once the token
+        // replaces it.
+        let credentials =
+            std::mem::replace(&mut options.credentials, Credentials::Token(Vec::new()));
         let host = server_host(&options.server)
             .ok_or_else(|| ClientError::Address(options.server.clone()))?;
         let server_name = match &options.trust {
@@ -325,7 +330,7 @@ impl Dialer {
         Ok(Self {
             endpoint,
             verifier,
-            credentials: Mutex::new(options.credentials.clone()),
+            credentials: Mutex::new(credentials),
             options,
             server_name,
         })

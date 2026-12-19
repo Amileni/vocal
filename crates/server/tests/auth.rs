@@ -232,6 +232,62 @@ async fn sixth_failure_in_a_minute_is_refused() {
     server.shutdown().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_failures_are_limited_too() {
+    let (_dir, server) = start_server().await;
+    create_user(&server, "alice").await;
+    let endpoint = client_endpoint(&server);
+
+    // Every connection waits after `Hello`, then the ten wrong passwords leave together.
+    let mut ready = Vec::new();
+    for _ in 0..10 {
+        let conn = connect(&endpoint, &server).await.unwrap();
+        let mut control = Control::open(&conn).await;
+        control.hello(PROTOCOL_VERSION).await;
+        control.recv().await.unwrap();
+        ready.push((conn, control));
+    }
+    let attempts: Vec<_> = ready
+        .into_iter()
+        .map(|(conn, mut control)| {
+            tokio::spawn(async move {
+                control.password_auth("alice", "wrong password").await;
+                let reply = control.recv().await.unwrap();
+                drop(conn);
+                error_of(&reply).code()
+            })
+        })
+        .collect();
+    let mut codes = Vec::new();
+    for attempt in attempts {
+        codes.push(attempt.await.unwrap());
+    }
+    let failed = codes
+        .iter()
+        .filter(|&&c| c == pb::ErrorCode::AuthFailed)
+        .count();
+    let limited = codes
+        .iter()
+        .filter(|&&c| c == pb::ErrorCode::RateLimited)
+        .count();
+    assert_eq!((failed, limited), (5, 5), "{codes:?}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_usernames_are_not_tracked() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    // 100 KiB, far outside the username rules: refused like any unknown user, and never
+    // counted, so the sixth attempt is still `AUTH_FAILED` rather than `RATE_LIMITED`.
+    let huge = "x".repeat(100 * 1024);
+    for _ in 0..6 {
+        let (reply, _conn) = try_login(&endpoint, &server, &huge, "wrong password").await;
+        assert_eq!(error_of(&reply).code(), pb::ErrorCode::AuthFailed);
+    }
+    server.shutdown().await;
+}
+
 /// 20 logins at once while two clients talk: hashing runs beside the runtime, two at a
 /// time, so voice keeps flowing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
