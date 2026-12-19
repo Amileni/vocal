@@ -1,0 +1,398 @@
+//! Channels from the database and permission enforcement (T2.5).
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use vocal_protocol::pb::{self, client_message, server_message};
+use vocal_protocol::perm::{ALL, JOIN_VOICE, SPEAK, VIEW_CHANNEL};
+use vocal_server::channels::{self, ChannelCommand};
+use vocal_server::perm::{ADMINISTRATOR, MEMBER};
+use vocal_server::{ServerHandle, accounts, auth};
+
+/// Adds or replaces an override of `group` on `channel`.
+async fn set_override(server: &ServerHandle, channel: u64, group: u64, allow: u32, deny: u32) {
+    server
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO channel_overrides (channel_id, group_id, allow, deny)
+                 VALUES (?1, ?2, ?3, ?4)",
+                [
+                    i64::try_from(channel).unwrap(),
+                    i64::try_from(group).unwrap(),
+                    i64::from(allow),
+                    i64::from(deny),
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Logs in an existing account and returns its first `ServerState`.
+async fn login_state(server: &ServerHandle, username: &str) -> pb::ServerState {
+    let endpoint = client_endpoint(server);
+    let conn = connect(&endpoint, server).await.unwrap();
+    let mut control = Control::open(&conn).await;
+    let msg = control.hello_and_login(username, PASSWORD).await;
+    assert!(matches!(msg.body, Some(server_message::Body::AuthOk(_))));
+    let Some(server_message::Body::ServerState(state)) = control.recv().await.unwrap().body else {
+        panic!("expected ServerState");
+    };
+    state
+}
+
+async fn create_admin(server: &ServerHandle, username: &str) {
+    accounts::create_user(server.db(), username, PASSWORD, &[ADMINISTRATOR])
+        .await
+        .unwrap();
+}
+
+/// Next `ServerState` event, skipping other events.
+async fn next_server_state(client: &mut Client) -> pb::ServerState {
+    loop {
+        if let Some(server_message::Body::ServerState(state)) = client.next_event().await.body {
+            return state;
+        }
+    }
+}
+
+const MEMBER_BITS: u32 = 0x1F;
+
+#[tokio::test]
+async fn state_lists_only_visible_channels() {
+    let (_dir, server) = start_server().await;
+    // Member cannot see "Low latency" and cannot speak in "Music".
+    set_override(&server, 2, MEMBER, 0, VIEW_CHANNEL).await;
+    set_override(&server, 3, MEMBER, 0, SPEAK).await;
+    create_user(&server, "member").await;
+    create_admin(&server, "admin").await;
+
+    let state = login_state(&server, "member").await;
+    let seen: Vec<(u64, &str, u32)> = state
+        .channels
+        .iter()
+        .map(|c| (c.id, c.name.as_str(), c.my_permissions))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            (1, "Lobby", MEMBER_BITS),
+            (3, "Music", MEMBER_BITS & !SPEAK)
+        ]
+    );
+    assert_eq!(state.channels[1].profile(), pb::AudioProfile::Music);
+
+    let state = login_state(&server, "admin").await;
+    assert_eq!(state.channels.len(), 3);
+    assert!(state.channels.iter().all(|c| c.my_permissions == ALL));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn join_without_join_voice_is_forbidden() {
+    let (_dir, server) = start_server().await;
+    set_override(&server, 2, MEMBER, 0, VIEW_CHANNEL).await;
+    set_override(&server, 3, MEMBER, 0, JOIN_VOICE).await;
+    let endpoint = client_endpoint(&server);
+    let mut member = Client::login(&endpoint, &server, "member").await;
+
+    let join = |channel_id| client_message::Body::JoinVoice(pb::JoinVoice { channel_id });
+    let code = |reply: server_message::Body| match reply {
+        server_message::Body::Error(e) => e.code(),
+        other => panic!("expected an error, got {other:?}"),
+    };
+    assert_eq!(
+        code(member.request(join(3)).await),
+        pb::ErrorCode::Forbidden
+    );
+    // A hidden channel looks like an unknown one.
+    assert_eq!(code(member.request(join(2)).await), pb::ErrorCode::NotFound);
+    assert_eq!(
+        code(member.request(join(99)).await),
+        pb::ErrorCode::NotFound
+    );
+    member.join(1).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn voice_without_speak_is_dropped() {
+    let (_dir, server) = start_server().await;
+    set_override(&server, 1, MEMBER, 0, SPEAK).await;
+    let endpoint = client_endpoint(&server);
+    let mut counters = server.relay_counters();
+    let mut member = Client::login(&endpoint, &server, "member").await;
+    create_admin(&server, "admin").await;
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    member.join(1).await;
+    admin.join(1).await;
+
+    member.send_voice(1, b"silenced");
+    wait_counters(&mut counters, |c| c.dropped >= 1).await;
+    admin.send_voice(2, b"allowed");
+    assert_eq!(member.recv_voice().await.0.seq, 2);
+    let relayed = *counters.borrow();
+    assert_eq!(relayed.relayed, 1);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn losing_access_leaves_voice() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut member = Client::login(&endpoint, &server, "member").await;
+    create_admin(&server, "admin").await;
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    member.join(1).await;
+    let session = member.session_id;
+    admin.wait_voice_state(session, |s| s.channel_id == 1).await;
+
+    set_override(&server, 1, MEMBER, 0, VIEW_CHANNEL).await;
+    server.reload_permissions().await.unwrap();
+
+    member
+        .wait_voice_state(session, |s| s.channel_id == 0)
+        .await;
+    let state = next_server_state(&mut member).await;
+    assert!(state.channels.iter().all(|c| c.id != 1));
+    admin.wait_voice_state(session, |s| s.channel_id == 0).await;
+    let state = next_server_state(&mut admin).await;
+    assert_eq!(state.channels.len(), 3);
+
+    // Voice is no longer relayed and joining again is refused.
+    let reply = member
+        .request(client_message::Body::JoinVoice(pb::JoinVoice {
+            channel_id: 1,
+        }))
+        .await;
+    assert!(matches!(reply, server_message::Body::Error(e) if e.code() == pb::ErrorCode::NotFound));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn hidden_channel_hides_its_members() {
+    let (_dir, server) = start_server().await;
+    set_override(&server, 2, MEMBER, 0, VIEW_CHANNEL).await;
+    let endpoint = client_endpoint(&server);
+    let mut member = Client::login(&endpoint, &server, "member").await;
+    create_admin(&server, "admin").await;
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    admin.join(2).await;
+    let event = member
+        .wait_voice_state(admin.session_id, |s| s.connected)
+        .await;
+    assert_eq!(event.channel_id, 0);
+    let state = login_state(&server, "member").await;
+    let shown = state
+        .members
+        .iter()
+        .find(|m| m.session_id == admin.session_id)
+        .unwrap();
+    assert_eq!(shown.channel_id, 0);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn badges_are_sent() {
+    let (_dir, server) = start_server().await;
+    server
+        .db()
+        .call(|conn| {
+            conn.execute(
+                "UPDATE groups SET color = 3368703, icon = 'star' WHERE id = 3",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    create_admin(&server, "admin").await;
+    let admin = Client::login_existing(&endpoint, &server, "admin").await;
+
+    let event = alice
+        .wait_voice_state(admin.session_id, |s| s.connected)
+        .await;
+    let names: Vec<&str> = event.badges.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, vec!["Administrator"]);
+
+    let state = login_state(&server, "admin").await;
+    let alice_state = state
+        .members
+        .iter()
+        .find(|m| m.session_id == alice.session_id)
+        .unwrap();
+    assert_eq!(
+        alice_state.badges,
+        vec![pb::Badge {
+            group_id: MEMBER,
+            name: "Member".into(),
+            color: "#3366ff".into(),
+            icon: "star".into(),
+        }]
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_tree_keeps_parent_and_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let add = |name: &str, parent_id| ChannelCommand::Add {
+        name: name.into(),
+        parent_id,
+        profile: pb::AudioProfile::Eco,
+    };
+    assert_eq!(
+        channels::run_command(&data, add("Games", 1)).await.unwrap(),
+        "added channel 4"
+    );
+    channels::run_command(&data, add("Chess", 1)).await.unwrap();
+    channels::run_command(&data, add("Night", 0)).await.unwrap();
+
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    create_user(&server, "member").await;
+    let state = login_state(&server, "member").await;
+    let tree: Vec<(u64, u64, &str, u32)> = state
+        .channels
+        .iter()
+        .map(|c| (c.id, c.parent_id, c.name.as_str(), c.position))
+        .collect();
+    assert_eq!(
+        tree,
+        vec![
+            (1, 0, "Lobby", 0),
+            (4, 1, "Games", 0),
+            (5, 1, "Chess", 1),
+            (2, 0, "Low latency", 1),
+            (3, 0, "Music", 2),
+            (6, 0, "Night", 3),
+        ]
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_commands_edit_a_stopped_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let run = |command| channels::run_command(&data, command);
+
+    let list = run(ChannelCommand::List).await.unwrap();
+    assert!(
+        list.contains("Lobby") && list.contains("(low-latency)"),
+        "{list}"
+    );
+    run(ChannelCommand::Add {
+        name: "Sub".into(),
+        parent_id: 1,
+        profile: pb::AudioProfile::Voice,
+    })
+    .await
+    .unwrap();
+    run(ChannelCommand::Rename {
+        id: 3,
+        name: "Concerts".into(),
+    })
+    .await
+    .unwrap();
+    let list = run(ChannelCommand::List).await.unwrap();
+    assert!(
+        list.contains("Concerts") && !list.contains("Music"),
+        "{list}"
+    );
+    assert!(
+        list.contains("    Sub"),
+        "sub-channels are indented:\n{list}"
+    );
+
+    // Removing a channel removes its sub-channels.
+    run(ChannelCommand::Remove { id: 1 }).await.unwrap();
+    let list = run(ChannelCommand::List).await.unwrap();
+    assert!(!list.contains("Lobby") && !list.contains("Sub"), "{list}");
+
+    let error = run(ChannelCommand::Remove { id: 1 }).await.unwrap_err();
+    assert!(
+        error.to_string().contains("no channel with id 1"),
+        "{error}"
+    );
+    let error = run(ChannelCommand::Rename {
+        id: 2,
+        name: String::new(),
+    })
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("channel name"), "{error}");
+    let error = run(ChannelCommand::Add {
+        name: "Orphan".into(),
+        parent_id: 42,
+        profile: pb::AudioProfile::Voice,
+    })
+    .await
+    .unwrap_err();
+    assert!(error.to_string().contains("42"), "{error}");
+}
+
+#[tokio::test]
+async fn channel_commands_refused_while_the_server_runs() {
+    let (dir, server) = start_server().await;
+    let data = dir.path().join("data");
+    let error = channels::run_command(&data, ChannelCommand::List)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("running"), "{error}");
+    server.shutdown().await;
+    channels::run_command(&data, ChannelCommand::List)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn second_server_on_the_same_data_dir_is_refused() {
+    let (dir, server) = start_server().await;
+    let config = vocal_server::Config::load(&write_config(dir.path())).unwrap();
+    let error = vocal_server::start(config, vocal_server::ServerOptions::default())
+        .await
+        .err()
+        .expect("a second server started");
+    assert!(error.to_string().contains("running"), "{error}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn reload_closes_disabled_accounts_and_revoked_tokens() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let disabled = Client::login(&endpoint, &server, "disabled").await;
+    let revoked = Client::login(&endpoint, &server, "revoked").await;
+    let mut kept = Client::login(&endpoint, &server, "kept").await;
+
+    let user_id = disabled.user_id;
+    let token = auth::token_hash(&revoked.token);
+    server
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE users SET disabled = 1 WHERE id = ?1",
+                [i64::try_from(user_id).unwrap()],
+            )?;
+            accounts::revoke_session(conn, &token)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server.reload_permissions().await.unwrap();
+
+    assert_closed_by_server(&disabled.conn).await;
+    assert_closed_by_server(&revoked.conn).await;
+    next_server_state(&mut kept).await;
+    kept.join(1).await;
+    server.shutdown().await;
+}

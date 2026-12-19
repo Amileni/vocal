@@ -72,11 +72,22 @@ permissions, then pushes live events.
 Newly granted access to a channel does not replay old `seq` values: the client then loads the
 history with `GetHistory`. Revoked access removes the channel from the local cache.
 
-## Channels in phase 1
+## Channels (phase 2)
 
-No database: the server creates one channel per audio profile, with ids 1 to 5 in the order
-`Voice`, `LowLatency`, `Eco`, `Music`, `Lossy`. Everything is allowed. Phase 2 keeps these five
-channels until they come from the database (T2.5).
+Channels come from the database (ids 1 to 3 at creation: "Lobby" `Voice`, "Low latency",
+"Music"; decision D5). `ServerState` holds only the channels the user can see
+(`VIEW_CHANNEL`), in tree order (each channel followed by its sub-channels, siblings by
+`position`), with `my_permissions` resolved for that user. Members are all listed; a member in
+a channel the viewer cannot see appears with `channel_id = 0`, in `ServerState` and in
+`VoiceState` events. `VoiceState.badges` lists the member's groups other than Everyone, by
+group position; `color` is `#rrggbb` or empty.
+
+- `JoinVoice` to an unknown or hidden channel: `Error { NOT_FOUND }`; to a visible channel
+  without `JOIN_VOICE`: `Error { FORBIDDEN }`.
+- Voice from a member without `SPEAK` in its channel is dropped.
+- When permissions are reloaded, a member who can no longer see or join its channel leaves it
+  (a `VoiceState` with `channel_id = 0`), sessions of disabled accounts and revoked tokens are
+  closed (code 2), and every member gets a new `ServerState`.
 
 ## Authentication (phase 2)
 

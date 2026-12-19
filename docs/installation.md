@@ -74,6 +74,24 @@ The friend opens it, chooses a username and a password, downloads the applicatio
 the server address shown on the page; with a self-signed certificate the page also shows the
 fingerprint to compare.
 
+## Channels
+
+The server starts with three channels: "Lobby", "Low latency" and "Music". Until the
+administration screens of phase 4, change them from the command line, **with the server
+stopped** (the commands refuse to run while a server uses the same `data_dir`):
+
+```bash
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel list
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel add "Games" --parent 1 --profile low-latency
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel rename 3 "Concerts"
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel remove 4
+```
+
+Profiles: `voice` (default), `low-latency`, `eco`, `music`, `lossy`. Removing a channel
+removes its sub-channels. With Docker, run the same commands in a one-off container with the
+same volume: `docker compose stop`, then `docker compose run --rm vocal-server channel list`
+(the image already passes `--config /data/config.toml`), then `docker compose start`.
+
 ## With Docker
 
 Requirements: Docker Engine with the Compose plugin, on Linux.

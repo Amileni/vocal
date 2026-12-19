@@ -17,6 +17,7 @@ use vocal_protocol::{FrameDecoder, PROTOCOL_VERSION, ProtocolError, encode_frame
 use crate::ServerOptions;
 use crate::accounts::{self, SessionUser};
 use crate::auth::{self, PasswordPolicy, TOKEN_LEN};
+use crate::channels::{self, Access, Channel};
 use crate::db::{Db, DbError};
 use crate::invites;
 use crate::limits::LoginLimiter;
@@ -48,18 +49,6 @@ const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// is disconnected.
 const OUTBOUND_QUEUE: usize = 256;
 
-/// Channel permissions until channels come from the database (T2.5): everything.
-const ALL_PERMISSIONS: u32 = vocal_protocol::perm::ALL;
-
-/// Phase 1 channels, kept until channels come from the database (T2.5).
-const CHANNELS: [(u64, &str, pb::AudioProfile); 5] = [
-    (1, "Voice", pb::AudioProfile::Voice),
-    (2, "LowLatency", pb::AudioProfile::LowLatency),
-    (3, "Eco", pb::AudioProfile::Eco),
-    (4, "Music", pb::AudioProfile::Music),
-    (5, "Lossy", pb::AudioProfile::Lossy),
-];
-
 /// State shared by every connection.
 pub(crate) struct Shared {
     pub unauthenticated: Arc<Semaphore>,
@@ -79,6 +68,8 @@ struct State {
     next_session_id: u32,
     members: BTreeMap<u32, Member>,
     router: Router,
+    /// Every channel, in tree order; replaced by `reload_permissions`.
+    channels: Vec<Channel>,
 }
 
 struct Member {
@@ -90,6 +81,8 @@ struct Member {
     outbound: mpsc::Sender<pb::ServerMessage>,
     /// SHA-256 of the session token this connection authenticated with; `Logout` revokes it.
     token_hash: [u8; 32],
+    /// What the user may do, resolved at login and by `reload_permissions`.
+    access: Access,
 }
 
 impl State {
@@ -102,26 +95,67 @@ impl State {
             muted: member.muted,
             deafened: member.deafened,
             connected,
-            badges: Vec::new(),
+            badges: member.access.badges.clone(),
         }
     }
 
     /// Queues an event for every member but `except`. A member whose queue is full is
-    /// disconnected rather than allowed to hold memory.
+    /// disconnected rather than allowed to hold memory. Members who cannot see the event's
+    /// channel get it with `channel_id = 0`.
     fn broadcast(&self, event: pb::VoiceState, except: Option<u32>) {
-        let msg = pb::ServerMessage {
+        let channel = event.channel_id;
+        let shown = pb::ServerMessage {
             request_id: 0,
-            body: Some(Out::VoiceState(event)),
+            body: Some(Out::VoiceState(event.clone())),
+        };
+        let hidden = pb::ServerMessage {
+            request_id: 0,
+            body: Some(Out::VoiceState(pb::VoiceState {
+                channel_id: 0,
+                ..event
+            })),
         };
         for (&id, member) in &self.members {
             if Some(id) == except {
                 continue;
             }
-            if let Err(TrySendError::Full(_)) = member.outbound.try_send(msg.clone()) {
-                debug!(session = id, "control queue full");
-                member.conn.close(CLOSE_TOO_SLOW, b"control queue full");
-            }
+            let msg = if channel == 0 || member.access.can_see(channel) {
+                &shown
+            } else {
+                &hidden
+            };
+            send_event(id, member, msg.clone());
         }
+    }
+
+    /// The `ServerState` one member gets: the channels it can see, with its permissions, and
+    /// every member, placed in a channel only if that channel is visible.
+    fn server_state_for(&self, viewer: &Member) -> pb::ServerState {
+        let channels = self
+            .channels
+            .iter()
+            .filter(|c| viewer.access.can_see(c.id))
+            .map(|c| pb::Channel {
+                id: c.id,
+                parent_id: c.parent_id,
+                name: c.name.clone(),
+                position: c.position,
+                profile: c.profile.into(),
+                my_permissions: viewer.access.in_channel(c.id),
+            })
+            .collect();
+        let members = self
+            .members
+            .iter()
+            .map(|(&id, member)| {
+                let mut state = self.voice_state(id, member, true);
+                if state.channel_id != 0 && !viewer.access.can_see(state.channel_id) {
+                    state.channel_id = 0;
+                }
+                state
+            })
+            .collect();
+        pb::ServerState { channels, members }
     }
 
     /// Broadcasts the current voice state of `session_id` to everyone, itself included.
@@ -132,8 +166,31 @@ impl State {
     }
 }
 
+/// Queues one event; a member whose queue is full is disconnected.
+fn send_event(id: u32, member: &Member, msg: pb::ServerMessage) {
+    if let Err(TrySendError::Full(_)) = member.outbound.try_send(msg) {
+        debug!(session = id, "control queue full");
+        member.conn.close(CLOSE_TOO_SLOW, b"control queue full");
+    }
+}
+
+/// Answer to `JoinVoice`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Join {
+    Joined,
+    /// Unknown, or hidden from this user.
+    NotFound,
+    /// Visible, but without `JOIN_VOICE`.
+    Forbidden,
+}
+
 impl Shared {
-    pub(crate) fn new(db: Db, base_url: String, options: ServerOptions) -> Self {
+    pub(crate) fn new(
+        db: Db,
+        base_url: String,
+        channels: Vec<Channel>,
+        options: ServerOptions,
+    ) -> Self {
         Self {
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             relay_stats: RelayStats::new(),
@@ -142,7 +199,10 @@ impl Shared {
             base_url,
             limiter: Mutex::new(LoginLimiter::new()),
             options,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State {
+                channels,
+                ..State::default()
+            }),
         }
     }
 
@@ -163,6 +223,7 @@ impl Shared {
         conn: Connection,
         outbound: mpsc::Sender<pb::ServerMessage>,
         token_hash: [u8; 32],
+        access: Access,
     ) -> SessionGuard {
         let mut state = self.state();
         let id = loop {
@@ -180,6 +241,7 @@ impl Shared {
             conn,
             outbound,
             token_hash,
+            access,
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
@@ -189,26 +251,85 @@ impl Shared {
         }
     }
 
-    fn server_state(&self) -> pb::ServerState {
-        let channels = CHANNELS
-            .iter()
-            .zip(0u32..)
-            .map(|(&(id, name, profile), position)| pb::Channel {
-                id,
-                parent_id: 0,
-                name: name.to_owned(),
-                position,
-                profile: profile.into(),
-                my_permissions: ALL_PERMISSIONS,
-            })
-            .collect();
+    fn server_state(&self, session: u32) -> pb::ServerState {
         let state = self.state();
-        let members = state
+        state
+            .members
+            .get(&session)
+            .map(|viewer| state.server_state_for(viewer))
+            .unwrap_or_default()
+    }
+
+    /// See `ServerHandle::reload_permissions`.
+    pub(crate) async fn reload_permissions(&self) -> Result<(), DbError> {
+        let sessions: Vec<(u32, u64, [u8; 32])> = self
+            .state()
             .members
             .iter()
-            .map(|(&id, member)| state.voice_state(id, member, true))
+            .map(|(&id, m)| (id, m.user_id, m.token_hash))
             .collect();
-        pb::ServerState { channels, members }
+        let (channel_list, updates) = self
+            .db
+            .call(move |conn| {
+                let list = channels::list(conn)?;
+                let now = accounts::now_ms();
+                let mut updates = Vec::with_capacity(sessions.len());
+                for (id, user_id, token_hash) in sessions {
+                    let update = if channels::session_ended(conn, &token_hash, now)? {
+                        None
+                    } else {
+                        Some(channels::access(conn, user_id, &list)?)
+                    };
+                    updates.push((id, update));
+                }
+                Ok((list, updates))
+            })
+            .await?;
+
+        let mut guard = self.state();
+        let state = &mut *guard;
+        state.channels = channel_list;
+        let mut moved = Vec::new();
+        for (id, update) in updates {
+            // A session that ended meanwhile is simply gone.
+            let Some(member) = state.members.get_mut(&id) else {
+                continue;
+            };
+            match update {
+                None => {
+                    info!(
+                        session = id,
+                        user_id = member.user_id,
+                        "session ended by reload"
+                    );
+                    member.conn.close(CLOSE_AUTH_FAILED, b"session ended");
+                }
+                Some(access) => {
+                    member.access = access;
+                    if let Some(channel) = state.router.channel_of(id)
+                        && !member.access.can_join(channel)
+                    {
+                        moved.push(id);
+                    }
+                }
+            }
+        }
+        for &id in &moved {
+            state.router.leave(id);
+            state.announce(id);
+        }
+        for (&id, member) in &state.members {
+            let msg = pb::ServerMessage {
+                request_id: 0,
+                body: Some(Out::ServerState(state.server_state_for(member))),
+            };
+            send_event(id, member, msg);
+        }
+        Ok(())
+    }
+
+    fn channels(&self) -> Vec<Channel> {
+        self.state().channels.clone()
     }
 
     fn user_id(&self, session: u32) -> Option<u64> {
@@ -219,15 +340,21 @@ impl Shared {
         self.state().members.get(&session).map(|m| m.token_hash)
     }
 
-    /// Returns `false` for an unknown channel.
-    fn join(&self, session: u32, channel: u64) -> bool {
-        if !CHANNELS.iter().any(|&(id, _, _)| id == channel) {
-            return false;
-        }
+    fn join(&self, session: u32, channel: u64) -> Join {
         let mut state = self.state();
+        let Some(member) = state.members.get(&session) else {
+            return Join::NotFound;
+        };
+        let known = state.channels.iter().any(|c| c.id == channel);
+        if !known || !member.access.can_see(channel) {
+            return Join::NotFound;
+        }
+        if !member.access.can_join(channel) {
+            return Join::Forbidden;
+        }
         state.router.join(session, channel);
         state.announce(session);
-        true
+        Join::Joined
     }
 
     fn leave(&self, session: u32) {
@@ -248,15 +375,18 @@ impl Shared {
     }
 
     /// Fills `targets` with the connections that must receive `sender`'s voice. Returns
-    /// `false` (and leaves `targets` empty) if the sender may not speak: outside a channel or
-    /// muted. Every member has `SPEAK` in phase 1.
+    /// `false` (and leaves `targets` empty) if the sender may not speak: outside a channel,
+    /// muted, or without `SPEAK` there.
     pub(crate) fn voice_targets(&self, sender: u32, targets: &mut Vec<Connection>) -> bool {
         targets.clear();
         let state = self.state();
         let Some(member) = state.members.get(&sender) else {
             return false;
         };
-        if member.muted || state.router.channel_of(sender).is_none() {
+        let Some(channel) = state.router.channel_of(sender) else {
+            return false;
+        };
+        if member.muted || !member.access.can_speak(channel) {
             return false;
         }
         for id in state.router.recipients(sender).iter() {
@@ -416,7 +546,25 @@ async fn authenticate(
     };
 
     let user_id = login.user.user_id;
-    let session = shared.register(login.user, conn.clone(), outbound, login.token_hash);
+    let channels = shared.channels();
+    let access = match shared
+        .db
+        .call(move |conn| channels::access(conn, user_id, &channels))
+        .await
+    {
+        Ok(access) => access,
+        Err(error) => {
+            warn!(%error, "cannot read permissions");
+            return Err(Rejection::Error {
+                control: Box::new(control),
+                request_id,
+                code: pb::ErrorCode::Internal,
+                close: CLOSE_PROTOCOL_ERROR,
+                reason: "internal error",
+            });
+        }
+    };
+    let session = shared.register(login.user, conn.clone(), outbound, login.token_hash, access);
     drop(slot);
     control
         .send(
@@ -430,7 +578,7 @@ async fn authenticate(
         )
         .await?;
     control
-        .send(0, Out::ServerState(shared.server_state()))
+        .send(0, Out::ServerState(shared.server_state(session.id)))
         .await?;
     Ok((control, session))
 }
@@ -670,13 +818,11 @@ fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
         Some(In::Ping(ping)) => Out::Pong(pb::Pong {
             client_time_ms: ping.client_time_ms,
         }),
-        Some(In::JoinVoice(join)) => {
-            if shared.join(session, join.channel_id) {
-                Out::Ok(pb::Ok {})
-            } else {
-                error_body(pb::ErrorCode::NotFound, "unknown channel")
-            }
-        }
+        Some(In::JoinVoice(join)) => match shared.join(session, join.channel_id) {
+            Join::Joined => Out::Ok(pb::Ok {}),
+            Join::NotFound => error_body(pb::ErrorCode::NotFound, "unknown channel"),
+            Join::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
+        },
         Some(In::LeaveVoice(_)) => {
             shared.leave(session);
             Out::Ok(pb::Ok {})

@@ -1,4 +1,4 @@
-//! `vocal-server --config <path>`.
+//! `vocal-server [--config <path>] [channel ...]`.
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
@@ -6,9 +6,27 @@ use std::path::PathBuf;
 
 use anyhow::{Context, bail};
 use tracing::info;
+use vocal_protocol::pb;
+use vocal_server::channels::{self, ChannelCommand};
 use vocal_server::{Config, ServerOptions};
 
-const USAGE: &str = "usage: vocal-server [--config <path>]   (default: config.toml)";
+const USAGE: &str = "\
+usage: vocal-server [--config <path>]                 run the server (default: config.toml)
+       vocal-server [--config <path>] channel list
+       vocal-server [--config <path>] channel add <name> [--parent <id>] [--profile <profile>]
+       vocal-server [--config <path>] channel rename <id> <name>
+       vocal-server [--config <path>] channel remove <id>
+profiles: voice (default), low-latency, eco, music, lossy
+channel commands need the server stopped";
+
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    /// Help or version printed: nothing else to do.
+    Done,
+    Serve(PathBuf),
+    Channel(PathBuf, ChannelCommand),
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -17,39 +35,97 @@ async fn main() -> anyhow::Result<()> {
         .with_ansi(std::io::stdout().is_terminal())
         .init();
 
-    let Some(config_path) = parse_args(std::env::args_os().skip(1).collect())? else {
-        return Ok(());
-    };
-    let config = Config::load(&config_path)?;
-    let server = vocal_server::start(config, ServerOptions::default()).await?;
-
-    shutdown_signal().await?;
-    info!("shutting down");
-    server.shutdown().await;
-    Ok(())
-}
-
-/// Returns the configuration path, or `None` when only help or the version was asked for.
-fn parse_args(args: Vec<OsString>) -> anyhow::Result<Option<PathBuf>> {
-    let mut args = args.into_iter();
-    let mut config = PathBuf::from("config.toml");
-    while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--config") => {
-                config = args.next().map(PathBuf::from).context(USAGE)?;
+    match parse_args(std::env::args_os().skip(1).collect())? {
+        Action::Done => Ok(()),
+        Action::Channel(config_path, command) => {
+            let config = Config::load(&config_path)?;
+            let text = channels::run_command(&config.data_dir, command).await?;
+            print!("{text}");
+            if !text.ends_with('\n') {
+                println!();
             }
-            Some("--help" | "-h") => {
-                println!("{USAGE}");
-                return Ok(None);
-            }
-            Some("--version" | "-V") => {
-                println!("vocal-server {}", env!("CARGO_PKG_VERSION"));
-                return Ok(None);
-            }
-            _ => bail!("unexpected argument {arg:?}\n{USAGE}"),
+            Ok(())
+        }
+        Action::Serve(config_path) => {
+            let config = Config::load(&config_path)?;
+            let server = vocal_server::start(config, ServerOptions::default()).await?;
+            shutdown_signal().await?;
+            info!("shutting down");
+            server.shutdown().await;
+            Ok(())
         }
     }
-    Ok(Some(config))
+}
+
+fn parse_args(args: Vec<OsString>) -> anyhow::Result<Action> {
+    let mut words = Vec::new();
+    for arg in args {
+        match arg.into_string() {
+            Ok(word) => words.push(word),
+            Err(arg) => bail!("unexpected argument {arg:?}\n{USAGE}"),
+        }
+    }
+    let mut words = words.into_iter();
+    let mut config = PathBuf::from("config.toml");
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--config" => config = words.next().map(PathBuf::from).context(USAGE)?,
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(Action::Done);
+            }
+            "--version" | "-V" => {
+                println!("vocal-server {}", env!("CARGO_PKG_VERSION"));
+                return Ok(Action::Done);
+            }
+            "channel" => {
+                let command = parse_channel(words.collect())?;
+                return Ok(Action::Channel(config, command));
+            }
+            _ => bail!("unexpected argument {word:?}\n{USAGE}"),
+        }
+    }
+    Ok(Action::Serve(config))
+}
+
+fn parse_channel(words: Vec<String>) -> anyhow::Result<ChannelCommand> {
+    let id = |text: &str| -> anyhow::Result<u64> {
+        text.parse()
+            .with_context(|| format!("not a channel id: {text:?}\n{USAGE}"))
+    };
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["list"] => Ok(ChannelCommand::List),
+        ["rename", channel, name] => Ok(ChannelCommand::Rename {
+            id: id(channel)?,
+            name: (*name).to_owned(),
+        }),
+        ["remove", channel] => Ok(ChannelCommand::Remove { id: id(channel)? }),
+        ["add", name, options @ ..] => {
+            let mut parent_id = 0;
+            let mut profile = pb::AudioProfile::Voice;
+            let mut options = options.iter();
+            while let Some(&option) = options.next() {
+                let value = options
+                    .next()
+                    .with_context(|| format!("{option} needs a value"))?;
+                match option {
+                    "--parent" => parent_id = id(value)?,
+                    "--profile" => {
+                        profile = channels::parse_profile(value)
+                            .with_context(|| format!("unknown profile {value:?}\n{USAGE}"))?;
+                    }
+                    _ => bail!("unexpected argument {option:?}\n{USAGE}"),
+                }
+            }
+            Ok(ChannelCommand::Add {
+                name: (*name).to_owned(),
+                parent_id,
+                profile,
+            })
+        }
+        _ => bail!("{USAGE}"),
+    }
 }
 
 /// SIGTERM (Unix) or Ctrl-C.
@@ -66,4 +142,65 @@ async fn shutdown_signal() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn parse(words: &[&str]) -> anyhow::Result<Action> {
+        parse_args(words.iter().map(OsString::from).collect())
+    }
+
+    #[test]
+    fn serve_is_the_default() {
+        assert_eq!(parse(&[]).unwrap(), Action::Serve("config.toml".into()));
+        assert_eq!(
+            parse(&["--config", "a.toml"]).unwrap(),
+            Action::Serve("a.toml".into())
+        );
+    }
+
+    #[test]
+    fn channel_commands_parse() {
+        assert_eq!(
+            parse(&["--config", "a.toml", "channel", "list"]).unwrap(),
+            Action::Channel("a.toml".into(), ChannelCommand::List)
+        );
+        assert_eq!(
+            parse(&[
+                "channel",
+                "add",
+                "Games",
+                "--parent",
+                "1",
+                "--profile",
+                "music"
+            ])
+            .unwrap(),
+            Action::Channel(
+                "config.toml".into(),
+                ChannelCommand::Add {
+                    name: "Games".into(),
+                    parent_id: 1,
+                    profile: pb::AudioProfile::Music
+                }
+            )
+        );
+        assert_eq!(
+            parse(&["channel", "rename", "2", "Quiet room"]).unwrap(),
+            Action::Channel(
+                "config.toml".into(),
+                ChannelCommand::Rename {
+                    id: 2,
+                    name: "Quiet room".into()
+                }
+            )
+        );
+        assert!(parse(&["channel", "remove", "x"]).is_err());
+        assert!(parse(&["channel", "add", "A", "--profile", "loud"]).is_err());
+        assert!(parse(&["channel"]).is_err());
+    }
 }
