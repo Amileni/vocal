@@ -18,6 +18,7 @@ use crate::ServerOptions;
 use crate::accounts::{self, SessionUser};
 use crate::auth::{self, PasswordPolicy, TOKEN_LEN};
 use crate::db::{Db, DbError};
+use crate::invites;
 use crate::limits::LoginLimiter;
 use crate::perm;
 use crate::relay::{self, RelayStats};
@@ -64,7 +65,10 @@ pub(crate) struct Shared {
     pub unauthenticated: Arc<Semaphore>,
     pub relay_stats: RelayStats,
     db: Db,
-    hashing: Semaphore,
+    /// Shared with the HTTP listener: at most this many password hashes at once.
+    pub hashing: Arc<Semaphore>,
+    /// Start of invitation links.
+    base_url: String,
     limiter: Mutex<LoginLimiter>,
     options: ServerOptions,
     state: Mutex<State>,
@@ -129,12 +133,13 @@ impl State {
 }
 
 impl Shared {
-    pub(crate) fn new(db: Db, options: ServerOptions) -> Self {
+    pub(crate) fn new(db: Db, base_url: String, options: ServerOptions) -> Self {
         Self {
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             relay_stats: RelayStats::new(),
             db,
-            hashing: Semaphore::new(MAX_CONCURRENT_HASHES),
+            hashing: Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES)),
+            base_url,
             limiter: Mutex::new(LoginLimiter::new()),
             options,
             state: Mutex::new(State::default()),
@@ -204,6 +209,10 @@ impl Shared {
             .map(|(&id, member)| state.voice_state(id, member, true))
             .collect();
         pb::ServerState { channels, members }
+    }
+
+    fn user_id(&self, session: u32) -> Option<u64> {
+        self.state().members.get(&session).map(|m| m.user_id)
     }
 
     fn token_hash(&self, session: u32) -> Option<[u8; 32]> {
@@ -583,6 +592,11 @@ async fn serve(
                     logout(control, msg.request_id, session, shared).await?;
                     return Ok(());
                 }
+                if let Some(In::CreateInvite(_)) = msg.body {
+                    let reply = create_invite(session, shared).await;
+                    control.send(msg.request_id, reply).await?;
+                    continue;
+                }
                 let reply = handle(msg.body, session, shared);
                 control.send(msg.request_id, reply).await?;
             }
@@ -615,6 +629,39 @@ async fn logout(
     control.send(request_id, reply).await?;
     control.flush(FLUSH_TIMEOUT).await;
     Ok(())
+}
+
+/// Makes a Member invitation for a user holding `MANAGE_USERS`.
+async fn create_invite(session: u32, shared: &Shared) -> Out {
+    let Some(user_id) = shared.user_id(session) else {
+        return error_body(pb::ErrorCode::Internal, "internal error");
+    };
+    let allowed = shared
+        .db
+        .call(move |conn| perm::user_permissions(conn, user_id, None))
+        .await
+        .map(|bits| bits & vocal_protocol::perm::MANAGE_USERS != 0);
+    match allowed {
+        Ok(true) => {}
+        Ok(false) => return error_body(pb::ErrorCode::Forbidden, "missing permission"),
+        Err(error) => {
+            warn!(%error, "cannot read permissions");
+            return error_body(pb::ErrorCode::Internal, "internal error");
+        }
+    }
+    match invites::create(&shared.db, &shared.base_url, Some(user_id), perm::MEMBER).await {
+        Ok(invite) => {
+            info!(user_id, "invitation created");
+            Out::InviteCreated(pb::InviteCreated {
+                url: invite.url,
+                expires_at_ms: invite.expires_at_ms,
+            })
+        }
+        Err(error) => {
+            warn!(%error, "cannot create an invitation");
+            error_body(pb::ErrorCode::Internal, "internal error")
+        }
+    }
 }
 
 /// Reply to one control message of an authenticated session.

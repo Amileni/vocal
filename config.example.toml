@@ -13,8 +13,13 @@ quic_listen = "0.0.0.0:4433"
 # HTTP address behind the reverse proxy (phase 2). Not forwarded on the router.
 http_listen = "127.0.0.1:8080"
 
-# Public address of the server (phase 2).
+# Public address of the server, as the reverse proxy serves it (phase 2). Invitation links
+# start with it, and the address to type in the application uses its host name.
 public_url = "https://vocal.example.org"
+
+# Reverse proxies whose X-Forwarded-For header gives the client address (IPs or CIDR
+# networks). Empty: the address of the TCP connection is used.
+trusted_proxies = ["127.0.0.1"]
 
 # Certificate chain and private key (PEM). Both empty: a self-signed certificate is created in
 # data_dir and its SHA-256 fingerprint is logged at startup; clients must pin it.

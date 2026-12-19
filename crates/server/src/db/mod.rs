@@ -34,13 +34,15 @@ pub enum DbError {
     Thread(#[source] std::io::Error),
     #[error("the database thread has stopped")]
     Closed,
+    #[error("the system random generator failed")]
+    Random,
 }
 
 /// Handle to the database thread. Cheap to clone; the thread stops when the last clone is
 /// dropped.
 #[derive(Clone)]
 pub struct Db {
-    sender: mpsc::Sender<thread::Job>,
+    sender: mpsc::Sender<thread::Message>,
 }
 
 impl std::fmt::Debug for Db {
@@ -76,8 +78,17 @@ impl Db {
             // The caller may have gone away; nothing to do then.
             let _ = reply.send(f(conn));
         });
-        self.sender.send(job).map_err(|_| DbError::Closed)?;
+        self.sender
+            .send(thread::Message::Run(job))
+            .map_err(|_| DbError::Closed)?;
         result.await.map_err(|_| DbError::Closed)?
+    }
+
+    /// Stops the database thread for every clone of this handle; used by tests of the health
+    /// check and at shutdown.
+    pub fn stop(&self) {
+        // Already stopped if the thread is gone.
+        let _ = self.sender.send(thread::Message::Stop);
     }
 
     /// Checks that the database thread answers and the database can be read.
