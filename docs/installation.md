@@ -41,8 +41,17 @@ sudo curl -fsSLo compose.yml https://raw.githubusercontent.com/Amileni/vocal/mai
 sudo curl -fsSLo data/config.toml https://raw.githubusercontent.com/Amileni/vocal/main/config.example.toml
 ```
 
-In `data/config.toml`, set `data_dir = "/data"` (the path inside the container) and
-`dev_key`. Then give the data directory to the container's user, UID 10001, and start:
+In `data/config.toml`, set `data_dir = "/data"` (the path inside the container; the default
+`"data"` would mean `/data/data`) and `dev_key`:
+
+```bash
+sudo sed -i 's|^data_dir = .*|data_dir = "/data"|' /opt/vocal/data/config.toml
+sudo nano /opt/vocal/data/config.toml   # dev_key = "..."
+```
+
+Then, **after** every file is in place, give the data directory to the container's user,
+UID 10001 (otherwise the server stops with `cannot create data_dir ... Permission denied`),
+and start:
 
 ```bash
 sudo chown -R 10001:10001 /opt/vocal/data
@@ -56,8 +65,9 @@ socket. With a public certificate, add its directories as read-only volumes, for
 `- /etc/letsencrypt:/etc/letsencrypt:ro`, and use the same paths in `config.toml`.
 
 Until the owner publishes the first release, the image is not on `ghcr.io` yet: build it from a
-clone of the repository with `docker compose -f docker/compose.yml build`, then
-`docker compose -f docker/compose.yml up -d` (the data directory is then `docker/data`).
+clone of the repository: prepare `docker/data/config.toml` as above (`data_dir = "/data"`,
+`dev_key`, then `chown -R 10001:10001 docker/data`), then run
+`docker compose -f docker/compose.yml build` and `docker compose -f docker/compose.yml up -d`.
 
 **Update:** `sudo docker compose pull && sudo docker compose up -d`.
 
