@@ -24,6 +24,7 @@ cpal = "0.18.2"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 hound = "3.5.1"
 rtrb = "0.4.1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"

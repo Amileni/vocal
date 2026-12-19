@@ -115,7 +115,13 @@ sudo systemctl restart vocal-server
 
 ## Backup
 
-In phase 1, `data_dir` holds only the self-signed certificate (`tls/`): copy that directory
-somewhere safe, for example `sudo tar -czf vocal-data.tar.gz -C /var/lib vocal` (or
-`-C /opt/vocal data` with Docker). Restoring it keeps the same fingerprint. From phase 3,
-`vocal-server backup <directory>` makes a consistent copy of the database and the files.
+`data_dir` holds the self-signed certificate (`tls/`) and the database (`vocal.db`, with its
+`vocal.db-wal` and `vocal.db-shm` files while the server runs). Stop the server, then copy the
+whole directory somewhere safe, for example `sudo tar -czf vocal-data.tar.gz -C /var/lib vocal`
+(or `-C /opt/vocal data` with Docker). Restoring it keeps the same fingerprint and the same
+accounts. From phase 3, `vocal-server backup <directory>` makes a consistent copy of the
+database and the files while the server runs.
+
+A server refuses to start on a database written by a newer version
+(`the database schema is version N, newer than this server supports`): after a rollback,
+restore the backup taken before the update.
