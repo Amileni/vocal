@@ -18,6 +18,9 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CC0-1.0",
+    # Weak copyleft, compatible with AGPL-3.0 (MPL-2.0 section 3.3); needed by Tauri
+    # (cssparser, selectors, dtoa-short, option-ext). Decision of 2026-12-19 (T2.8).
+    "MPL-2.0",
 ]
 confidence-threshold = 0.93
 # The allow list comes from the spec; some entries are not used yet.

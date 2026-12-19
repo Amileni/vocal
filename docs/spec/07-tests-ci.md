@@ -26,7 +26,8 @@ median, the hardware, the profile and the audio mode.
 - Workspace lints: `unsafe_code = "deny"`, `clippy::unwrap_used` and `expect_used` as
   warnings, allowed in tests (`clippy.toml`).
 - `deny.toml`: Linux and Windows targets; licenses MIT, Apache-2.0 (with or without the LLVM
-  exception), BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0; yanked crates
+  exception), BSD-2-Clause, BSD-3-Clause, ISC, Unicode-3.0, Zlib, CC0-1.0, MPL-2.0 (from T2.8,
+  for Tauri's dependencies); yanked crates
   denied; sources outside crates.io denied.
 - `.gitignore`: `target/`, `data/`, `.env*`, `*.pem`, `*.key`, `*.crt`, `*.db*`, `config.toml`.
 
@@ -43,7 +44,7 @@ Versions checked on December 14, 2026, to pin as is (Dependabot will update them
 | `actions/checkout` | v7.0.1 | `3d3c42e5aac5ba805825da76410c181273ba90b1` |
 | `actions/upload-artifact` | v7.0.2 | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` |
 | `actions/download-artifact` | v8.0.2 | `9000827ccba6bdab643e8b6fd33ac0654aef8333` |
-| `actions/setup-node` (phase 5) | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
+| `actions/setup-node` (from T2.8) | v7.2.0 | `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` |
 | `Swatinem/rust-cache` | v2.9.3 | `d1527c8f67ef9af357290475d4af4b0fab8f12e0` |
 | `EmbarkStudios/cargo-deny-action` | v2.1.5 | `bb119f768ea239e765aeaef5769558d4f21213aa` |
 | `docker/setup-buildx-action` | v4.4.1 | `f87e5991a6d7451dcb8d9637bfbc97413f497069` |
@@ -61,6 +62,7 @@ Triggers: `pull_request`, `push` on `main`. `concurrency` per ref with cancellat
 | `check` (Linux and Windows matrix, `fail-fast: false`) | `cargo fmt --all --check` (Linux), `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` | Rust code, `proto/` |
 | `deny` | `cargo-deny-action` | `Cargo.*`, `deny.toml` |
 | `image` (from T1.10) | builds the image without publishing it, then `docker/smoke.sh` | server, `docker/` |
+| `desktop` (from T2.8, Linux and Windows) | in `apps/desktop`: `npm ci`, lint, type check, Vitest, build; npm licenses (Linux) against the `deny.toml` list | `apps/desktop/` |
 | `web` (phase 5) | `npm ci`, lint, type check, tests, build | `web/`, `proto/` |
 
 A change under `.github/` reruns everything. Filtering is done with `if:` on the jobs, not with

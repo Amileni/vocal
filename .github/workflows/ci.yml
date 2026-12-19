@@ -24,6 +24,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       deny: ${{ steps.filter.outputs.deny }}
       image: ${{ steps.filter.outputs.image }}
+      desktop: ${{ steps.filter.outputs.desktop }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,20 +58,25 @@ jobs:
           rust=$all
           deny=$all
           image=$all
-          if grep -qE '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain\.toml|clippy\.toml)$|\.rs$|^crates/|^proto/' <<<"$files"; then
+          desktop=$all
+          if grep -qE '(^|/)(Cargo\.(toml|lock)|build\.rs|rust-toolchain\.toml|clippy\.toml)$|\.rs$|^crates/|^proto/|^apps/desktop/src-tauri/' <<<"$files"; then
             rust=true
           fi
           if grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$' <<<"$files"; then
             deny=true
           fi
           # The image holds the server and the crates it builds from.
-          if grep -qE '^(docker/|\.dockerignore$|crates/(server|protocol)/|proto/)|^(Cargo\.(toml|lock)|rust-toolchain\.toml)$' <<<"$files"; then
+          if grep -qE '^(docker/|\.dockerignore$|crates/(server|protocol)/|proto/)|^(Cargo\.(toml|lock)|rust-toolchain\.toml|apps/desktop/src-tauri/Cargo\.toml)$' <<<"$files"; then
             image=true
+          fi
+          if grep -qE '^apps/desktop/' <<<"$files"; then
+            desktop=true
           fi
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "deny=$deny" >> "$GITHUB_OUTPUT"
           echo "image=$image" >> "$GITHUB_OUTPUT"
-          echo "rust=$rust deny=$deny image=$image"
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "rust=$rust deny=$deny image=$image desktop=$desktop"
 
   check:
     name: check (${{ matrix.os }})
@@ -90,6 +96,13 @@ jobs:
         shell: bash
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The desktop application (a workspace member) needs WebKitGTK to build on Linux.
+      - name: Install Tauri system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -107,6 +120,39 @@ jobs:
           path: target/release/vocal-cli${{ runner.os == 'Windows' && '.exe' || '' }}
           retention-days: 7
           if-no-files-found: error
+
+  desktop:
+    name: desktop (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      # Same allow list as deny.toml, for the packages shipped in the application.
+      - name: npm licenses
+        if: runner.os == 'Linux'
+        run: npm run licenses
+      # The Rust side (src-tauri) is a workspace member: built, linted and tested by `check`.
 
   deny:
     name: deny
