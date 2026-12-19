@@ -6,7 +6,7 @@ through the server with `vocal-cli`, and N1 and N2 are measured (`docs/spec/01-p
 | Target | Result | Status |
 | --- | --- | --- |
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.062 ms (10 clients, 3 speakers), 0.155 ms (100 streams) | met |
-| Voice during a large transfer (phase 1 risk 2) | p99 170 ms during a 25 MiB upload on a home network, no loss | degraded: see the proposal |
+| Voice during a large transfer (phase 1 risk 2) | wired: no effect (p99 1.6 ms); Wi-Fi: p99 up to 170 ms, no loss | accepted by the owner (wired is the low-latency case) |
 | N2: mouth-to-ear latency < 60 ms median (fiber) | to be measured | waits for manual test M-03 (owner) |
 
 ## Machine and method
@@ -102,7 +102,13 @@ the Wi-Fi link's queue. The risk remains wherever the sender's link is the bottl
 and the upload of a home Internet connection, whose router buffers behave the same way. So
 pacing file transfers stays the recommendation for phase 3.
 
-### Proposal (not applied)
+### Owner's decision (December 19, 2026)
+
+The owner accepts the result: the low-latency use case is a wired connection, where a transfer
+does not affect voice, and the Wi-Fi runs are not taken as representative. No change is
+planned for phase 2; the options below stay on record for phase 3, when file transfers arrive.
+
+### Options kept for phase 3 (not applied)
 
 1. **Measure first:** `vocal-cli bench --bulk-mib` now splits the voice sent during the
    transfer between the transfer's connection and the other speakers, which share the same
@@ -123,6 +129,5 @@ a second connection, so it is not proposed first.
 
 - M-03 (mouth-to-ear latency, gives N2) and the other hardware tests in
   [`manual-tests.md`](manual-tests.md).
-- P-01: done on the home network (results above); a run from another network is still to do,
-  and the proposal above needs the owner's choice.
+- P-01: done on the home network, over Wi-Fi and over a cable; result accepted by the owner.
 - D-01: install and connection done; restart and stop times still to check.
