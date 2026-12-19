@@ -199,3 +199,25 @@ pub fn count_windows(samples: &[f32], pred: impl Fn(&[f32]) -> bool) -> usize {
         .filter(|w| pred(w.as_slice()))
         .count()
 }
+
+/// Writes mono 48 kHz float samples to a WAV file.
+pub fn write_samples(path: &Path, samples: &[f32]) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE as u32,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for s in samples {
+        writer.write_sample(*s).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+/// `seconds` of a sine of `freq` Hz at `amplitude`.
+pub fn tone(freq: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
+    (0..(RATE as f32 * seconds) as usize)
+        .map(|i| amplitude * (2.0 * std::f32::consts::PI * freq * i as f32 / RATE as f32).sin())
+        .collect()
+}

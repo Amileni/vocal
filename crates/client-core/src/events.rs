@@ -25,6 +25,15 @@ pub enum ClientEvent {
         header: VoiceHeader,
         payload: Bytes,
     },
+    /// A remote speaker started (first packet) or stopped (end of talk, or 300 ms without
+    /// packets) speaking. Only while the pipeline plays; dropped when the application falls
+    /// behind.
+    Speaking { session_id: u32, active: bool },
+    /// The local microphone, after processing: whether the voice activity detector hears
+    /// speech, and the level it compares with its threshold (dBFS). On each change and at
+    /// most every 50 ms otherwise, while the pipeline captures; dropped when the application
+    /// falls behind.
+    LocalActivity { speaking: bool, level_db: f32 },
     /// The connection was lost; attempts follow the reconnection schedule.
     Reconnecting,
     /// Connected again, and back in the voice channel if the client was in one.

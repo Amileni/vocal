@@ -11,14 +11,17 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use tokio::sync::mpsc::WeakSender;
 use vocal_audio::{
     AudioError, AudioProfile, CaptureBackend, Decoder, Encoder, JitterBuffer, PlaybackBackend,
-    Playout, SAMPLE_RATE, StageChain, VoicePacket, settings,
+    Playout, ProcessingSettings, Processor, SAMPLE_RATE, StageChain, VoicePacket, settings,
 };
 use vocal_protocol::{FLAG_END_OF_TALK, FLAG_STEREO, VoiceHeader};
 
 use crate::sim::Impairment;
-use crate::{Client, ClientError, LossSim, VoiceSender};
+use crate::transmit::SharedMode;
+use crate::volume::Volumes;
+use crate::{Client, ClientError, ClientEvent, LossSim, TransmitMode, VoiceSender};
 
 /// How often the pipeline threads look at their ring buffers.
 const POLL: Duration = Duration::from_millis(2);
@@ -27,8 +30,14 @@ const CAPTURE_RING_MS: usize = 1000;
 /// Playback ring: 200 ms of room; the mixer keeps 3 frames in it.
 const PLAYBACK_RING_MS: usize = 200;
 const PLAYBACK_FILL_FRAMES: usize = 3;
+/// What was played, for echo cancellation: 200 ms of room. Older audio is skipped.
+const REFERENCE_RING_MS: usize = 200;
 /// A speaker silent for this long is forgotten (decoder and jitter buffer).
 const SPEAKER_IDLE: Duration = Duration::from_secs(5);
+/// A speaker with no packet for this long has stopped speaking.
+const SPEAKING_TIMEOUT: Duration = Duration::from_millis(300);
+/// [`ClientEvent::LocalActivity`] at most this often, apart from speaking changes.
+const ACTIVITY_INTERVAL: Duration = Duration::from_millis(50);
 /// Received packets waiting for the mixer, at most.
 const INBOUND_MAX: usize = 1000;
 
@@ -40,14 +49,49 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct PipelineOptions {
     /// The voice channel's profile.
     pub profile: AudioProfile,
-    /// `None`: listen only.
+    /// `None`: listen only, until [`Pipeline::switch_devices`].
     pub capture: Option<Box<dyn CaptureBackend>>,
-    /// `None`: talk only; received voice is ignored.
+    /// `None`: talk only, until [`Pipeline::switch_devices`]; received voice is ignored.
     pub playback: Option<Box<dyn PlaybackBackend>>,
     /// Impairments applied to received packets, for tests.
     pub loss: Option<LossSim>,
     /// Stages applied to the mix before playback, in order (empty in phase 2; decision D13).
     pub playback_stages: StageChain,
+    /// Stages applied to the microphone after the built-in processing (decision D13).
+    pub capture_stages: StageChain,
+    /// Echo cancellation, noise suppression, gain control and voice activity threshold.
+    pub processing: ProcessingSettings,
+    /// When the microphone is sent.
+    pub transmit: TransmitMode,
+}
+
+impl Default for PipelineOptions {
+    /// Voice profile, no devices, every processing stage on, continuous transmission.
+    fn default() -> Self {
+        Self {
+            profile: AudioProfile::Voice,
+            capture: None,
+            playback: None,
+            loss: None,
+            playback_stages: StageChain::default(),
+            capture_stages: StageChain::default(),
+            processing: ProcessingSettings::default(),
+            transmit: TransmitMode::default(),
+        }
+    }
+}
+
+/// Reports pipeline events in the client's event channel. Never waits: an event is dropped
+/// when the application falls behind, and nothing is sent once the client is gone.
+#[derive(Clone)]
+struct Events(WeakSender<ClientEvent>);
+
+impl Events {
+    fn emit(&self, event: ClientEvent) {
+        if let Some(sender) = self.0.upgrade() {
+            let _ = sender.try_send(event);
+        }
+    }
 }
 
 struct Pending {
@@ -62,6 +106,7 @@ struct Inbound {
     forgotten: Vec<u32>,
     sim: Option<Impairment>,
     frame: Duration,
+    volumes: Volumes,
 }
 
 /// Where received voice enters the pipeline. Cheap to clone.
@@ -72,6 +117,31 @@ pub struct VoiceInput {
 }
 
 impl VoiceInput {
+    /// Hands one client event to the pipeline: voice is played, and the state and member
+    /// events tell which user each speaker is (for [`Pipeline::set_user_volume`]). Give it
+    /// every event.
+    pub fn observe(&self, event: &ClientEvent) {
+        match event {
+            ClientEvent::Voice {
+                speaker,
+                header,
+                payload,
+            } => self.push(*speaker, *header, payload),
+            ClientEvent::State(state) => {
+                let mut inbound = lock(&self.inbound);
+                let gone = inbound.volumes.state(state);
+                inbound.forgotten.extend(gone);
+            }
+            ClientEvent::Member(member) => {
+                let mut inbound = lock(&self.inbound);
+                if inbound.volumes.member(member) {
+                    inbound.forgotten.push(member.session_id);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// One relayed packet ([`crate::ClientEvent::Voice`]).
     pub fn push(&self, speaker: u32, header: VoiceHeader, payload: &[u8]) {
         let now = self.epoch.elapsed();
@@ -105,14 +175,32 @@ impl VoiceInput {
     }
 }
 
-/// A running pipeline. Dropping it stops everything.
-pub struct Pipeline {
-    stop: Arc<AtomicBool>,
-    end_talk: Arc<AtomicBool>,
-    input: VoiceInput,
-    threads: Vec<JoinHandle<()>>,
+/// What the application changes while the pipeline runs. The threads read it without
+/// waiting: atomics, and slots they look at with `try_lock`.
+struct Control {
+    stop: AtomicBool,
+    end_talk: AtomicBool,
+    mode: SharedMode,
+    ptt: AtomicBool,
+    processing: Mutex<Option<ProcessingSettings>>,
+    new_input: Mutex<Option<rtrb::Consumer<f32>>>,
+    new_output: Mutex<Option<rtrb::Producer<f32>>>,
+}
+
+#[derive(Default)]
+struct Devices {
     capture: Option<Box<dyn CaptureBackend>>,
     playback: Option<Box<dyn PlaybackBackend>>,
+}
+
+/// A running pipeline. Dropping it stops everything.
+pub struct Pipeline {
+    control: Arc<Control>,
+    input: VoiceInput,
+    threads: Vec<JoinHandle<()>>,
+    devices: Mutex<Devices>,
+    channels: u16,
+    per_ms: usize,
 }
 
 impl Pipeline {
@@ -122,9 +210,18 @@ impl Pipeline {
         let frame_len = profile.frame_samples * usize::from(channels);
         let per_ms = SAMPLE_RATE as usize / 1000 * usize::from(channels);
         let epoch = Instant::now();
+        let events = Events(client.event_sender());
+        let encoder = Encoder::new(options.profile)?;
         let mut pipeline = Pipeline {
-            stop: Arc::new(AtomicBool::new(false)),
-            end_talk: Arc::new(AtomicBool::new(false)),
+            control: Arc::new(Control {
+                stop: AtomicBool::new(false),
+                end_talk: AtomicBool::new(false),
+                mode: SharedMode::new(options.transmit),
+                ptt: AtomicBool::new(false),
+                processing: Mutex::new(None),
+                new_input: Mutex::new(None),
+                new_output: Mutex::new(None),
+            }),
             input: VoiceInput {
                 inbound: Arc::new(Mutex::new(Inbound {
                     active: false,
@@ -134,55 +231,91 @@ impl Pipeline {
                     frame: Duration::from_micros(
                         profile.frame_samples as u64 * 1_000_000 / u64::from(SAMPLE_RATE),
                     ),
+                    volumes: Volumes::default(),
                 })),
                 epoch,
             },
             threads: Vec::new(),
-            capture: None,
-            playback: None,
+            devices: Mutex::new(Devices::default()),
+            channels,
+            per_ms,
         };
 
-        if let Some(mut playback) = options.playback {
-            let (producer, consumer) = rtrb::RingBuffer::new(PLAYBACK_RING_MS * per_ms);
-            playback.start(channels, consumer)?;
-            pipeline.playback = Some(playback);
-            let mixer = Mixer {
-                inbound: pipeline.input.inbound.clone(),
-                epoch,
-                stop: pipeline.stop.clone(),
-                out: producer,
-                profile: options.profile,
-                frame_len,
-                fill: PLAYBACK_FILL_FRAMES * frame_len,
-                stages: options.playback_stages,
-                channels,
-            };
-            pipeline
-                .threads
-                .push(spawn("vocal-mixer", move || mixer.run())?);
-            lock(&pipeline.input.inbound).active = true;
-        }
+        let (reference_in, reference_out) = rtrb::RingBuffer::new(REFERENCE_RING_MS * per_ms);
+        let out = match options.playback {
+            Some(playback) => Some(pipeline.start_playback(playback)?),
+            None => None,
+        };
+        let input = match options.capture {
+            Some(capture) => Some(pipeline.start_capture(capture)?),
+            None => None,
+        };
 
-        if let Some(mut capture) = options.capture {
-            let encoder = Encoder::new(options.profile)?;
-            let (producer, consumer) = rtrb::RingBuffer::new(CAPTURE_RING_MS * per_ms);
-            capture.start(channels, producer)?;
-            pipeline.capture = Some(capture);
-            let talker = Talker {
-                input: consumer,
-                encoder,
-                sender: client.voice_sender(),
-                stop: pipeline.stop.clone(),
-                end_talk: pipeline.end_talk.clone(),
-                frame_samples: profile.frame_samples,
-                frame_len,
-                flags: if channels == 2 { FLAG_STEREO } else { 0 },
-            };
-            pipeline
-                .threads
-                .push(spawn("vocal-talker", move || talker.run())?);
-        }
+        let mixer = Mixer {
+            inbound: pipeline.input.inbound.clone(),
+            epoch,
+            control: pipeline.control.clone(),
+            out,
+            reference: reference_in,
+            events: events.clone(),
+            profile: options.profile,
+            frame_len,
+            fill: PLAYBACK_FILL_FRAMES * frame_len,
+            stages: options.playback_stages,
+            channels,
+        };
+        let active = mixer.out.is_some();
+        pipeline
+            .threads
+            .push(spawn("vocal-mixer", move || mixer.run())?);
+        lock(&pipeline.input.inbound).active = active;
+
+        let talker = Talker {
+            control: pipeline.control.clone(),
+            input,
+            reference: reference_out,
+            encoder,
+            sender: client.voice_sender(),
+            events,
+            profile: options.profile,
+            processing: options.processing,
+            stages: Some(options.capture_stages),
+            frame_samples: profile.frame_samples,
+            frame_len,
+            flags: if channels == 2 { FLAG_STEREO } else { 0 },
+        };
+        pipeline
+            .threads
+            .push(spawn("vocal-talker", move || talker.run())?);
         Ok(pipeline)
+    }
+
+    /// Starts `capture` and keeps it; returns the end the talker reads.
+    fn start_capture(
+        &self,
+        mut capture: Box<dyn CaptureBackend>,
+    ) -> Result<rtrb::Consumer<f32>, ClientError> {
+        let (producer, consumer) = rtrb::RingBuffer::new(CAPTURE_RING_MS * self.per_ms);
+        capture.start(self.channels, producer)?;
+        let old = lock(&self.devices).capture.replace(capture);
+        if let Some(mut old) = old {
+            old.stop();
+        }
+        Ok(consumer)
+    }
+
+    /// Starts `playback` and keeps it; returns the end the mixer fills.
+    fn start_playback(
+        &self,
+        mut playback: Box<dyn PlaybackBackend>,
+    ) -> Result<rtrb::Producer<f32>, ClientError> {
+        let (producer, consumer) = rtrb::RingBuffer::new(PLAYBACK_RING_MS * self.per_ms);
+        playback.start(self.channels, consumer)?;
+        let old = lock(&self.devices).playback.replace(playback);
+        if let Some(mut old) = old {
+            old.stop();
+        }
+        Ok(producer)
     }
 
     /// Where to push received voice.
@@ -192,7 +325,43 @@ impl Pipeline {
 
     /// Sends what is left of the input, padded to a frame, with the end-of-talk flag.
     pub fn end_talk(&self) {
-        self.end_talk.store(true, Ordering::Release);
+        self.control.end_talk.store(true, Ordering::Release);
+    }
+
+    /// Takes effect at the next frame. Leaving a mode that was sending ends the talk spurt.
+    pub fn set_transmit_mode(&self, mode: TransmitMode) {
+        self.control.mode.set(mode);
+    }
+
+    /// The push-to-talk key: pressed or released.
+    pub fn set_ptt(&self, pressed: bool) {
+        self.control.ptt.store(pressed, Ordering::Release);
+    }
+
+    /// Takes effect within a few milliseconds. Turning processing off removes its delay.
+    pub fn set_processing(&self, settings: ProcessingSettings) {
+        *lock(&self.control.processing) = Some(settings);
+    }
+
+    /// Local volume of a user, on this client only: `0.0` mutes, `1.0` is unchanged, at most
+    /// [`crate::MAX_USER_VOLUME`]. Kept across reconnections.
+    pub fn set_user_volume(&self, user_id: u64, gain: f32) {
+        lock(&self.input.inbound).volumes.set(user_id, gain);
+    }
+
+    /// Replaces the devices during a call: the new ones start before the old ones stop, and
+    /// the connection and the session are untouched. On error the old devices keep running.
+    pub fn switch_devices(
+        &self,
+        capture: Box<dyn CaptureBackend>,
+        playback: Box<dyn PlaybackBackend>,
+    ) -> Result<(), ClientError> {
+        let out = self.start_playback(playback)?;
+        *lock(&self.control.new_output) = Some(out);
+        lock(&self.input.inbound).active = true;
+        let input = self.start_capture(capture)?;
+        *lock(&self.control.new_input) = Some(input);
+        Ok(())
     }
 
     pub fn stop(self) {}
@@ -200,14 +369,15 @@ impl Pipeline {
 
 impl Drop for Pipeline {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(capture) = self.capture.as_mut() {
+        self.control.stop.store(true, Ordering::Release);
+        let mut devices = lock(&self.devices);
+        if let Some(capture) = devices.capture.as_mut() {
             capture.stop();
         }
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
-        if let Some(playback) = self.playback.as_mut() {
+        if let Some(playback) = devices.playback.as_mut() {
             playback.stop();
         }
     }
@@ -220,13 +390,19 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
         .map_err(|e| ClientError::Audio(AudioError::Device(e.to_string())))
 }
 
-/// Encodes captured frames and sends them.
+/// Processes captured frames, decides whether to send them, encodes and sends them.
 struct Talker {
-    input: rtrb::Consumer<f32>,
+    control: Arc<Control>,
+    input: Option<rtrb::Consumer<f32>>,
+    /// What the mixer played, for echo cancellation.
+    reference: rtrb::Consumer<f32>,
     encoder: Encoder,
     sender: VoiceSender,
-    stop: Arc<AtomicBool>,
-    end_talk: Arc<AtomicBool>,
+    events: Events,
+    profile: AudioProfile,
+    processing: ProcessingSettings,
+    /// Moved into the processor when it is created.
+    stages: Option<StageChain>,
     frame_samples: usize,
     frame_len: usize,
     flags: u8,
@@ -235,20 +411,61 @@ struct Talker {
 impl Talker {
     fn run(mut self) {
         let mut pcm = vec![0.0f32; self.frame_len];
+        let mut played = vec![0.0f32; self.frame_len];
         let mut packet = Vec::with_capacity(vocal_protocol::MAX_VOICE_PAYLOAD);
         let mut header = VoiceHeader {
             flags: self.flags,
             seq: 0,
             timestamp: 0,
         };
+        // Created on this thread, at the first frame: it is not `Send`.
+        let mut processor: Option<Processor> = None;
         let mut talking = false;
-        while !self.stop.load(Ordering::Acquire) {
-            while self.input.slots() >= self.frame_len {
-                self.fill(&mut pcm);
-                self.send(&mut header, &pcm, &mut packet, 0);
-                talking = true;
+        let mut reported: Option<(Instant, bool)> = None;
+        while !self.control.stop.load(Ordering::Acquire) {
+            if let Ok(mut slot) = self.control.new_input.try_lock()
+                && let Some(input) = slot.take()
+            {
+                self.input = Some(input);
             }
-            if self.end_talk.swap(false, Ordering::AcqRel) && talking {
+            if let Ok(mut slot) = self.control.processing.try_lock()
+                && let Some(settings) = slot.take()
+            {
+                self.processing = settings;
+                if let Some(processor) = processor.as_mut() {
+                    processor.set_settings(settings);
+                }
+            }
+            while self
+                .input
+                .as_ref()
+                .is_some_and(|i| i.slots() >= self.frame_len)
+            {
+                self.fill(&mut pcm);
+                let played = self.played(&mut played);
+                let processor = processor.get_or_insert_with(|| {
+                    Processor::with_stages(
+                        self.profile,
+                        self.processing,
+                        self.stages.take().unwrap_or_default(),
+                    )
+                });
+                let activity = processor.process(&mut pcm, played);
+                self.report(&mut reported, activity.speaking, activity.level_db);
+                let open = self
+                    .control
+                    .mode
+                    .get()
+                    .open(self.control.ptt.load(Ordering::Acquire), activity.speaking);
+                if open {
+                    self.send(&mut header, &pcm, &mut packet, 0);
+                    talking = true;
+                } else if talking {
+                    self.send(&mut header, &pcm, &mut packet, FLAG_END_OF_TALK);
+                    talking = false;
+                }
+            }
+            if self.control.end_talk.swap(false, Ordering::AcqRel) && talking {
                 self.fill(&mut pcm);
                 self.send(&mut header, &pcm, &mut packet, FLAG_END_OF_TALK);
                 talking = false;
@@ -259,8 +476,44 @@ impl Talker {
 
     /// Up to one frame from the input, padded with silence.
     fn fill(&mut self, pcm: &mut [f32]) {
+        let Some(input) = self.input.as_mut() else {
+            pcm.fill(0.0);
+            return;
+        };
         for sample in pcm.iter_mut() {
-            *sample = self.input.pop().unwrap_or(0.0);
+            *sample = input.pop().unwrap_or(0.0);
+        }
+    }
+
+    /// One frame of what was played, or nothing when the mixer has not played one.
+    fn played<'a>(&mut self, buf: &'a mut [f32]) -> &'a [f32] {
+        let len = buf.len();
+        // Keep up with the mixer: skip audio older than two frames.
+        while self.reference.slots() > 2 * len {
+            for _ in 0..len {
+                let _ = self.reference.pop();
+            }
+        }
+        if self.reference.slots() < len {
+            return &[];
+        }
+        for sample in buf.iter_mut() {
+            *sample = self.reference.pop().unwrap_or(0.0);
+        }
+        buf
+    }
+
+    /// [`ClientEvent::LocalActivity`]: on each change, otherwise every 50 ms.
+    fn report(&self, reported: &mut Option<(Instant, bool)>, speaking: bool, level_db: f32) {
+        let now = Instant::now();
+        let due = match *reported {
+            Some((at, was)) => was != speaking || now - at >= ACTIVITY_INTERVAL,
+            None => true,
+        };
+        if due {
+            *reported = Some((now, speaking));
+            self.events
+                .emit(ClientEvent::LocalActivity { speaking, level_db });
         }
     }
 
@@ -285,14 +538,21 @@ struct Speaker {
     jitter: JitterBuffer,
     decoder: Decoder,
     silent: Duration,
+    /// Local volume of its user.
+    gain: f32,
+    /// Speaking state reported with [`ClientEvent::Speaking`], and when its last packet came.
+    speaking: bool,
+    last_packet: Duration,
 }
 
 /// Reads the jitter buffers at the playback pace, decodes and mixes.
 struct Mixer {
     inbound: Arc<Mutex<Inbound>>,
     epoch: Instant,
-    stop: Arc<AtomicBool>,
-    out: rtrb::Producer<f32>,
+    control: Arc<Control>,
+    out: Option<rtrb::Producer<f32>>,
+    reference: rtrb::Producer<f32>,
+    events: Events,
     profile: AudioProfile,
     frame_len: usize,
     fill: usize,
@@ -310,13 +570,20 @@ impl Mixer {
         let mut due = Vec::new();
         let mut mix = vec![0.0f32; self.frame_len];
         let mut decoded = vec![0.0f32; self.frame_len];
-        while !self.stop.load(Ordering::Acquire) {
+        while !self.control.stop.load(Ordering::Acquire) {
+            if let Ok(mut slot) = self.control.new_output.try_lock()
+                && let Some(out) = slot.take()
+            {
+                self.out = Some(out);
+            }
+            let now = self.epoch.elapsed();
             {
                 let mut inbound = lock(&self.inbound);
-                for speaker in inbound.forgotten.drain(..) {
-                    speakers.remove(&speaker);
+                for id in std::mem::take(&mut inbound.forgotten) {
+                    if let Some(speaker) = speakers.remove(&id) {
+                        self.stopped(id, &speaker);
+                    }
                 }
-                let now = self.epoch.elapsed();
                 let mut i = 0;
                 while i < inbound.queue.len() {
                     if inbound.queue[i].due <= now {
@@ -325,49 +592,116 @@ impl Mixer {
                         i += 1;
                     }
                 }
+                for (id, speaker) in speakers.iter_mut() {
+                    speaker.gain = inbound.volumes.gain(*id);
+                }
+                // New speakers below get their gain here too.
+                for p in &due {
+                    if !speakers.contains_key(&p.speaker)
+                        && let Ok(decoder) = Decoder::new(profile.channels)
+                    {
+                        speakers.insert(
+                            p.speaker,
+                            Speaker {
+                                jitter: JitterBuffer::new(
+                                    u32::try_from(profile.frame_samples).unwrap_or(u32::MAX),
+                                ),
+                                decoder,
+                                silent: Duration::ZERO,
+                                gain: inbound.volumes.gain(p.speaker),
+                                speaking: false,
+                                last_packet: now,
+                            },
+                        );
+                    }
+                }
             }
             due.sort_by_key(|p: &Pending| p.due);
             for p in due.drain(..) {
-                let speaker = match speakers.entry(p.speaker) {
-                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(e) => {
-                        let Ok(decoder) = Decoder::new(profile.channels) else {
-                            continue;
-                        };
-                        e.insert(Speaker {
-                            jitter: JitterBuffer::new(
-                                u32::try_from(profile.frame_samples).unwrap_or(u32::MAX),
-                            ),
-                            decoder,
-                            silent: Duration::ZERO,
-                        })
-                    }
+                let Some(speaker) = speakers.get_mut(&p.speaker) else {
+                    continue;
                 };
+                let end = p.packet.end_of_talk;
                 speaker.jitter.push(p.packet, p.due);
+                speaker.last_packet = now;
+                if end {
+                    if speaker.speaking {
+                        speaker.speaking = false;
+                        self.speaking(p.speaker, false);
+                    }
+                } else if !speaker.speaking {
+                    speaker.speaking = true;
+                    self.speaking(p.speaker, true);
+                }
+            }
+            for (id, speaker) in speakers.iter_mut() {
+                if speaker.speaking && now.saturating_sub(speaker.last_packet) >= SPEAKING_TIMEOUT {
+                    speaker.speaking = false;
+                    self.speaking(*id, false);
+                }
             }
 
-            while self.out.buffer().capacity() - self.out.slots() < self.fill {
-                mix.fill(0.0);
-                for speaker in speakers.values_mut() {
-                    if speaker.render(&mut decoded) {
-                        speaker.silent = Duration::ZERO;
-                        for (m, d) in mix.iter_mut().zip(&decoded) {
-                            *m += d;
+            if let Some(out) = self.out.as_mut() {
+                while out.buffer().capacity() - out.slots() < self.fill {
+                    mix.fill(0.0);
+                    for speaker in speakers.values_mut() {
+                        if speaker.render(&mut decoded) {
+                            speaker.silent = Duration::ZERO;
+                            if speaker.gain > 0.0 {
+                                for (m, d) in mix.iter_mut().zip(&decoded) {
+                                    *m += d * speaker.gain;
+                                }
+                            }
+                        } else {
+                            speaker.silent += frame_duration;
                         }
-                    } else {
-                        speaker.silent += frame_duration;
                     }
-                }
-                self.stages.process(&mut mix, self.channels);
-                for sample in &mix {
-                    // Hard limit: the sum of several voices stays within [-1, 1].
-                    if self.out.push(sample.clamp(-1.0, 1.0)).is_err() {
+                    self.stages.process(&mut mix, self.channels);
+                    for sample in mix.iter_mut() {
+                        // Hard limit: the sum of several voices stays within [-1, 1].
+                        *sample = sample.clamp(-1.0, 1.0);
+                    }
+                    let mut full = false;
+                    for sample in &mix {
+                        if out.push(*sample).is_err() {
+                            full = true;
+                            break;
+                        }
+                    }
+                    // Echo cancellation hears what was played; dropped when nobody reads it.
+                    if self.reference.slots() >= mix.len() {
+                        for sample in &mix {
+                            let _ = self.reference.push(*sample);
+                        }
+                    }
+                    if full {
                         break;
                     }
                 }
             }
-            speakers.retain(|_, s| s.silent < SPEAKER_IDLE);
+            let events = &self.events;
+            speakers.retain(|id, s| {
+                let keep = s.silent < SPEAKER_IDLE;
+                if !keep && s.speaking {
+                    events.emit(ClientEvent::Speaking {
+                        session_id: *id,
+                        active: false,
+                    });
+                }
+                keep
+            });
             std::thread::sleep(POLL);
+        }
+    }
+
+    fn speaking(&self, session_id: u32, active: bool) {
+        self.events
+            .emit(ClientEvent::Speaking { session_id, active });
+    }
+
+    fn stopped(&self, session_id: u32, speaker: &Speaker) {
+        if speaker.speaking {
+            self.speaking(session_id, false);
         }
     }
 }
