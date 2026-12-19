@@ -1,0 +1,121 @@
+# Installing the server
+
+`vocal-server` runs as a standalone binary or in Docker, with the same binary and the same
+configuration file ([`config.example.toml`](../config.example.toml)). Both modes are described
+below; the addresses are examples (`vocal.example.org`, `192.0.2.10`).
+
+## Common to both modes
+
+- **Network:** forward only **UDP port 4433** on the router to the server. Voice and control
+  both use it (QUIC). The HTTP port (phase 2) is reached by the reverse proxy on the same
+  machine and is never forwarded.
+- **Certificate:** with `tls_cert` and `tls_key` empty, the server creates a self-signed
+  certificate in `data_dir/tls/` and logs its SHA-256 fingerprint at startup
+  (`vocal-server listening ... fingerprint=<64 hex digits>`). Clients pass it once with
+  `--fingerprint`, then remember it. Keep `data_dir` between updates, otherwise the fingerprint
+  changes and every client refuses the new one.
+- **Public certificate (optional):** with certbot or Nginx Proxy Manager, the files in
+  `live/<name>/` are links to `archive/<name>/`, so the server needs read access to **both**
+  directories, and the private key is readable by root only by default. Give the server's user
+  (`vocal`, or UID 10001 in Docker) read access, for example with ACLs that also cover renewed
+  files:
+
+  ```bash
+  sudo setfacl -R -m u:10001:rX /etc/letsencrypt/live /etc/letsencrypt/archive
+  sudo setfacl -R -d -m u:10001:rX /etc/letsencrypt/archive
+  ```
+
+  Then set `tls_cert = "/etc/letsencrypt/live/vocal.example.org/fullchain.pem"` and
+  `tls_key = "/etc/letsencrypt/live/vocal.example.org/privkey.pem"`. The key stays readable by
+  that user only: never make it world-readable.
+- **Development key (phase 1):** `dev_key` enables the development authentication used by
+  `vocal-cli`. Pick a long random value, for example `openssl rand -hex 24`. Empty disables it.
+
+## With Docker
+
+Requirements: Docker Engine with the Compose plugin, on Linux.
+
+```bash
+sudo mkdir -p /opt/vocal/data && cd /opt/vocal
+sudo curl -fsSLo compose.yml https://raw.githubusercontent.com/Amileni/vocal/main/docker/compose.yml
+sudo curl -fsSLo data/config.toml https://raw.githubusercontent.com/Amileni/vocal/main/config.example.toml
+```
+
+In `data/config.toml`, set `data_dir = "/data"` (the path inside the container; the default
+`"data"` would mean `/data/data`) and `dev_key`:
+
+```bash
+sudo sed -i 's|^data_dir = .*|data_dir = "/data"|' /opt/vocal/data/config.toml
+sudo nano /opt/vocal/data/config.toml   # dev_key = "..."
+```
+
+Then, **after** every file is in place, give the data directory to the container's user,
+UID 10001 (otherwise the server stops with `cannot create data_dir ... Permission denied`),
+and start:
+
+```bash
+sudo chown -R 10001:10001 /opt/vocal/data
+sudo docker compose up -d
+sudo docker compose logs | grep fingerprint
+```
+
+The service uses the host network (no Docker NAT on voice), restarts unless stopped, has a
+read-only file system outside `/data`, drops every capability and has no access to the Docker
+socket. With a public certificate, add its directories as read-only volumes, for example
+`- /etc/letsencrypt:/etc/letsencrypt:ro`, and use the same paths in `config.toml`.
+
+Until the owner publishes the first release, the image is not on `ghcr.io` yet: build it from a
+clone of the repository: prepare `docker/data/config.toml` as above (`data_dir = "/data"`,
+`dev_key`, then `chown -R 10001:10001 docker/data`), then run
+`docker compose -f docker/compose.yml build` and `docker compose -f docker/compose.yml up -d`.
+
+**Update:** `sudo docker compose pull && sudo docker compose up -d`.
+
+**Rollback:** pin the previous version in `compose.yml` (`image: ghcr.io/amileni/vocal:0.1.0`),
+then `sudo docker compose up -d`. Versions are listed on the repository's Releases page.
+
+## Without Docker
+
+Requirements: Linux x86_64 with systemd. The release binary is static, so it runs on any
+distribution.
+
+1. Download `vocal-server-x86_64-linux`, `config.example.toml`, `vocal-server.service` and
+   `SHA256SUMS` from the Releases page, then check them:
+
+   ```bash
+   sha256sum -c SHA256SUMS --ignore-missing
+   ```
+
+2. Install, following the steps at the top of `vocal-server.service`:
+
+   ```bash
+   sudo useradd --system --home-dir /var/lib/vocal --shell /usr/sbin/nologin vocal
+   sudo install -m 0755 vocal-server-x86_64-linux /usr/local/bin/vocal-server
+   sudo install -d -m 0750 -o root -g vocal /etc/vocal
+   sudo install -m 0640 -o root -g vocal config.example.toml /etc/vocal/config.toml
+   # In /etc/vocal/config.toml: data_dir = "/var/lib/vocal", and dev_key.
+   sudo install -m 0644 vocal-server.service /etc/systemd/system/
+   sudo systemctl daemon-reload && sudo systemctl enable --now vocal-server
+   journalctl -u vocal-server | grep fingerprint
+   ```
+
+   systemd creates `/var/lib/vocal` for the `vocal` user. With a public certificate, use
+   `u:vocal` instead of `u:10001` in the ACL commands above.
+
+**Update:** keep the current binary, install the new one, restart:
+
+```bash
+sudo cp /usr/local/bin/vocal-server /usr/local/bin/vocal-server.previous
+sudo install -m 0755 vocal-server-x86_64-linux /usr/local/bin/vocal-server
+sudo systemctl restart vocal-server
+```
+
+**Rollback:** `sudo cp /usr/local/bin/vocal-server.previous /usr/local/bin/vocal-server`, then
+`sudo systemctl restart vocal-server`.
+
+## Backup
+
+In phase 1, `data_dir` holds only the self-signed certificate (`tls/`): copy that directory
+somewhere safe, for example `sudo tar -czf vocal-data.tar.gz -C /var/lib vocal` (or
+`-C /opt/vocal data` with Docker). Restoring it keeps the same fingerprint. From phase 3,
+`vocal-server backup <directory>` makes a consistent copy of the database and the files.

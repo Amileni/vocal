@@ -238,11 +238,11 @@ join <channel> [--input in.wav] [--output out.wav]`.
 sent, received and lost, and the one-way relay p50/p99 seen from the clients; `--bulk-mib` uses
 the `0x7F` sink.
 
-- [ ] Test `bench_runs_locally` (2 s) without loss.
-- [ ] `docker/smoke.sh` written first; image, compose and `release.yml` as specified in `07`
+- [x] Test `bench_runs_locally` (2 s) without loss.
+- [x] `docker/smoke.sh` written first; image, compose and `release.yml` as specified in `07`
       and `08`.
-- [ ] `docs/installation.md`: installation with and without Docker.
-- [ ] Report: N1 (server p99), loss and p99 with and without a transfer, on a machine named
+- [x] `docs/installation.md`: installation with and without Docker.
+- [x] Report: N1 (server p99), loss and p99 with and without a transfer, on a machine named
       generically. N2 stays "to be measured" until the owner has done M-03.
 
 **End of phase:** the owner reads the report. If voice degrades during a transfer, propose

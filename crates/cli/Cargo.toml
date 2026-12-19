@@ -20,6 +20,7 @@ vocal-protocol.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vocal-server.workspace = true
 
 [lints]
 workspace = true
