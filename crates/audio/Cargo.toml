@@ -9,7 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aec3.workspace = true
 hound.workspace = true
+nnnoiseless.workspace = true
 opusic-c.workspace = true
 rtrb.workspace = true
 thiserror.workspace = true

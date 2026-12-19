@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use vocal_audio::{
     AudioError, AudioProfile, CaptureBackend, Decoder, Encoder, JitterBuffer, PlaybackBackend,
-    Playout, SAMPLE_RATE, VoicePacket, settings,
+    Playout, SAMPLE_RATE, StageChain, VoicePacket, settings,
 };
 use vocal_protocol::{FLAG_END_OF_TALK, FLAG_STEREO, VoiceHeader};
 
@@ -46,6 +46,8 @@ pub struct PipelineOptions {
     pub playback: Option<Box<dyn PlaybackBackend>>,
     /// Impairments applied to received packets, for tests.
     pub loss: Option<LossSim>,
+    /// Stages applied to the mix before playback, in order (empty in phase 2; decision D13).
+    pub playback_stages: StageChain,
 }
 
 struct Pending {
@@ -152,6 +154,8 @@ impl Pipeline {
                 profile: options.profile,
                 frame_len,
                 fill: PLAYBACK_FILL_FRAMES * frame_len,
+                stages: options.playback_stages,
+                channels,
             };
             pipeline
                 .threads
@@ -292,6 +296,8 @@ struct Mixer {
     profile: AudioProfile,
     frame_len: usize,
     fill: usize,
+    stages: StageChain,
+    channels: u16,
 }
 
 impl Mixer {
@@ -352,6 +358,7 @@ impl Mixer {
                         speaker.silent += frame_duration;
                     }
                 }
+                self.stages.process(&mut mix, self.channels);
                 for sample in &mix {
                     // Hard limit: the sum of several voices stays within [-1, 1].
                     if self.out.push(sample.clamp(-1.0, 1.0)).is_err() {
