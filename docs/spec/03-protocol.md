@@ -89,6 +89,9 @@ channels until they come from the database (T2.5).
 - `Logout` (after authentication): revokes the token of the current session, replies `Ok`,
   then the server closes the connection.
 - `DevAuth` (field 11) and the `0x7F` test sink of phase 1 are removed.
+- `CreateInvite` (after authentication, needs `MANAGE_USERS`): replies
+  `InviteCreated { url, expires_at_ms }`, a single-use link valid 7 days that creates a Member
+  account; without the permission, `Error { FORBIDDEN }`.
 
 ## HTTP (phase 2)
 
@@ -97,7 +100,21 @@ channels until they come from the database (T2.5).
 | `GET /healthz` | `200` if the server and the database respond |
 | `GET /invite/{token}` | page: account creation and download link |
 | `POST /api/v1/invites/redeem` | `{token, username, password}` → `201` |
-| `GET /download` | redirects to `download_url` |
+| `GET /download` | redirects to `download_url`, `404` if it is empty |
+| `GET /source` | redirects to the source code of the running version (AGPL-3.0) |
+
+`POST /api/v1/invites/redeem` takes JSON (`Content-Type: application/json`, answers
+`201 {"user_id": n}` or `{"error": "..."}`) or the invitation page's form
+(`application/x-www-form-urlencoded`, answers an HTML page). Status codes: `201` created,
+`400` malformed request or username/password outside the limits of `06-security.md`, `404`
+unknown, used or expired invitation (not told apart), `409` username taken (compared without
+case), `429` more than 10 attempts in a minute from one client IP. Every response carries a
+strict `Content-Security-Policy` (no script, inline style allowed by its hash only),
+`Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
+
+At startup, while no enabled account belongs to Administrator, the server keeps a single-use
+invitation into Administrator in `data_dir/first-admin.url` (mode 0600) and logs only that
+path; the file is deleted once used.
 
 HTTP listens behind a reverse proxy that terminates HTTPS. Per-IP limits use
 `X-Forwarded-For` only if the connection comes from a proxy listed in `trusted_proxies`

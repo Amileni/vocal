@@ -1,6 +1,6 @@
 //! Server configuration file (`docs/spec/02-architecture.md`).
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -30,6 +30,57 @@ pub struct Config {
     pub storage_quota_gib: u64,
     /// PWA files (phase 5).
     pub web_dir: Option<PathBuf>,
+    /// Reverse proxies whose `X-Forwarded-For` header is believed.
+    pub trusted_proxies: Vec<IpNet>,
+}
+
+/// An address or a network in CIDR notation (`192.0.2.1`, `192.0.2.0/24`, `2001:db8::/32`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IpNet {
+    addr: IpAddr,
+    prefix: u8,
+}
+
+impl IpNet {
+    pub fn parse(text: &str) -> Option<IpNet> {
+        let (addr, prefix) = match text.split_once('/') {
+            Some((addr, prefix)) => (
+                addr.parse::<IpAddr>().ok()?,
+                Some(prefix.parse::<u8>().ok()?),
+            ),
+            None => (text.parse::<IpAddr>().ok()?, None),
+        };
+        let max = if addr.is_ipv4() { 32 } else { 128 };
+        let prefix = prefix.unwrap_or(max);
+        (prefix <= max).then_some(IpNet { addr, prefix })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = canonical(ip);
+        match (self.addr, ip) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u32::from(net) & mask == u32::from(ip) & mask
+            }
+            (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix))
+                    .unwrap_or(0);
+                u128::from(net) & mask == u128::from(ip) & mask
+            }
+            _ => false,
+        }
+    }
+}
+
+/// IPv4 addresses seen through an IPv6 socket (`::ffff:192.0.2.1`) compare as IPv4.
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        v4 => v4,
+    }
 }
 
 /// The file as written by the administrator. Every key is optional; unknown keys are errors.
@@ -48,6 +99,7 @@ struct ConfigFile {
     max_upload_mib: u64,
     storage_quota_gib: u64,
     web_dir: PathBuf,
+    trusted_proxies: Vec<String>,
 }
 
 impl Default for ConfigFile {
@@ -64,6 +116,7 @@ impl Default for ConfigFile {
             max_upload_mib: 25,
             storage_quota_gib: 10,
             web_dir: PathBuf::new(),
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -96,6 +149,16 @@ impl Config {
             bail!("tls_cert and tls_key must both be set or both be empty");
         }
 
+        let trusted_proxies = file
+            .trusted_proxies
+            .iter()
+            .map(|text| {
+                IpNet::parse(text).with_context(|| {
+                    format!("trusted_proxies: {text:?} is not an IP address or a CIDR network")
+                })
+            })
+            .collect::<anyhow::Result<_>>()?;
+
         Ok(Config {
             data_dir,
             quic_listen: file.quic_listen,
@@ -107,6 +170,7 @@ impl Config {
             max_upload_mib: file.max_upload_mib,
             storage_quota_gib: file.storage_quota_gib,
             web_dir: resolve(base, file.web_dir),
+            trusted_proxies,
         })
     }
 }
@@ -179,6 +243,7 @@ download_url = ""
 max_upload_mib = 25
 storage_quota_gib = 10
 web_dir = ""
+trusted_proxies = ["127.0.0.1", "192.0.2.0/24"]
 "#,
         );
         let config = Config::load(&path).unwrap();
@@ -190,6 +255,7 @@ web_dir = ""
         assert_eq!(config.quic_listen, "0.0.0.0:4433".parse().unwrap());
         assert_eq!(config.tls_cert, None);
         assert_eq!(config.web_dir, None);
+        assert_eq!(config.trusted_proxies.len(), 2);
 
         let empty = write(dir.path(), "");
         let config = Config::load(&empty).unwrap();
@@ -198,6 +264,31 @@ web_dir = ""
             config.data_dir,
             std::path::absolute(dir.path()).unwrap().join("data")
         );
+    }
+
+    #[test]
+    fn ip_networks() {
+        let net = IpNet::parse("192.0.2.0/24").unwrap();
+        assert!(net.contains("192.0.2.77".parse().unwrap()));
+        assert!(net.contains("::ffff:192.0.2.77".parse().unwrap()));
+        assert!(!net.contains("198.51.100.1".parse().unwrap()));
+        let one = IpNet::parse("192.0.2.1").unwrap();
+        assert!(one.contains("192.0.2.1".parse().unwrap()));
+        assert!(!one.contains("192.0.2.2".parse().unwrap()));
+        let v6 = IpNet::parse("2001:db8::/32").unwrap();
+        assert!(v6.contains("2001:db8:1::5".parse().unwrap()));
+        assert!(!v6.contains("192.0.2.1".parse().unwrap()));
+        assert!(
+            IpNet::parse("0.0.0.0/0")
+                .unwrap()
+                .contains("203.0.113.9".parse().unwrap())
+        );
+        for bad in ["192.0.2.0/33", "vocal.example.org", "192.0.2.0/x", ""] {
+            assert_eq!(IpNet::parse(bad), None, "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "trusted_proxies = [\"proxy\"]\n");
+        assert!(format!("{:#}", Config::load(&path).unwrap_err()).contains("trusted_proxies"));
     }
 
     #[test]
