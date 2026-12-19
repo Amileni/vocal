@@ -280,3 +280,30 @@ fn credentials_debug_hides_secrets() {
     assert!(!text.contains("correct horse"), "{text}");
     assert!(!text.contains("171"), "{text}");
 }
+
+#[tokio::test]
+async fn expired_token_ends_with_auth_failed() {
+    let mut server = TestServer::start().await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::TokenIssued(_))).await;
+    // The token expires while the server is away: the reconnection is refused for good.
+    server
+        .handle()
+        .db()
+        .call(|conn| {
+            conn.execute("UPDATE sessions SET expires_at = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server.stop().await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnecting)).await;
+    server.restart().await;
+    match next_event(&mut events).await {
+        ClientEvent::Disconnected(ClientError::AuthFailed(_)) => {}
+        other => panic!("expected Disconnected(AuthFailed), got {other:?}"),
+    }
+    let end = tokio::time::timeout(STEP, events.recv()).await;
+    assert!(matches!(end, Ok(None)), "unexpected event: {end:?}");
+    alice.close().await;
+}

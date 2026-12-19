@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use vocal_audio::{
     Backend, CaptureBackend, DeviceCapture, DeviceInfo, DeviceKind, DeviceOptions, DevicePlayback,
-    FileCapture, FileSink, PlaybackBackend, StageChain,
+    FileCapture, FileSink, PlaybackBackend, ProcessingSettings,
 };
 use vocal_client_core::{
     Client, ClientError, ClientEvent, ConnectOptions, Credentials, Pipeline, PipelineOptions,
@@ -457,8 +457,12 @@ async fn join(
             profile,
             capture,
             playback,
-            loss: None,
-            playback_stages: StageChain::default(),
+            // A file is sent as it is; a microphone is processed.
+            processing: ProcessingSettings {
+                enabled: input.is_none(),
+                ..ProcessingSettings::default()
+            },
+            ..PipelineOptions::default()
         },
     )
     .context("cannot start the audio")?;
@@ -475,28 +479,26 @@ async fn join(
     let mut sent = false;
     let result = loop {
         tokio::select! {
-            event = events.recv() => match event {
-                Some(ClientEvent::Voice { speaker, header, payload }) => {
-                    voice.push(speaker, header, &payload);
-                }
-                Some(ClientEvent::Member(m)) => {
-                    if !m.connected {
-                        voice.forget(m.session_id);
-                    }
-                    info!(
+            event = events.recv() => {
+                let Some(event) = event else { break Ok(()) };
+                voice.observe(&event);
+                match event {
+                    ClientEvent::Member(m) => info!(
                         session = m.session_id, name = %m.display_name, channel = m.channel_id,
                         muted = m.muted, deafened = m.deafened, connected = m.connected, "member"
-                    );
+                    ),
+                    ClientEvent::State(state) => {
+                        info!(members = state.members.len(), "server state");
+                    }
+                    ClientEvent::TokenIssued(token) => store_token(args, Some(&token)),
+                    ClientEvent::Reconnecting => warn!("connection lost, reconnecting"),
+                    ClientEvent::Reconnected => info!("reconnected"),
+                    ClientEvent::Disconnected(error) => break Err(explain(error)),
+                    ClientEvent::Voice { .. }
+                    | ClientEvent::Speaking { .. }
+                    | ClientEvent::LocalActivity { .. } => {}
                 }
-                Some(ClientEvent::State(state)) => {
-                    info!(members = state.members.len(), "server state");
-                }
-                Some(ClientEvent::TokenIssued(token)) => store_token(args, Some(&token)),
-                Some(ClientEvent::Reconnecting) => warn!("connection lost, reconnecting"),
-                Some(ClientEvent::Reconnected) => info!("reconnected"),
-                Some(ClientEvent::Disconnected(error)) => break Err(explain(error)),
-                None => break Ok(()),
-            },
+            }
             () = &mut input_sent, if !sent => {
                 sent = true;
                 pipeline.end_talk();

@@ -567,6 +567,8 @@ struct Shared {
     /// Voice channel to rejoin after a reconnection.
     channel: Mutex<Option<u64>>,
     closing: AtomicBool,
+    /// For the pipeline's events. Weak, so the channel still closes after `Disconnected`.
+    events: mpsc::WeakSender<ClientEvent>,
 }
 
 /// A connection to a vocal server that reconnects by itself.
@@ -590,6 +592,7 @@ impl Client {
             live: Mutex::new(Some(session.clone())),
             channel: Mutex::new(None),
             closing: AtomicBool::new(false),
+            events: events.downgrade(),
         });
         let endpoint = dialer.endpoint.clone();
         let supervisor = tokio::spawn(supervise(dialer, shared.clone(), session, events));
@@ -644,6 +647,11 @@ impl Client {
         VoiceSender {
             shared: self.shared.clone(),
         }
+    }
+
+    /// Where the pipeline reports its events.
+    pub(crate) fn event_sender(&self) -> mpsc::WeakSender<ClientEvent> {
+        self.shared.events.clone()
     }
 
     /// Closes the connection and stops reconnecting. The event channel then closes.

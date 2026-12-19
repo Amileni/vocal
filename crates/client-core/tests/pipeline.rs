@@ -6,32 +6,88 @@
 mod common;
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::*;
 use tokio::sync::mpsc;
-use vocal_audio::{AudioProfile, AudioStage, FileCapture, FileSink, StageChain};
-use vocal_client_core::{Client, ClientEvent, LossSim, Pipeline, PipelineOptions, VoiceInput};
+use vocal_audio::{
+    AudioError, AudioProfile, AudioStage, CaptureBackend, FileCapture, FileSink,
+    ProcessingSettings, StageChain,
+};
+use vocal_client_core::{
+    Client, ClientEvent, LossSim, Pipeline, PipelineOptions, TransmitMode, VoiceInput,
+};
+use vocal_protocol::{FLAG_END_OF_TALK, VoiceHeader};
 
 const SECONDS: f32 = 2.0;
 /// 20 ms windows in the sent audio.
 const SENT_WINDOWS: usize = (SECONDS * 50.0) as usize;
 
-/// Forwards relayed voice to the pipeline, as an application would.
-async fn forward(mut events: mpsc::Receiver<ClientEvent>, input: VoiceInput) {
+/// Gives every event to the pipeline, as an application would, and passes on the others.
+async fn forward(
+    mut events: mpsc::Receiver<ClientEvent>,
+    input: VoiceInput,
+    others: mpsc::UnboundedSender<ClientEvent>,
+) {
     while let Some(event) = events.recv().await {
-        match event {
-            ClientEvent::Voice {
-                speaker,
-                header,
-                payload,
-            } => input.push(speaker, header, &payload),
-            ClientEvent::Member(m) if !m.connected => input.forget(m.session_id),
-            _ => {}
+        input.observe(&event);
+        if !matches!(event, ClientEvent::Voice { .. }) {
+            let _ = others.send(event);
         }
     }
+}
+
+/// No processing: the tones arrive as they were sent.
+fn off() -> ProcessingSettings {
+    ProcessingSettings {
+        enabled: false,
+        ..ProcessingSettings::default()
+    }
+}
+
+/// Only the voice activity detector: no stage changes the signal.
+fn vad_only() -> ProcessingSettings {
+    ProcessingSettings {
+        enabled: true,
+        noise_suppression: false,
+        gain_control: false,
+        echo_cancellation: false,
+        ..ProcessingSettings::default()
+    }
+}
+
+/// Relayed packets received by a member without a pipeline, with their arrival time.
+type Received = Arc<Mutex<Vec<(Instant, VoiceHeader)>>>;
+
+fn record(member: &mut Member) -> Received {
+    let received: Received = Arc::default();
+    let mut events = member.events.take().unwrap();
+    let sink = received.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let ClientEvent::Voice { header, .. } = event {
+                sink.lock().unwrap().push((Instant::now(), header));
+            }
+        }
+    });
+    received
+}
+
+/// The user id of `member`, from its first `State`.
+async fn user_id(member: &mut Member) -> u64 {
+    let session = member.client.session_id().unwrap();
+    let events = member.events.as_mut().unwrap();
+    let ClientEvent::State(state) = next_event(events).await else {
+        panic!("the first event must be the state");
+    };
+    state
+        .members
+        .iter()
+        .find(|m| m.session_id == session)
+        .map(|m| m.user_id)
+        .unwrap()
 }
 
 struct Member {
@@ -50,15 +106,16 @@ async fn member(server: &TestServer, name: &str) -> Member {
 
 /// Starts a listening pipeline writing to `out`.
 fn listen(member: &mut Member, out: &Path, loss: Option<LossSim>) -> Pipeline {
-    listen_with(member, out, loss, StageChain::default())
+    listen_with(member, out, loss, StageChain::default()).0
 }
 
+/// Also returns the events other than voice, `Speaking` included.
 fn listen_with(
     member: &mut Member,
     out: &Path,
     loss: Option<LossSim>,
     playback_stages: StageChain,
-) -> Pipeline {
+) -> (Pipeline, mpsc::UnboundedReceiver<ClientEvent>) {
     let pipeline = Pipeline::start(
         &member.client,
         PipelineOptions {
@@ -67,15 +124,27 @@ fn listen_with(
             playback: Some(Box::new(FileSink::new(out))),
             loss,
             playback_stages,
+            processing: off(),
+            ..PipelineOptions::default()
         },
     )
     .unwrap();
-    tokio::spawn(forward(member.events.take().unwrap(), pipeline.input()));
-    pipeline
+    let (tx, rx) = mpsc::unbounded_channel();
+    tokio::spawn(forward(member.events.take().unwrap(), pipeline.input(), tx));
+    (pipeline, rx)
 }
 
 /// Starts a talking pipeline reading `input`; returns it with its end-of-file flag.
 fn talk(member: &Member, input: &Path) -> (Pipeline, Arc<AtomicBool>) {
+    talk_with(member, input, TransmitMode::Continuous, off())
+}
+
+fn talk_with(
+    member: &Member,
+    input: &Path,
+    transmit: TransmitMode,
+    processing: ProcessingSettings,
+) -> (Pipeline, Arc<AtomicBool>) {
     let capture = FileCapture::open(input).unwrap();
     let finished = capture.finished();
     let pipeline = Pipeline::start(
@@ -83,9 +152,9 @@ fn talk(member: &Member, input: &Path) -> (Pipeline, Arc<AtomicBool>) {
         PipelineOptions {
             profile: AudioProfile::Voice,
             capture: Some(Box::new(capture)),
-            playback: None,
-            loss: None,
-            playback_stages: StageChain::default(),
+            transmit,
+            processing,
+            ..PipelineOptions::default()
         },
     )
     .unwrap();
@@ -223,7 +292,7 @@ async fn playback_stage_changes_what_is_played() {
     let mut bob = member(&server, "bob").await;
     let mut stages = StageChain::default();
     stages.push(Box::new(Scale(0.25)));
-    let listener = listen_with(&mut bob, &output, None, stages);
+    let (listener, _) = listen_with(&mut bob, &output, None, stages);
     finish_talking(vec![talk(&alice, &input)]).await;
     listener.stop();
 
@@ -235,6 +304,324 @@ async fn playback_stage_changes_what_is_played() {
         with_tone * 100 >= SENT_WINDOWS * 80,
         "tone in {with_tone} of {SENT_WINDOWS} windows"
     );
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+fn count(received: &Received) -> usize {
+    received.lock().unwrap().len()
+}
+
+fn ends(received: &Received) -> usize {
+    received
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, h)| h.flags & FLAG_END_OF_TALK != 0)
+        .count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ptt_released_sends_end_of_talk() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    write_tone(&input, 440.0, 0.5, 5.0);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let received = record(&mut bob);
+    let (pipeline, _) = talk_with(&alice, &input, TransmitMode::PushToTalk, off());
+
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(count(&received), 0, "sent while the key was released");
+
+    pipeline.set_ptt(true);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let while_pressed = count(&received);
+    assert!(
+        (80..=115).contains(&while_pressed),
+        "{while_pressed} packets in 1 s"
+    );
+    assert_eq!(ends(&received), 0);
+
+    pipeline.set_ptt(false);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let after_release = count(&received);
+    assert_eq!(ends(&received), 1, "one end of talk on release");
+    let last = received.lock().unwrap().last().unwrap().1;
+    assert_ne!(
+        last.flags & FLAG_END_OF_TALK,
+        0,
+        "the last packet ends the talk"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(count(&received), after_release, "sent after the release");
+
+    // Switching to continuous sends at once.
+    pipeline.set_transmit_mode(TransmitMode::Continuous);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(count(&received) > after_release + 20);
+    pipeline.stop();
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_activity_opens_and_closes() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    // 1 s of silence, 1 s of a tone at about -13 dBFS, 2 s of silence.
+    let mut samples = vec![0.0; RATE];
+    samples.extend(tone(440.0, 0.3, 1.0));
+    samples.extend(vec![0.0; 2 * RATE]);
+    write_samples(&input, &samples);
+
+    let mut alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let received = record(&mut bob);
+    let started = Instant::now();
+    let (pipeline, finished) = talk_with(&alice, &input, TransmitMode::VoiceActivity, vad_only());
+    let mut alice_events = alice.events.take().unwrap();
+    let mut levels = Vec::new();
+    while !finished.load(Ordering::Acquire) {
+        if let Ok(Some(ClientEvent::LocalActivity { speaking, level_db })) =
+            tokio::time::timeout(Duration::from_millis(100), alice_events.recv()).await
+        {
+            levels.push((speaking, level_db));
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pipeline.stop();
+
+    let packets = received.lock().unwrap().clone();
+    let first = packets.first().expect("nothing sent").0 - started;
+    assert!(
+        first >= Duration::from_millis(800),
+        "sent during the silence: {first:?}"
+    );
+    // 1 s of voice and the 200 ms hold, at 100 frames a second (Voice profile: 10 ms).
+    assert!(
+        (100..=135).contains(&packets.len()),
+        "{} packets",
+        packets.len()
+    );
+    assert_eq!(ends(&received), 1);
+    assert_ne!(packets.last().unwrap().1.flags & FLAG_END_OF_TALK, 0);
+
+    assert!(
+        levels.iter().any(|&(s, l)| s && l > -20.0),
+        "no loud speaking activity: {levels:?}"
+    );
+    assert!(levels.iter().any(|&(s, _)| !s), "no silent activity");
+    // At most every 50 ms, apart from the changes: about 4 s of capture.
+    assert!(levels.len() <= 100, "{} activity events", levels.len());
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn user_volume_scales_and_mutes() {
+    let mut server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.wav"), dir.path().join("out.wav"));
+    write_tone(&input, 440.0, 0.5, 1.5);
+
+    let mut alice = member(&server, "alice").await;
+    let alice_id = user_id(&mut alice).await;
+    let mut bob = member(&server, "bob").await;
+    let (listener, mut bob_events) = listen_with(&mut bob, &output, None, StageChain::default());
+    listener.set_user_volume(alice_id, 0.25);
+    finish_talking(vec![talk(&alice, &input)]).await;
+
+    // After a reconnection the sessions change but the volume follows the user.
+    let mut alice_events = alice.events.take().unwrap();
+    server.stop().await;
+    server.restart().await;
+    wait_event(&mut alice_events, |e| matches!(e, ClientEvent::Reconnected)).await;
+    tokio::time::timeout(STEP, async {
+        while let Some(e) = bob_events.recv().await {
+            if matches!(e, ClientEvent::Reconnected) {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    // Bob learns Alice's new session from her Member event or the state.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    finish_talking(vec![talk(&alice, &input)]).await;
+
+    listener.set_user_volume(alice_id, 0.0);
+    finish_talking(vec![talk(&alice, &input)]).await;
+    listener.stop();
+
+    let out = read_mono(&output);
+    let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak < 0.2, "the volume was not applied: peak {peak}");
+    // Two scaled talks of 75 windows each; the muted one adds none.
+    let with_tone = count_windows(&out, |w| rms(w) > 0.04 && tone_share(w, 440.0) > 0.5);
+    assert!(
+        (110..=170).contains(&with_tone),
+        "tone in {with_tone} windows"
+    );
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn speaking_events_follow_voice() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.wav"), dir.path().join("out.wav"));
+    write_tone(&input, 440.0, 0.5, 6.0);
+
+    let alice = member(&server, "alice").await;
+    let alice_session = alice.client.session_id().unwrap();
+    let mut bob = member(&server, "bob").await;
+    let (listener, mut bob_events) = listen_with(&mut bob, &output, None, StageChain::default());
+    let speaking = async |events: &mut mpsc::UnboundedReceiver<ClientEvent>| loop {
+        let event = tokio::time::timeout(STEP, events.recv())
+            .await
+            .expect("no speaking event")
+            .unwrap();
+        if let ClientEvent::Speaking { session_id, active } = event {
+            assert_eq!(session_id, alice_session);
+            return (Instant::now(), active);
+        }
+    };
+
+    let (pipeline, _) = talk_with(&alice, &input, TransmitMode::PushToTalk, off());
+    pipeline.set_ptt(true);
+    assert!(
+        speaking(&mut bob_events).await.1,
+        "start on the first packet"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let released = Instant::now();
+    pipeline.set_ptt(false);
+    let (at, active) = speaking(&mut bob_events).await;
+    assert!(!active);
+    assert!(
+        at - released < Duration::from_millis(250),
+        "end of talk is immediate"
+    );
+
+    pipeline.set_ptt(true);
+    assert!(speaking(&mut bob_events).await.1);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // Gone without an end of talk: the 300 ms timeout ends it.
+    let gone = Instant::now();
+    pipeline.stop();
+    let (at, active) = speaking(&mut bob_events).await;
+    assert!(!active);
+    let waited = at - gone;
+    assert!(
+        waited >= Duration::from_millis(250) && waited < Duration::from_millis(1000),
+        "stopped after {waited:?}"
+    );
+    listener.stop();
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switch_devices_keeps_session() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (dir.path().join("a.wav"), dir.path().join("b.wav"));
+    let output = dir.path().join("out.wav");
+    write_tone(&first, 440.0, 0.5, 1.5);
+    write_tone(&second, 660.0, 0.5, 1.5);
+
+    let mut alice = member(&server, "alice").await;
+    let session = alice.client.session_id().unwrap();
+    let mut alice_events = alice.events.take().unwrap();
+    let mut bob = member(&server, "bob").await;
+    let listener = listen(&mut bob, &output, None);
+
+    let (pipeline, finished) = talk(&alice, &first);
+    tokio::time::timeout(STEP, async {
+        while !finished.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let capture = FileCapture::open(&second).unwrap();
+    let finished = capture.finished();
+    pipeline
+        .switch_devices(
+            Box::new(capture),
+            Box::new(FileSink::new(&dir.path().join("alice.wav"))),
+        )
+        .unwrap();
+    tokio::time::timeout(STEP, async {
+        while !finished.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    pipeline.end_talk();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pipeline.stop();
+    listener.stop();
+
+    assert_eq!(alice.client.session_id(), Some(session));
+    while let Ok(event) = alice_events.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Reconnecting),
+            "the switch reconnected"
+        );
+    }
+    let out = read_mono(&output);
+    let low = count_windows(&out, |w| rms(w) > 0.1 && tone_share(w, 440.0) > 0.5);
+    let high = count_windows(&out, |w| rms(w) > 0.1 && tone_share(w, 660.0) > 0.5);
+    assert!(
+        low >= 60 && high >= 60,
+        "440 Hz in {low}, 660 Hz in {high} windows"
+    );
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+/// A microphone that cannot be opened.
+struct BrokenCapture;
+
+impl CaptureBackend for BrokenCapture {
+    fn start(&mut self, _channels: u16, _sink: rtrb::Producer<f32>) -> Result<(), AudioError> {
+        Err(AudioError::Device("unplugged".to_owned()))
+    }
+
+    fn stop(&mut self) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_switch_keeps_the_old_devices() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.wav"), dir.path().join("out.wav"));
+    write_tone(&input, 440.0, 0.5, 3.0);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let listener = listen(&mut bob, &output, None);
+    let talker = talk(&alice, &input);
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let switched = listener.switch_devices(
+        Box::new(BrokenCapture),
+        Box::new(FileSink::new(&dir.path().join("new.wav"))),
+    );
+    assert!(switched.is_err());
+    finish_talking(vec![talker]).await;
+    listener.stop();
+
+    // The old sink kept recording after the failed switch.
+    let out = read_mono(&output);
+    let with_tone = count_windows(&out, |w| rms(w) > 0.1 && tone_share(w, 440.0) > 0.5);
+    assert!(with_tone >= 120, "tone in {with_tone} of 150 windows");
     alice.client.close().await;
     bob.client.close().await;
 }
