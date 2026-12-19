@@ -1,6 +1,7 @@
 //! vocal server: QUIC endpoint, sessions and voice relay.
 
 mod config;
+pub mod db;
 mod net;
 mod rate;
 mod relay;
@@ -9,6 +10,7 @@ mod session;
 mod tls;
 
 pub use config::Config;
+pub use db::{Db, DbError};
 pub use relay::RelayCounters;
 
 use std::net::SocketAddr;
@@ -45,6 +47,7 @@ pub struct ServerHandle {
     local_addr: SocketAddr,
     fingerprint: [u8; 32],
     shared: Arc<session::Shared>,
+    db: Db,
     accept_task: JoinHandle<()>,
     log_task: JoinHandle<()>,
 }
@@ -53,6 +56,8 @@ pub struct ServerHandle {
 pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<ServerHandle> {
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create data_dir {}", config.data_dir.display()))?;
+    let db = Db::open(&db::path_in(&config.data_dir))
+        .with_context(|| format!("cannot open the database in {}", config.data_dir.display()))?;
     let cert = tls::load_or_create(&config)?;
     let fingerprint = cert.fingerprint;
 
@@ -73,6 +78,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         local_addr,
         fingerprint,
         shared,
+        db,
         accept_task,
         log_task,
     })
@@ -82,6 +88,11 @@ impl ServerHandle {
     /// Address the QUIC endpoint is bound to.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// The server database.
+    pub fn db(&self) -> &Db {
+        &self.db
     }
 
     /// SHA-256 of the server certificate (DER).
