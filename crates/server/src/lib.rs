@@ -73,6 +73,9 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         .context("cannot prepare the dummy password hash")?
         .context("cannot prepare the dummy password hash")?;
     let base_url = if config.public_url.is_empty() {
+        tracing::warn!(
+            "public_url is empty: invitation links use http_listen and only work on this machine"
+        );
         format!("http://{}", config.http_listen)
     } else {
         config.public_url.trim_end_matches('/').to_owned()

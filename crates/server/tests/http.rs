@@ -317,6 +317,39 @@ async fn first_admin_file_created_once() {
     server.shutdown().await;
 }
 
+#[tokio::test]
+async fn regenerated_first_admin_link_revokes_the_old_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    let old = first_admin_token(dir.path());
+    server.shutdown().await;
+    std::fs::remove_file(invites::first_admin_path(&dir.path().join("data"))).unwrap();
+
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    let new = first_admin_token(dir.path());
+    assert_ne!(new, old);
+    assert_eq!(redeem(&server, &old, "admin", PASSWORD).await.status, 404);
+    assert_eq!(redeem(&server, &new, "admin", PASSWORD).await.status, 201);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn first_admin_link_is_revoked_once_an_administrator_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    let token = first_admin_token(dir.path());
+    // An administrator made another way (for instance a restored backup).
+    accounts::create_user(server.db(), "boss", PASSWORD, &[ADMINISTRATOR])
+        .await
+        .unwrap();
+    server.shutdown().await;
+
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    assert!(!invites::first_admin_path(&dir.path().join("data")).exists());
+    assert_eq!(redeem(&server, &token, "admin", PASSWORD).await.status, 404);
+    server.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn first_admin_file_is_private() {
@@ -346,8 +379,10 @@ async fn invite_page_has_csp_and_source_link() {
     let source = get(&server, "/source").await;
     assert!((300..400).contains(&source.status));
     let location = source.header("location").unwrap();
-    assert!(location.starts_with("https://github.com/"), "{location}");
-    assert!(location.contains(env!("CARGO_PKG_VERSION")), "{location}");
+    assert!(
+        location.starts_with(env!("CARGO_PKG_REPOSITORY")),
+        "{location}"
+    );
     server.shutdown().await;
 }
 

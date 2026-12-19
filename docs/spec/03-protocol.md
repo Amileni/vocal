@@ -101,7 +101,7 @@ channels until they come from the database (T2.5).
 | `GET /invite/{token}` | page: account creation and download link |
 | `POST /api/v1/invites/redeem` | `{token, username, password}` → `201` |
 | `GET /download` | redirects to `download_url`, `404` if it is empty |
-| `GET /source` | redirects to the source code of the running version (AGPL-3.0) |
+| `GET /source` | redirects to the source code of the running version (AGPL-3.0): its release tag, or the repository for a local build |
 
 `POST /api/v1/invites/redeem` takes JSON (`Content-Type: application/json`, answers
 `201 {"user_id": n}` or `{"error": "..."}`) or the invitation page's form

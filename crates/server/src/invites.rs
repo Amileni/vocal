@@ -178,6 +178,20 @@ pub fn has_active_admin(conn: &Connection) -> Result<bool, DbError> {
         .is_some())
 }
 
+/// Deletes the unused first-administrator invitations (made by the server, into
+/// Administrator) except `keep`. Returns how many were deleted.
+pub fn revoke_first_admin_invites(
+    conn: &Connection,
+    keep: Option<&[u8; 32]>,
+) -> Result<usize, DbError> {
+    Ok(conn.execute(
+        "DELETE FROM invites
+         WHERE created_by IS NULL AND group_id = ?1 AND used_by IS NULL
+           AND token_hash IS NOT ?2",
+        params![id_to_sql(ADMINISTRATOR), keep.map(|h| h.as_slice())],
+    )?)
+}
+
 pub fn first_admin_path(data_dir: &Path) -> PathBuf {
     data_dir.join(FIRST_ADMIN_FILE)
 }
@@ -195,6 +209,8 @@ fn first_admin_token(data_dir: &Path) -> Option<[u8; TOKEN_LEN]> {
 pub async fn ensure_first_admin(db: &Db, data_dir: &Path, base_url: &str) -> anyhow::Result<()> {
     let path = first_admin_path(data_dir);
     if db.call(|conn| has_active_admin(conn)).await? {
+        db.call(|conn| revoke_first_admin_invites(conn, None))
+            .await?;
         if path.exists() {
             std::fs::remove_file(&path)?;
         }
@@ -202,11 +218,23 @@ pub async fn ensure_first_admin(db: &Db, data_dir: &Path, base_url: &str) -> any
     }
     if let Some(token) = first_admin_token(data_dir) {
         let hash = auth::token_hash(&token);
-        if db.call(move |conn| is_valid(conn, &hash, now_ms())).await? {
+        let kept = db
+            .call(move |conn| {
+                let valid = is_valid(conn, &hash, now_ms())?;
+                if valid {
+                    revoke_first_admin_invites(conn, Some(&hash))?;
+                }
+                Ok(valid)
+            })
+            .await?;
+        if kept {
             info!(path = %path.display(), "no administrator yet: open the invitation link in this file");
             return Ok(());
         }
     }
+    // Only the link written below may grant the Administrator group.
+    db.call(|conn| revoke_first_admin_invites(conn, None))
+        .await?;
     let invite = create(db, base_url, None, ADMINISTRATOR).await?;
     write_private(&path, format!("{}\n", invite.url).as_bytes())?;
     info!(path = %path.display(), "no administrator yet: open the invitation link in this file");

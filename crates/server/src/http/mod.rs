@@ -109,13 +109,14 @@ async fn download(State(state): State<Arc<HttpState>>) -> Response {
     }
 }
 
-/// The source code of the running version (AGPL-3.0, section 13).
+/// The source code of the running version (AGPL-3.0, section 13): the release's tag when the
+/// build set `VOCAL_SOURCE_REF` (release workflow and image), otherwise the repository.
 pub(crate) fn source_url() -> String {
-    format!(
-        "{}/tree/v{}",
-        env!("CARGO_PKG_REPOSITORY"),
-        env!("CARGO_PKG_VERSION")
-    )
+    let repository = env!("CARGO_PKG_REPOSITORY");
+    match option_env!("VOCAL_SOURCE_REF") {
+        Some(reference) if !reference.is_empty() => format!("{repository}/tree/{reference}"),
+        _ => repository.to_owned(),
+    }
 }
 
 async fn source() -> Redirect {
@@ -222,13 +223,14 @@ mod tests {
     }
 
     #[test]
-    fn source_points_at_the_version_tag() {
-        assert_eq!(
-            source_url(),
-            format!(
-                "https://github.com/Amileni/vocal/tree/v{}",
-                env!("CARGO_PKG_VERSION")
-            )
-        );
+    fn source_points_at_the_release_or_the_repository() {
+        let url = source_url();
+        match option_env!("VOCAL_SOURCE_REF") {
+            Some(reference) if !reference.is_empty() => assert_eq!(
+                url,
+                format!("https://github.com/Amileni/vocal/tree/{reference}")
+            ),
+            _ => assert_eq!(url, "https://github.com/Amileni/vocal"),
+        }
     }
 }

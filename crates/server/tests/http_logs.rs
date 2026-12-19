@@ -6,6 +6,7 @@
 mod common;
 
 use std::io::Write;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use common::*;
@@ -29,16 +30,27 @@ impl Write for Captured {
     }
 }
 
-async fn post_json(addr: std::net::SocketAddr, body: &str) -> String {
+/// One request on a fresh connection; returns the raw response.
+async fn send(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    content_type: &str,
+    body: &str,
+) -> String {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let request = format!(
-        "POST /api/v1/invites/redeem HTTP/1.1\r\nHost: vocal.example.org\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: vocal.example.org\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut raw = String::new();
     stream.read_to_string(&mut raw).await.unwrap();
     raw
+}
+
+async fn get(addr: SocketAddr, path: &str) -> String {
+    send(addr, "GET", path, "text/plain", "").await
 }
 
 #[tokio::test]
@@ -52,17 +64,27 @@ async fn tokens_and_passwords_are_never_logged() {
         .init();
 
     let (dir, server) = start_server().await;
+    let addr = server.http_addr();
     let text =
         std::fs::read_to_string(invites::first_admin_path(&dir.path().join("data"))).unwrap();
     let (_, first_admin) = text.trim().rsplit_once("/invite/").unwrap();
     let first_admin = first_admin.to_owned();
+
+    // The page whose URL holds the token, valid then used; then both redemption formats.
+    let page = format!("/invite/{first_admin}");
+    assert!(get(addr, &page).await.starts_with("HTTP/1.1 200"));
     let password = "a secret that must stay secret";
     let body = format!(r#"{{"token":"{first_admin}","username":"admin","password":"{password}"}}"#);
-    assert!(
-        post_json(server.http_addr(), &body)
-            .await
-            .starts_with("HTTP/1.1 201")
-    );
+    let response = send(
+        addr,
+        "POST",
+        "/api/v1/invites/redeem",
+        "application/json",
+        &body,
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+    assert!(get(addr, &page).await.starts_with("HTTP/1.1 404"));
 
     accounts::create_user(server.db(), "boss", PASSWORD, &[ADMINISTRATOR])
         .await
@@ -76,6 +98,16 @@ async fn tokens_and_passwords_are_never_logged() {
         panic!("expected InviteCreated, got {reply:?}");
     };
     let (_, invite) = created.url.rsplit_once("/invite/").unwrap();
+    let invite = invite.to_owned();
+    assert!(
+        get(addr, &format!("/invite/{invite}"))
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    let form = format!("token={invite}&username=friend&password=another+secret+password");
+    let content_type = "application/x-www-form-urlencoded";
+    let response = send(addr, "POST", "/api/v1/invites/redeem", content_type, &form).await;
+    assert!(response.starts_with("HTTP/1.1 201"), "{response}");
     server.shutdown().await;
 
     let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
@@ -84,7 +116,15 @@ async fn tokens_and_passwords_are_never_logged() {
         "the file path is logged:\n{logs}"
     );
     assert!(logs.contains("invitation created"), "{logs}");
-    for secret in [first_admin.as_str(), invite, password, PASSWORD] {
+    let secrets = [
+        first_admin.as_str(),
+        invite.as_str(),
+        password,
+        "another secret password",
+        "another+secret+password",
+        PASSWORD,
+    ];
+    for secret in secrets {
         assert!(
             !logs.contains(secret),
             "{secret} found in the logs:\n{logs}"

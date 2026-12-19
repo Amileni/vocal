@@ -43,6 +43,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
       - name: Build
+        env:
+          # /source links to this tag (AGPL-3.0, section 13).
+          VOCAL_SOURCE_REF: ${{ github.ref_name }}
         run: cargo build --release --locked -p vocal-server --target x86_64-unknown-linux-musl
       - name: Check that the binary is static
         run: |
@@ -110,6 +113,8 @@ jobs:
         with:
           context: .
           file: docker/Dockerfile
+          build-args: |
+            VOCAL_SOURCE_REF=${{ github.ref_name }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
