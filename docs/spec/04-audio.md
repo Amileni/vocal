@@ -54,3 +54,11 @@ Backends: `FileCapture` / `FileSink` (WAV, for tests and CI); `Wasapi*` and `Cpa
 Noise suppression (`nnnoiseless`), automatic gain, echo cancellation: each can be turned off,
 all are disabled by a single button and always disabled in the `Music` profile. Voice activity
 detection with adjustable threshold and 200 ms hold. Push-to-talk with a global shortcut.
+
+Order on the capture side, on 10 ms mono blocks: echo cancellation (`aec3`, with what the
+speakers played as reference), noise suppression, automatic gain (towards −18 dBFS, at most
++20 dB, adapting only during voice activity), then custom `AudioStage`s; voice activity is
+measured before the gain. Noise suppression adds 10 ms and echo
+cancellation about 9 ms; while either is on, 5 ms frames also wait 5 ms to fill a block. With
+both off, the rest adds no delay. The playback side runs its own stage chain on the mix before
+the limiter.

@@ -27,7 +27,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 use vocal_audio::{
     Backend, CaptureBackend, DeviceCapture, DeviceInfo, DeviceKind, DeviceOptions, DevicePlayback,
-    FileCapture, FileSink, PlaybackBackend,
+    FileCapture, FileSink, PlaybackBackend, StageChain,
 };
 use vocal_client_core::{
     Client, ClientError, ClientEvent, ConnectOptions, Credentials, Pipeline, PipelineOptions,
@@ -458,6 +458,7 @@ async fn join(
             capture,
             playback,
             loss: None,
+            playback_stages: StageChain::default(),
         },
     )
     .context("cannot start the audio")?;

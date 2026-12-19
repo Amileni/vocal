@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use common::*;
 use tokio::sync::mpsc;
-use vocal_audio::{AudioProfile, FileCapture, FileSink};
+use vocal_audio::{AudioProfile, AudioStage, FileCapture, FileSink, StageChain};
 use vocal_client_core::{Client, ClientEvent, LossSim, Pipeline, PipelineOptions, VoiceInput};
 
 const SECONDS: f32 = 2.0;
@@ -50,6 +50,15 @@ async fn member(server: &TestServer, name: &str) -> Member {
 
 /// Starts a listening pipeline writing to `out`.
 fn listen(member: &mut Member, out: &Path, loss: Option<LossSim>) -> Pipeline {
+    listen_with(member, out, loss, StageChain::default())
+}
+
+fn listen_with(
+    member: &mut Member,
+    out: &Path,
+    loss: Option<LossSim>,
+    playback_stages: StageChain,
+) -> Pipeline {
     let pipeline = Pipeline::start(
         &member.client,
         PipelineOptions {
@@ -57,6 +66,7 @@ fn listen(member: &mut Member, out: &Path, loss: Option<LossSim>) -> Pipeline {
             capture: None,
             playback: Some(Box::new(FileSink::new(out))),
             loss,
+            playback_stages,
         },
     )
     .unwrap();
@@ -75,6 +85,7 @@ fn talk(member: &Member, input: &Path) -> (Pipeline, Arc<AtomicBool>) {
             capture: Some(Box::new(capture)),
             playback: None,
             loss: None,
+            playback_stages: StageChain::default(),
         },
     )
     .unwrap();
@@ -183,6 +194,46 @@ async fn ten_percent_loss() {
     assert!(
         not_silent * 100 >= SENT_WINDOWS * 90,
         "sound in {not_silent} of {SENT_WINDOWS} windows"
+    );
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+/// Multiplies every sample.
+struct Scale(f32);
+
+impl AudioStage for Scale {
+    fn name(&self) -> &str {
+        "scale"
+    }
+
+    fn process(&mut self, frame: &mut [f32], _channels: u16) {
+        frame.iter_mut().for_each(|s| *s *= self.0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playback_stage_changes_what_is_played() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in.wav"), dir.path().join("out.wav"));
+    write_tone(&input, 440.0, 0.5, SECONDS);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let mut stages = StageChain::default();
+    stages.push(Box::new(Scale(0.25)));
+    let listener = listen_with(&mut bob, &output, None, stages);
+    finish_talking(vec![talk(&alice, &input)]).await;
+    listener.stop();
+
+    let out = read_mono(&output);
+    let peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(peak < 0.2, "the stage did not scale the mix: peak {peak}");
+    let with_tone = count_windows(&out, |w| rms(w) > 0.05 && tone_share(w, 440.0) > 0.5);
+    assert!(
+        with_tone * 100 >= SENT_WINDOWS * 80,
+        "tone in {with_tone} of {SENT_WINDOWS} windows"
     );
     alice.client.close().await;
     bob.client.close().await;
