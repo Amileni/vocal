@@ -5,7 +5,10 @@
 //!
 //! On Windows, the microphone and speakers replace the files that are not given
 //! (`--input-device`, `--output-device`, `--exclusive`, `--backend`; `--list-devices`).
+//!
+//! `vocal-cli ... bench [--clients 10] [--speakers 3] [--seconds 60] [--bulk-mib 25]`
 
+mod bench;
 mod known_servers;
 
 use std::io::IsTerminal;
@@ -98,6 +101,26 @@ enum Command {
         #[arg(long)]
         exclusive: bool,
     },
+    /// Measures the relay: simulated clients in one channel, a few of them speaking.
+    /// Prints packets sent, received and lost, and the one-way time seen from the clients.
+    Bench {
+        /// Clients in the channel, speakers included.
+        #[arg(long, default_value_t = 10)]
+        clients: usize,
+        /// Clients that send one packet every 20 ms.
+        #[arg(long, default_value_t = 3)]
+        speakers: usize,
+        /// Duration of the measurement.
+        #[arg(long, default_value_t = 60.0)]
+        seconds: f64,
+        /// Also sends this many MiB to the server's test sink on the first speaker's
+        /// connection, starting at a quarter of the duration.
+        #[arg(long)]
+        bulk_mib: Option<u64>,
+        /// Channel id.
+        #[arg(long, default_value_t = 1)]
+        channel: u64,
+    },
 }
 
 /// The connection settings, present unless `--list-devices`.
@@ -135,16 +158,40 @@ async fn main() -> anyhow::Result<()> {
         print!("{}", format_devices(&devices));
         return Ok(());
     }
-    let Some(Command::Join {
-        channel,
-        input,
-        output,
-        input_device,
-        output_device,
-        exclusive,
-    }) = &args.command
-    else {
-        bail!("missing command: join (see --help)");
+    let (channel, input, output, input_device, output_device, exclusive) = match &args.command {
+        Some(Command::Join {
+            channel,
+            input,
+            output,
+            input_device,
+            output_device,
+            exclusive,
+        }) => (
+            channel,
+            input,
+            output,
+            input_device,
+            output_device,
+            exclusive,
+        ),
+        Some(Command::Bench {
+            clients,
+            speakers,
+            seconds,
+            bulk_mib,
+            channel,
+        }) => {
+            return run_bench(
+                &args.connection()?,
+                *clients,
+                *speakers,
+                *seconds,
+                *bulk_mib,
+                *channel,
+            )
+            .await;
+        }
+        None => bail!("missing command: join or bench (see --help)"),
     };
     let devices = DeviceOptions {
         backend: args.backend.into(),
@@ -160,6 +207,45 @@ async fn main() -> anyhow::Result<()> {
         devices,
     )
     .await
+}
+
+/// `vocal-cli bench`: prints the report on standard output.
+async fn run_bench(
+    connection: &Connection<'_>,
+    clients: usize,
+    speakers: usize,
+    seconds: f64,
+    bulk_mib: Option<u64>,
+    channel: u64,
+) -> anyhow::Result<()> {
+    let duration = Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .context("--seconds: expected a positive duration")?;
+    let bulk_bytes = bulk_mib
+        .map(|mib| mib.checked_mul(1 << 20).context("--bulk-mib: too large"))
+        .transpose()?;
+    let (trust, _) = trust(connection)?;
+    let report = bench::run(bench::BenchOptions {
+        connect: ConnectOptions {
+            server: connection.server.to_owned(),
+            trust,
+            dev_key: connection.dev_key.to_owned(),
+            display_name: connection.name.to_owned(),
+        },
+        clients,
+        speakers,
+        duration,
+        channel,
+        bulk_bytes,
+    })
+    .await
+    .map_err(|e| match e.downcast::<ClientError>() {
+        Ok(error) => explain(error),
+        Err(e) => e,
+    })?;
+    print!("{report}");
+    Ok(())
 }
 
 /// The device list, defaults marked with `*`.
@@ -546,6 +632,35 @@ mod tests {
         ])
         .unwrap();
         assert!(trust(&args.connection().unwrap()).is_err());
+    }
+
+    #[test]
+    fn bench_command_parses() {
+        let args = Args::try_parse_from([
+            "vocal-cli",
+            "--server",
+            "192.0.2.10:4433",
+            "--name",
+            "b",
+            "--dev-key",
+            "k",
+            "bench",
+            "--bulk-mib",
+            "25",
+        ])
+        .unwrap();
+        let Some(Command::Bench {
+            clients,
+            speakers,
+            seconds,
+            bulk_mib,
+            channel,
+        }) = args.command
+        else {
+            panic!("expected bench");
+        };
+        assert_eq!((clients, speakers, seconds), (10, 3, 60.0));
+        assert_eq!((bulk_mib, channel), (Some(25), 1));
     }
 
     #[test]

@@ -35,6 +35,11 @@ pub struct ConnectOptions {
 }
 
 const CONTROL_STREAM: u8 = 0x01;
+/// Test sink of phase 1 (`docs/spec/03-protocol.md`).
+const SINK_STREAM: u8 = 0x7F;
+/// Below the control stream (default 0, the server uses 10 for its side).
+const SINK_PRIORITY: i32 = -10;
+const SINK_CHUNK: usize = 64 * 1024;
 const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// 15 s, in milliseconds.
 const IDLE_TIMEOUT_MS: u32 = 15_000;
@@ -569,6 +574,31 @@ impl Client {
     /// Sends one voice packet. Never queued: `NotConnected` while reconnecting.
     pub fn send_voice(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
         send_voice(&self.shared, header, payload)
+    }
+
+    /// Sends `len` bytes to the server's test sink (phase 1, needs `DevAuth`) at low
+    /// priority, and returns once the server has read them all. Used to measure voice during a
+    /// large transfer on the same connection.
+    pub async fn send_to_sink(&self, len: u64) -> Result<(), ClientError> {
+        let conn = self.live()?.conn.clone();
+        let (mut send, _recv) = conn.open_bi().await?;
+        // Priority only fails on a stream that is already closed; the write below reports it.
+        let _ = send.set_priority(SINK_PRIORITY);
+        send.write_all(&[SINK_STREAM]).await?;
+        let chunk = Bytes::from(vec![0u8; SINK_CHUNK]);
+        let mut left = len;
+        while left > 0 {
+            let n = usize::try_from(left).map_or(SINK_CHUNK, |l| l.min(SINK_CHUNK));
+            send.write_chunk(chunk.slice(..n)).await?;
+            left -= n as u64;
+        }
+        send.finish()
+            .map_err(|_| ClientError::Unexpected("sink stream closed"))?;
+        match send.stopped().await {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(ClientError::Unexpected("sink stream refused")),
+            Err(_) => Err(ClientError::ConnectionLost),
+        }
     }
 
     /// A handle that sends voice from another thread.

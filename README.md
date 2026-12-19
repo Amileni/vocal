@@ -27,11 +27,14 @@ speakers. `vocal-cli --list-devices` shows the devices; `join` takes `--input-de
 `--output-device` (a name or a unique part of it), `--exclusive` for WASAPI exclusive mode,
 and `--backend cpal` to bypass WASAPI. `vocal-cli --help` lists the options.
 
+`vocal-cli ... bench` measures the relay with simulated clients (`--help` for the options);
+results are in [`docs/phase-1-report.md`](docs/phase-1-report.md).
+
 ## Running the server
 
-The server runs as a standalone binary or in Docker. Without Docker:
-[`config.example.toml`](config.example.toml) and
-[`contrib/vocal-server.service`](contrib/vocal-server.service) (installation steps in the file).
+The server runs as a standalone binary or in Docker (`docker/`): see
+[`docs/installation.md`](docs/installation.md). Releases (static Linux binary, `vocal-cli` for
+Windows, image on `ghcr.io`) are published from a `v*` tag.
 
 ## Development
 

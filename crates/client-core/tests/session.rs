@@ -208,3 +208,16 @@ async fn auth_failure_is_not_retried() {
     assert_eq!(alice.session_id(), None);
     alice.close().await;
 }
+
+#[tokio::test]
+async fn sink_transfer_completes() {
+    let server = TestServer::start().await;
+    let (client, _events) = connect(server.options("Alice")).await;
+    tokio::time::timeout(STEP, client.send_to_sink(3 << 20))
+        .await
+        .expect("transfer timed out")
+        .unwrap();
+    // The session is still usable.
+    client.join(1).await.unwrap();
+    client.close().await;
+}
