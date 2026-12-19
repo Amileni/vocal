@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "licenses": "npx --yes license-checker@25.0.1 --production --excludePrivatePackages --onlyAllow \"MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;Unicode-3.0;Zlib;CC0-1.0\"",
+    "licenses": "license-checker --production --excludePrivatePackages --onlyAllow \"MIT;Apache-2.0;BSD-2-Clause;BSD-3-Clause;ISC;Unicode-3.0;Zlib;CC0-1.0\"",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -28,6 +28,7 @@
     "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "globals": "17.15.0",
+    "license-checker": "25.0.1",
     "typescript": "5.9.3",
     "typescript-eslint": "8.76.0",
     "vite": "8.4.4",

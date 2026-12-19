@@ -1,8 +1,11 @@
 import { useEffect, useReducer, useState } from "react";
-import { api, errorText } from "./api";
+import { api, errorText, type Member } from "./api";
 import { About } from "./components/About";
 import { ChannelTree } from "./components/ChannelTree";
+import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
+import { MemberMenu } from "./components/MemberMenu";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { initialState, reduce } from "./state";
 
 export function App() {
@@ -10,6 +13,9 @@ export function App() {
   const [connected, setConnected] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showInvite, setShowInvite] = useState(false);
+  const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
 
   useEffect(() => {
     const unlisten = api.onEvent((event) => {
@@ -70,12 +76,28 @@ export function App() {
         >
           Sign out
         </button>
+        {state.canInvite && <button onClick={() => setShowInvite(true)}>Invite</button>}
+        <button onClick={() => setShowSettings(true)}>Settings</button>
         <button className="link" onClick={() => setShowAbout(true)}>
           About
         </button>
       </header>
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
-      <ChannelTree state={state} onJoin={(id) => run(api.join(id))} />
+      <ChannelTree
+        state={state}
+        onJoin={(id) => run(api.join(id))}
+        onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
+      />
+      {menu && <MemberMenu {...menu} onClose={() => setMenu(null)} />}
+      {showSettings && (
+        <SettingsDialog
+          levelDb={state.levelDb}
+          speaking={state.localSpeaking}
+          profile={state.channels.find((c) => c.id === me?.channelId)?.profile ?? null}
+          onClose={() => setShowSettings(false)}
+        />
+      )}
+      {showInvite && <InviteDialog onClose={() => setShowInvite(false)} />}
       {showAbout && <About onClose={() => setShowAbout(false)} />}
     </main>
   );

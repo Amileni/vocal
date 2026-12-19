@@ -22,7 +22,13 @@ export type Member = {
 };
 
 export type UiEvent =
-  | { type: "state"; sessionId: number | null; channels: Channel[]; members: Member[] }
+  | {
+      type: "state";
+      sessionId: number | null;
+      canInvite: boolean;
+      channels: Channel[];
+      members: Member[];
+    }
   | { type: "member"; member: Member }
   | { type: "speaking"; sessionId: number; active: boolean }
   | { type: "localActivity"; speaking: boolean; levelDb: number }
@@ -45,7 +51,40 @@ export type CommandError = {
   message?: string;
 };
 
+export type Invite = { url: string; expiresAtMs: number };
+
 export type About = { version: string; license: string; sourceUrl: string };
+
+export type Transmit = "pushToTalk" | "voiceActivity" | "continuous";
+
+export type PersonVolume = { volume: number; muted: boolean };
+
+export type Settings = {
+  server: string;
+  username: string;
+  fingerprint: string;
+  transmit: Transmit;
+  pttKey: string | null;
+  vadThresholdDb: number;
+  processing: {
+    enabled: boolean;
+    noiseSuppression: boolean;
+    gainControl: boolean;
+    echoCancellation: boolean;
+  };
+  audio: {
+    api: "wasapi" | "cpal";
+    exclusive: boolean;
+    inputDevice: string | null;
+    outputDevice: string | null;
+  };
+  /** Per server, then per user id (as a string key). */
+  volumes: Record<string, Record<string, PersonVolume>>;
+  /** Keys from newer versions, kept as they are. */
+  [unknown: string]: unknown;
+};
+
+export type DeviceLists = { inputs: string[]; outputs: string[] };
 
 export const EVENT = "vocal:event";
 
@@ -74,6 +113,13 @@ export const api = {
   setVoiceState: (muted: boolean, deafened: boolean) =>
     invoke<void>("set_voice_state", { muted, deafened }),
   about: () => invoke<About>("about"),
+  createInvite: () => invoke<Invite>("create_invite"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
+  setVolume: (userId: number, volume: PersonVolume) =>
+    invoke<void>("set_volume", { userId, volume }),
+  listDevices: () => invoke<DeviceLists>("list_devices"),
+  capturePttKey: () => invoke<string | null>("capture_ptt_key"),
   onEvent: (handler: (event: UiEvent) => void): Promise<UnlistenFn> =>
     listen<UiEvent>(EVENT, (e) => handler(e.payload)),
 };

@@ -48,6 +48,7 @@ describe("reduce", () => {
   const connected = reduce(initialState, {
     type: "state",
     sessionId: 1,
+    canInvite: true,
     channels: [channel(1, 0, "Lobby")],
     members: [member(1, "alice", 1), member(2, "bob", 1)],
   });
@@ -55,6 +56,7 @@ describe("reduce", () => {
   it("takes the full state and the own session", () => {
     expect(connected.sessionId).toBe(1);
     expect(connected.connection).toBe("connected");
+    expect(connected.canInvite).toBe(true);
     expect([...connected.members.keys()]).toEqual([1, 2]);
   });
 
@@ -70,7 +72,7 @@ describe("reduce", () => {
     const speaking = reduce(connected, { type: "speaking", sessionId: 2, active: true });
     expect(isSpeaking(speaking, 2)).toBe(true);
     expect(isSpeaking(reduce(speaking, { type: "speaking", sessionId: 2, active: false }), 2)).toBe(false);
-    const fresh = reduce(speaking, { type: "state", sessionId: 7, channels: [], members: [] });
+    const fresh = reduce(speaking, { type: "state", sessionId: 7, canInvite: false, channels: [], members: [] });
     expect(isSpeaking(fresh, 2)).toBe(false);
   });
 

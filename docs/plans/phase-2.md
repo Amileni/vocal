@@ -1,7 +1,7 @@
 # Phase 2 plan: usable voice
 
 **Goal:** a friend receives an invitation link, creates an account, installs the Windows
-application and talks in less than 5 minutes (N5); mouth-to-ear latency stays under 60 ms
+application and talks in less than 5 minutes (N5, manual test M-09); mouth-to-ear latency stays under 60 ms
 (M-03, N2) with audio processing on.
 
 **Architecture:** the server gains a SQLite database (accounts, sessions, invitations, groups,
@@ -41,7 +41,7 @@ plan is revised.
 4. Echo cancellation needs the played signal as a reference: the mixer must hand it to the
    talker without a lock (T2.6, T2.7).
 5. Unsigned Windows executable: SmartScreen warns on first launch. The installation guide
-   shows the "More info → Run anyway" step, and M-05 counts it in the 5 minutes.
+   shows the "More info → Run anyway" step, and M-09 counts it in the 5 minutes.
 6. WebView2 missing on some Windows 10 machines: the installer uses the download bootstrapper.
 7. A member who loses `VIEW_CHANNEL` or `JOIN_VOICE` must leave voice at once (T2.5).
 
@@ -283,7 +283,8 @@ connections. CSP: `default-src 'self'`, no remote content.
       per server and user.
 - [ ] Settings saved in `%APPDATA%\<app identifier>\settings.json`; test of load, save and
       unknown keys.
-- [ ] `docs/manual-tests.md`: M-05 to M-08 (below) with status "to do".
+- [ ] `docs/manual-tests.md`: M-06 to M-09 (below) with status "to do" (M-05 was taken by the
+      phase 1 `cpal` test, so the invitation test is M-09).
 
 ## T2.10 Installer, updates and release
 
@@ -308,15 +309,15 @@ connections. CSP: `default-src 'self'`, no remote content.
 **Depends on:** T2.10. **Files:** `docs/phase-2-report.md`.
 
 - [ ] Server relay p99 with 10 clients, 3 speaking, compared with phase 1.
-- [ ] Results of M-03 (processing on and off), M-05 to M-08 as reported by the owner; anything
+- [ ] Results of M-03 (processing on and off), M-06 to M-09 as reported by the owner; anything
       not run stays "to do".
 
 ## Manual tests added in this phase
 
-- M-05: a friend goes from the invitation link to talking; time measured, goal < 5 min.
 - M-06: push-to-talk inside a fullscreen game; key seen, game still gets it (or not, noted).
 - M-07: echo cancellation with speakers instead of a headset.
 - M-08: update from version N to N+1 through the application.
+- M-09: a friend goes from the invitation link to talking; time measured, goal < 5 min.
 
 ## Decisions
 
@@ -338,4 +339,4 @@ D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
 | D13 | Plugins (interface and audio processing, added by others later) | no plugin system in phase 2, but the audio processing is built as `AudioStage` chains and the interface keeps panels separate, so a later phase can load sandboxed (WebAssembly) plugins; phase 7 added to the roadmap |
 | D12 | Personal voice isolation (keep only the user's own voice, like Teams) | not in phase 2; evaluated after phase 2 as its own study (open models, licenses, latency, CPU) |
 
-**End of phase:** M-05 under 5 minutes and M-03 under 60 ms, as reported by the owner.
+**End of phase:** M-09 under 5 minutes and M-03 under 60 ms, as reported by the owner.

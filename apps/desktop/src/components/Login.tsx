@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, errorText } from "../api";
 
 type Props = { notice: string | null; onConnected: () => void };
@@ -10,6 +10,18 @@ export function Login({ notice, onConnected }: Props) {
   const [fingerprint, setFingerprint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // The last sign-in fills the form; the password is never saved.
+  useEffect(() => {
+    api.getSettings().then(
+      (s) => {
+        setServer((v) => v || s.server);
+        setUsername((v) => v || s.username);
+        setFingerprint((v) => v || s.fingerprint);
+      },
+      () => {},
+    );
+  }, []);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
