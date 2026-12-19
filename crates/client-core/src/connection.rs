@@ -224,6 +224,7 @@ struct Handshake {
     session_id: u32,
     /// Set after a password login.
     token: Option<Vec<u8>>,
+    permissions: u32,
     state: pb::ServerState,
 }
 
@@ -259,8 +260,12 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
         }),
     };
     control.send(2, auth).await?;
-    let (session_id, token) = match control.recv().await? {
-        In::AuthOk(ok) => (ok.session_id, (!ok.token.is_empty()).then_some(ok.token)),
+    let (session_id, token, permissions) = match control.recv().await? {
+        In::AuthOk(ok) => (
+            ok.session_id,
+            (!ok.token.is_empty()).then_some(ok.token),
+            ok.global_permissions,
+        ),
         In::Error(error) => return Err(server_error(error)),
         _ => return Err(ClientError::Unexpected("expected AuthOk")),
     };
@@ -271,6 +276,7 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
                     control,
                     session_id,
                     token,
+                    permissions,
                     state,
                 });
             }
@@ -379,6 +385,7 @@ impl Dialer {
             conn,
             done.control,
             done.session_id,
+            done.permissions,
             events.clone(),
         ))
     }
@@ -410,6 +417,8 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<In>>>>;
 struct Session {
     conn: Connection,
     session_id: u32,
+    /// Server-wide permission bits given at login (`vocal_protocol::perm`).
+    permissions: u32,
     send: tokio::sync::Mutex<SendStream>,
     pending: Pending,
     next_request_id: AtomicU64,
@@ -421,6 +430,7 @@ impl Session {
         conn: Connection,
         control: Control,
         session_id: u32,
+        permissions: u32,
         events: mpsc::Sender<ClientEvent>,
     ) -> Arc<Self> {
         let Control {
@@ -442,6 +452,7 @@ impl Session {
         Arc::new(Self {
             conn,
             session_id,
+            permissions,
             send: tokio::sync::Mutex::new(send),
             pending,
             // 1 and 2 were used by the handshake.
@@ -612,6 +623,26 @@ impl Client {
     /// Current session id (the speaker id others see), `None` while reconnecting.
     pub fn session_id(&self) -> Option<u32> {
         lock(&self.shared.live).as_ref().map(|s| s.session_id)
+    }
+
+    /// Server-wide permission bits of the current session (`vocal_protocol::perm`), as given at
+    /// login; `None` while reconnecting.
+    pub fn global_permissions(&self) -> Option<u32> {
+        lock(&self.shared.live).as_ref().map(|s| s.permissions)
+    }
+
+    /// A single-use invitation link into the Member group, valid 7 days. Needs
+    /// `MANAGE_USERS` (decision D4). The link is a secret: never log it.
+    pub async fn create_invite(&self) -> Result<pb::InviteCreated, ClientError> {
+        let session = self.live()?;
+        match session
+            .request(Out::CreateInvite(pb::CreateInvite {}))
+            .await?
+        {
+            In::InviteCreated(invite) => Ok(invite),
+            In::Error(error) => Err(server_error(error)),
+            _ => Err(ClientError::Unexpected("expected InviteCreated")),
+        }
     }
 
     fn live(&self) -> Result<Arc<Session>, ClientError> {

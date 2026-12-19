@@ -10,7 +10,9 @@ use std::time::Duration;
 use common::*;
 use tokio::sync::mpsc;
 use vocal_client_core::{Client, ClientError, ClientEvent, Credentials, ServerTrust};
+use vocal_protocol::perm::MANAGE_USERS;
 use vocal_protocol::{VoiceHeader, pb};
+use vocal_server::perm::ADMINISTRATOR;
 
 fn member_in(event: &ClientEvent, session_id: u32, channel_id: u64) -> bool {
     matches!(event, ClientEvent::Member(m) if m.session_id == session_id && m.channel_id == channel_id && m.connected)
@@ -342,4 +344,35 @@ async fn voice_state_is_shown_and_kept_after_reconnect() {
     .await;
     alice.close().await;
     bob.close().await;
+}
+
+#[tokio::test]
+async fn invites_need_manage_users() {
+    let server = TestServer::start().await;
+    let (member, _events) = connect(server.options("member").await).await;
+    assert_eq!(
+        member.global_permissions().map(|p| p & MANAGE_USERS),
+        Some(0)
+    );
+    assert!(matches!(
+        member.create_invite().await,
+        Err(ClientError::Server { .. })
+    ));
+
+    vocal_server::accounts::create_user(server.handle().db(), "admin", PASSWORD, &[ADMINISTRATOR])
+        .await
+        .unwrap();
+    let mut options = server.options("admin").await;
+    options.credentials = Credentials::Password {
+        username: "admin".to_owned(),
+        password: PASSWORD.to_owned(),
+        device_name: "test".to_owned(),
+    };
+    let (admin, _admin_events) = connect(options).await;
+    assert_ne!(admin.global_permissions().unwrap() & MANAGE_USERS, 0);
+    let invite = admin.create_invite().await.unwrap();
+    assert!(invite.url.contains("/invite/"), "{}", invite.url);
+    assert!(invite.expires_at_ms > 0);
+    member.close().await;
+    admin.close().await;
 }
