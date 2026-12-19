@@ -30,8 +30,67 @@ below; the addresses are examples (`vocal.example.org`, `192.0.2.10`).
   that user only: never make it world-readable.
 - **Accounts (phase 2):** everyone logs in with a username and a password; the development
   key of phase 1 is gone. A configuration file that still has a `dev_key` line is refused at
-  startup: delete that line. The first administrator and invitations come with the HTTP
-  listener (phase 2, T2.4).
+  startup: delete that line. Accounts are created from invitation links, see below.
+
+## Reverse proxy, first administrator and invitations
+
+The HTTP listener (`http_listen`, `127.0.0.1:8080` by default) serves the invitation pages. Put
+it behind the reverse proxy that already terminates HTTPS on the machine, for example with
+Nginx:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name vocal.example.org;
+    # ssl_certificate ... as for your other sites
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+In `config.toml`:
+
+- `public_url = "https://vocal.example.org"`: the start of every invitation link, and the
+  host shown on the page as the address to type in the application (with the QUIC port).
+  Empty, links start with `http://<http_listen>`, which only works on the machine itself.
+- `trusted_proxies = ["127.0.0.1"]`: the addresses (or CIDR ranges) of the reverse proxy.
+  Only connections from them may set `X-Forwarded-For`; the per-address limit on invitations
+  (10 attempts a minute) uses it. With an empty list, every request counts as the proxy's
+  address.
+- `download_url`: where the page's download button and `/download` lead (the releases page).
+
+**First administrator:** at startup, as long as no account is an administrator, the server
+writes a single-use invitation link into `data_dir/first-admin.url` (readable by its user
+only) and logs only that path. Read it (`sudo cat /var/lib/vocal/first-admin.url`, or
+`/opt/vocal/data/first-admin.url` with Docker), open the link, choose a username and a
+password: the account is an administrator and the file disappears. A restart before that keeps
+the same link; an unused link expires after 7 days and a new one is written at the next start.
+
+**Inviting a friend:** an administrator (or anyone with the *Manage users* permission) creates
+a link from the application; each link creates one Member account and expires after 7 days.
+The friend opens it, chooses a username and a password, downloads the application and types
+the server address shown on the page; with a self-signed certificate the page also shows the
+fingerprint to compare.
+
+## Channels
+
+The server starts with three channels: "Lobby", "Low latency" and "Music". Until the
+administration screens of phase 4, change them from the command line, **with the server
+stopped** (the commands refuse to run while a server uses the same `data_dir`):
+
+```bash
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel list
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel add "Games" --parent 1 --profile low-latency
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel rename 3 "Concerts"
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel remove 4
+```
+
+Profiles: `voice` (default), `low-latency`, `eco`, `music`, `lossy`. Removing a channel
+removes its sub-channels. With Docker, run the same commands in a one-off container with the
+same volume: `docker compose stop`, then `docker compose run --rm vocal-server channel list`
+(the image already passes `--config /data/config.toml`), then `docker compose start`.
 
 ## With Docker
 

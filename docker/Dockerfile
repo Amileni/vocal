@@ -5,6 +5,8 @@
 ARG RUST_VERSION=1.100.1
 
 FROM rust:${RUST_VERSION}-trixie AS build
+# Release tag that /source links to; empty for local builds (links to the repository).
+ARG VOCAL_SOURCE_REF=
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

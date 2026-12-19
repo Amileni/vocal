@@ -31,11 +31,12 @@ async fn start_at(dir: &Path, listen: SocketAddr) -> std::io::Result<ServerHandl
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
-        format!("data_dir = \"data\"\nquic_listen = \"{listen}\"\n"),
+        format!("data_dir = \"data\"\nquic_listen = \"{listen}\"\nhttp_listen = \"127.0.0.1:0\"\n"),
     )?;
     let config = Config::load(&path).unwrap();
     let options = ServerOptions {
         auth_timeout: Duration::from_secs(10),
+        ..ServerOptions::default()
     };
     vocal_server::start(config, options)
         .await

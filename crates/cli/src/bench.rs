@@ -297,7 +297,7 @@ mod tests {
         let path = dir.join("config.toml");
         std::fs::write(
             &path,
-            "data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\n",
+            "data_dir = \"data\"\nquic_listen = \"127.0.0.1:0\"\nhttp_listen = \"127.0.0.1:0\"\n",
         )
         .unwrap();
         let server = vocal_server::start(Config::load(&path).unwrap(), ServerOptions::default())

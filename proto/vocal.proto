@@ -22,6 +22,7 @@ message ClientMessage {
     DeleteMessage delete_message = 32;
     Sync sync = 33;
     GetHistory get_history = 34;
+    CreateInvite create_invite = 40;    // phase 2, needs MANAGE_USERS
   }
   // 40-99: administration (phase 4). 100+: bots (phase 6).
 }
@@ -39,6 +40,7 @@ message ServerMessage {
     MessageEvent message_event = 30;    // phase 3, live
     SyncBatch sync_batch = 33;
     History history = 34;
+    InviteCreated invite_created = 40;  // reply to CreateInvite
   }
 }
 
@@ -101,6 +103,10 @@ message Ping { uint64 client_time_ms = 1; }
 message Pong { uint64 client_time_ms = 1; }
 message Ok {}
 message Logout {}
+
+// Invitation into the Member group, valid 7 days, single use.
+message CreateInvite {}
+message InviteCreated { string url = 1; int64 expires_at_ms = 2; }
 
 message Attachment {
   uint64 file_id = 1;

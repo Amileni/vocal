@@ -16,14 +16,30 @@ const WINDOW: Duration = Duration::from_secs(60);
 const SWEEP_ABOVE: usize = 10_000;
 
 /// Recent failed logins per (IP, username).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LoginLimiter {
     failures: HashMap<(IpAddr, String), VecDeque<Instant>>,
+    max: usize,
+}
+
+impl Default for LoginLimiter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl LoginLimiter {
+    /// 5 attempts per minute, for logins.
     pub fn new() -> Self {
-        Self::default()
+        Self::with_max(MAX_FAILURES)
+    }
+
+    /// `max` attempts per minute.
+    pub fn with_max(max: usize) -> Self {
+        Self {
+            failures: HashMap::new(),
+            max,
+        }
     }
 
     /// Reserves an attempt for this pair at `now`: `false` (nothing reserved) once 5 attempts
@@ -41,7 +57,7 @@ impl LoginLimiter {
             .entry((ip, username.to_ascii_lowercase()))
             .or_default();
         expire(times, now);
-        if times.len() >= MAX_FAILURES {
+        if times.len() >= self.max {
             return false;
         }
         times.push_back(now);

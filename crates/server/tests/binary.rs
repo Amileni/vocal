@@ -19,10 +19,14 @@ fn example_config(dir: &std::path::Path) -> std::path::PathBuf {
     .unwrap();
     let listen = "quic_listen = \"0.0.0.0:4433\"";
     assert_eq!(example.matches(listen).count(), 1, "example changed");
+    let http = "http_listen = \"127.0.0.1:8080\"";
+    assert_eq!(example.matches(http).count(), 1, "example changed");
     let path = dir.join("config.toml");
     std::fs::write(
         &path,
-        example.replace(listen, "quic_listen = \"127.0.0.1:0\""),
+        example
+            .replace(listen, "quic_listen = \"127.0.0.1:0\"")
+            .replace(http, "http_listen = \"127.0.0.1:0\""),
     )
     .unwrap();
     path

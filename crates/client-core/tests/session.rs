@@ -65,7 +65,7 @@ async fn connects_with_pinned_fingerprint() {
     let ClientEvent::State(state) = next_event(&mut events).await else {
         panic!("first event must be the server state");
     };
-    assert_eq!(state.channels.len(), 5);
+    assert_eq!(state.channels.len(), 3);
     assert!(client.session_id().is_some());
     client.close().await;
 }
@@ -144,7 +144,7 @@ async fn reconnects_and_rejoins() {
     let ClientEvent::State(state) = next_event(&mut events).await else {
         panic!("expected the new server state");
     };
-    assert_eq!(state.channels.len(), 5);
+    assert_eq!(state.channels.len(), 3);
     // Members seen in channel 1 before `Reconnected`: the new id is only known afterwards.
     let mut in_channel = Vec::new();
     loop {
