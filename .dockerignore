@@ -1,11 +1,9 @@
-target/
-data/
-.git/
-.github/
-docs/
-.env*
-*.pem
-*.key
-*.crt
-*.db*
-config.toml
+# Allowlist: only what the server build needs is sent to Docker. Local directories (data,
+# configurations, keys, other Docker setups) never enter the build context.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates/
+!proto/
+crates/*/target/
