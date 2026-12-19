@@ -83,7 +83,24 @@ Same setup (laptop on Wi-Fi, server on a cable), `bench --bulk-mib 25`, no other
 The other connections are delayed as much as the transfer's own: the queue is in the shared
 link (the laptop's Wi-Fi upload), not in the QUIC connection. A second QUIC connection for
 files would not help here; pacing transfers below the link rate (case 3 below) is the fix to
-study. A run over a cable is still useful to see whether Wi-Fi alone explains it.
+study.
+
+### Third owner's run, over a cable (December 19, 2026)
+
+Same command from the owner's Windows PC on the wired network (the transfer ran at
+109.8 MiB/s, a gigabit link):
+
+| Voice | Expected | Lost | p50 | p99 | Max |
+| --- | --- | --- | --- | --- | --- |
+| whole run | 81,000 | 0 | 1.07 ms | 5.67 ms | 12.40 ms |
+| during the transfer (0.23 s) | 315 | 0 | 1.18 ms | 1.59 ms | 1.65 ms |
+| from the transfer's connection | 99 | 0 | 1.30 ms | 1.65 ms | 1.65 ms |
+| from the other speakers | 216 | 0 | 1.14 ms | 1.46 ms | 1.48 ms |
+
+Over a cable, the transfer does not delay voice at all: the delay of the Wi-Fi runs comes from
+the Wi-Fi link's queue. The risk remains wherever the sender's link is the bottleneck: Wi-Fi,
+and the upload of a home Internet connection, whose router buffers behave the same way. So
+pacing file transfers stays the recommendation for phase 3.
 
 ### Proposal (not applied)
 
