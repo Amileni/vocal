@@ -72,6 +72,11 @@ pub struct BulkStats {
     pub elapsed: Duration,
     /// Voice packets sent while the transfer was running.
     pub voice: VoiceStats,
+    /// The same, from the speaker whose connection carries the transfer only.
+    pub transfer_speaker: VoiceStats,
+    /// The same, from the other speakers only; `None` with a single speaker. If these are
+    /// delayed too, the queue is in the shared link rather than in the transfer's connection.
+    pub other_speakers: Option<VoiceStats>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,6 +130,14 @@ impl fmt::Display for BenchReport {
                 mib / bulk.elapsed.as_secs_f64().max(1e-9)
             )?;
             write_voice(f, "voice during the transfer", &bulk.voice)?;
+            write_voice(
+                f,
+                "  from the transfer's connection",
+                &bulk.transfer_speaker,
+            )?;
+            if let Some(others) = &bulk.other_speakers {
+                write_voice(f, "  from the other speakers", others)?;
+            }
         }
         Ok(())
     }
@@ -136,9 +149,17 @@ fn micros(epoch: Instant, at: Instant) -> u64 {
 }
 
 /// Sends one packet per frame from `start` until `end`; returns the send times.
-async fn speak(sender: VoiceSender, epoch: Instant, start: Instant, end: Instant) -> Vec<u64> {
+async fn speak(
+    sender: VoiceSender,
+    index: u8,
+    epoch: Instant,
+    start: Instant,
+    end: Instant,
+) -> Vec<u64> {
     let mut sent = Vec::new();
     let mut payload = [0u8; PAYLOAD_LEN];
+    // Bytes 0..8: send time; byte 8: speaker index.
+    payload[8] = index;
     let mut header = VoiceHeader {
         flags: 0,
         seq: 0,
@@ -162,13 +183,13 @@ async fn speak(sender: VoiceSender, epoch: Instant, start: Instant, end: Instant
     }
 }
 
-/// Records `(send time, one-way time)` in microseconds for every voice packet received, until
+/// Records `(speaker index, send time, one-way time)`, times in microseconds, for every voice packet received, until
 /// the client closes.
 async fn receive(
     mut events: mpsc::Receiver<ClientEvent>,
     epoch: Instant,
     count: Arc<AtomicU64>,
-) -> Vec<(u64, u64)> {
+) -> Vec<(u8, u64, u64)> {
     let mut samples = Vec::new();
     while let Some(event) = events.recv().await {
         if let ClientEvent::Voice { payload, .. } = event {
@@ -176,7 +197,8 @@ async fn receive(
             let Some(sent) = payload.first_chunk::<8>().map(|b| u64::from_be_bytes(*b)) else {
                 continue;
             };
-            samples.push((sent, now.saturating_sub(sent)));
+            let index = payload.get(8).copied().unwrap_or_default();
+            samples.push((index, sent, now.saturating_sub(sent)));
             count.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -257,7 +279,14 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
         .map(|(k, client)| {
             // Spread the speakers over one frame.
             let offset = FRAME * u32::try_from(k).unwrap_or(0) / options.speakers as u32;
-            tokio::spawn(speak(client.voice_sender(), epoch, epoch + offset, end))
+            let index = u8::try_from(k).unwrap_or(u8::MAX);
+            tokio::spawn(speak(
+                client.voice_sender(),
+                index,
+                epoch,
+                epoch + offset,
+                end,
+            ))
         })
         .collect();
 
@@ -273,10 +302,11 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
     let (bulk, ()) = tokio::join!(bulk, tokio::time::sleep_until(end));
     let bulk = bulk.context("transfer to the sink failed")?;
 
-    let mut sent = Vec::new();
+    let mut sent_by = Vec::with_capacity(speakers.len());
     for speaker in speakers {
-        sent.extend(speaker.await?);
+        sent_by.push(speaker.await?);
     }
+    let sent: Vec<u64> = sent_by.concat();
     let receivers_per_packet = options.clients as u64 - 1;
     let expected = sent.len() as u64 * receivers_per_packet;
     let drain_end = Instant::now() + DRAIN;
@@ -286,10 +316,18 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
     for client in clients {
         client.close().await;
     }
-    let mut samples = Vec::new();
+    let mut tagged = Vec::new();
     for receiver in receivers {
-        samples.extend(receiver.await?);
+        tagged.extend(receiver.await?);
     }
+    let samples_of = |keep: &dyn Fn(u8) -> bool| -> Vec<(u64, u64)> {
+        tagged
+            .iter()
+            .filter(|(i, _, _)| keep(*i))
+            .map(|&(_, t, d)| (t, d))
+            .collect()
+    };
+    let samples = samples_of(&|_| true);
 
     Ok(BenchReport {
         clients: options.clients,
@@ -306,6 +344,22 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
                 micros(epoch, start),
                 micros(epoch, stop),
             ),
+            transfer_speaker: voice_stats(
+                sent_by.first().map_or(&[][..], Vec::as_slice),
+                &samples_of(&|i| i == 0),
+                receivers_per_packet,
+                micros(epoch, start),
+                micros(epoch, stop),
+            ),
+            other_speakers: (options.speakers > 1).then(|| {
+                voice_stats(
+                    &sent_by.get(1..).unwrap_or_default().concat(),
+                    &samples_of(&|i| i != 0),
+                    receivers_per_packet,
+                    micros(epoch, start),
+                    micros(epoch, stop),
+                )
+            }),
         }),
     })
 }
@@ -374,6 +428,13 @@ mod tests {
         assert_eq!(bulk.bytes, 4 << 20);
         assert!(bulk.elapsed > Duration::ZERO);
         assert!(report.voice.received > 0, "{report:?}");
+        // Split: the speaker on the transfer's connection and the two others.
+        let others = bulk.other_speakers.clone().expect("other speakers");
+        assert_eq!(bulk.transfer_speaker.sent + others.sent, bulk.voice.sent);
+        assert_eq!(
+            bulk.transfer_speaker.received + others.received,
+            bulk.voice.received
+        );
         server.shutdown().await;
     }
 

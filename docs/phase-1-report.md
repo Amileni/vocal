@@ -72,8 +72,10 @@ instead of 9): about 10 % more traffic, which does not change the comparison.
 
 ### Proposal (not applied)
 
-1. **Measure first:** report the bench per speaker, so the speaker whose connection carries
-   the transfer can be compared with the others on the same link. Small change to `vocal-cli`.
+1. **Measure first:** `vocal-cli bench --bulk-mib` now splits the voice sent during the
+   transfer between the transfer's connection and the other speakers, which share the same
+   link. Run it again, ideally once over Wi-Fi and once over a cable: the owner's laptop was on
+   Wi-Fi (the server on a cable), where the radio's own queues are a likely cause.
 2. **If only that connection suffers:** move file transfers to a second, dedicated QUIC
    connection (or limit the share of the congestion window that file streams may use), so
    voice datagrams never wait behind file data. A small client change that keeps one protocol.
