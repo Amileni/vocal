@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import type { Channel, Member } from "./api";
+import { buildTree, initialState, isSpeaking, reduce } from "./state";
+
+const channel = (id: number, parentId: number, name: string, position = 0): Channel => ({
+  id,
+  parentId,
+  name,
+  position,
+  profile: "voice",
+});
+
+const member = (sessionId: number, displayName: string, channelId: number): Member => ({
+  sessionId,
+  userId: sessionId * 10,
+  displayName,
+  channelId,
+  muted: false,
+  deafened: false,
+  connected: true,
+});
+
+describe("buildTree", () => {
+  it("nests channels by parent and sorts them by position, then name", () => {
+    const tree = buildTree(
+      [channel(3, 1, "Zeta"), channel(1, 0, "Lobby", 1), channel(2, 0, "Music", 0), channel(4, 1, "Alpha")],
+      [],
+    );
+    expect(tree.map((n) => n.channel.name)).toEqual(["Music", "Lobby"]);
+    expect(tree[1].children.map((n) => n.channel.name)).toEqual(["Alpha", "Zeta"]);
+  });
+
+  it("puts members in their channel, sorted by name, and skips those outside voice", () => {
+    const tree = buildTree(
+      [channel(1, 0, "Lobby")],
+      [member(1, "bob", 1), member(2, "Alice", 1), member(3, "carol", 0)],
+    );
+    expect(tree[0].members.map((m) => m.displayName)).toEqual(["Alice", "bob"]);
+  });
+
+  it("keeps a channel whose parent is unknown at the top", () => {
+    const tree = buildTree([channel(5, 99, "Orphan")], []);
+    expect(tree.map((n) => n.channel.name)).toEqual(["Orphan"]);
+  });
+});
+
+describe("reduce", () => {
+  const connected = reduce(initialState, {
+    type: "state",
+    sessionId: 1,
+    channels: [channel(1, 0, "Lobby")],
+    members: [member(1, "alice", 1), member(2, "bob", 1)],
+  });
+
+  it("takes the full state and the own session", () => {
+    expect(connected.sessionId).toBe(1);
+    expect(connected.connection).toBe("connected");
+    expect([...connected.members.keys()]).toEqual([1, 2]);
+  });
+
+  it("updates and removes members", () => {
+    const moved = reduce(connected, { type: "member", member: { ...member(2, "bob", 0), muted: true } });
+    expect(moved.members.get(2)?.muted).toBe(true);
+    const gone = reduce(moved, { type: "member", member: { ...member(2, "bob", 0), connected: false } });
+    expect(gone.members.has(2)).toBe(false);
+    expect(connected.members.has(2)).toBe(true);
+  });
+
+  it("follows who speaks, and forgets it with a new state", () => {
+    const speaking = reduce(connected, { type: "speaking", sessionId: 2, active: true });
+    expect(isSpeaking(speaking, 2)).toBe(true);
+    expect(isSpeaking(reduce(speaking, { type: "speaking", sessionId: 2, active: false }), 2)).toBe(false);
+    const fresh = reduce(speaking, { type: "state", sessionId: 7, channels: [], members: [] });
+    expect(isSpeaking(fresh, 2)).toBe(false);
+  });
+
+  it("shows the own speaking state from the local activity, unless muted", () => {
+    const talking = reduce(connected, { type: "localActivity", speaking: true, levelDb: -20 });
+    expect(isSpeaking(talking, 1)).toBe(true);
+    expect(talking.levelDb).toBe(-20);
+    const muted = reduce(talking, { type: "member", member: { ...member(1, "alice", 1), muted: true } });
+    expect(isSpeaking(muted, 1)).toBe(false);
+  });
+
+  it("tracks the connection", () => {
+    const lost = reduce(connected, { type: "reconnecting" });
+    expect(lost.connection).toBe("reconnecting");
+    const back = reduce(lost, { type: "reconnected", sessionId: 9 });
+    expect(back.connection).toBe("connected");
+    expect(back.sessionId).toBe(9);
+    const over = reduce(back, { type: "disconnected", reason: "authentication refused" });
+    expect(over.connection).toBe("disconnected");
+    expect(over.notice).toBe("authentication refused");
+  });
+
+  it("keeps a notice when the audio is unavailable", () => {
+    const silent = reduce(connected, { type: "audioUnavailable", reason: "no microphone" });
+    expect(silent.notice).toContain("no microphone");
+  });
+});

@@ -6,4 +6,7 @@
 !rust-toolchain.toml
 !crates/
 !proto/
+# A workspace member: Cargo reads its manifest even when building the server only.
+!apps/desktop/src-tauri/
+apps/desktop/src-tauri/target/
 crates/*/target/
