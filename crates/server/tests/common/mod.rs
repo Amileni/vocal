@@ -44,9 +44,15 @@ pub fn write_config(dir: &Path) -> PathBuf {
 
 pub async fn start_in(dir: &Path, auth_timeout: Duration) -> ServerHandle {
     let config = Config::load(&write_config(dir)).unwrap();
-    vocal_server::start(config, ServerOptions { auth_timeout })
-        .await
-        .unwrap()
+    vocal_server::start(
+        config,
+        ServerOptions {
+            auth_timeout,
+            ..ServerOptions::default()
+        },
+    )
+    .await
+    .unwrap()
 }
 
 pub async fn start_server() -> (TempDir, ServerHandle) {

@@ -36,6 +36,7 @@ async fn start_at(dir: &Path, listen: SocketAddr) -> std::io::Result<ServerHandl
     let config = Config::load(&path).unwrap();
     let options = ServerOptions {
         auth_timeout: Duration::from_secs(10),
+        ..ServerOptions::default()
     };
     vocal_server::start(config, options)
         .await

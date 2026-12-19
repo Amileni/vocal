@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod auth;
+pub mod channels;
 mod config;
 pub mod db;
 mod http;
@@ -34,14 +35,28 @@ use tracing::info;
 pub struct ServerOptions {
     /// Time allowed from the first packet to a successful authentication.
     pub auth_timeout: Duration,
+    /// Tests only: pauses each login between reading its permissions and registering.
+    #[doc(hidden)]
+    pub login_gate: Option<Arc<LoginGate>>,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
         Self {
             auth_timeout: Duration::from_secs(10),
+            login_gate: None,
         }
     }
+}
+
+/// Tests only: lets a test run something while a login is paused before registering.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct LoginGate {
+    /// Notified when a login reaches the gate.
+    pub reached: tokio::sync::Notify,
+    /// The login waits for this.
+    pub release: tokio::sync::Notify,
 }
 
 /// How often the relay times are logged.
@@ -54,6 +69,7 @@ pub struct ServerHandle {
     fingerprint: [u8; 32],
     shared: Arc<session::Shared>,
     db: Db,
+    _lock: channels::DataDirLock,
     http_addr: SocketAddr,
     http_shutdown: oneshot::Sender<()>,
     http_task: JoinHandle<()>,
@@ -65,6 +81,7 @@ pub struct ServerHandle {
 pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<ServerHandle> {
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("cannot create data_dir {}", config.data_dir.display()))?;
+    let lock = channels::lock_data_dir(&config.data_dir)?;
     let db = Db::open(&db::path_in(&config.data_dir))
         .with_context(|| format!("cannot open the database in {}", config.data_dir.display()))?;
     // Unknown usernames are checked against this hash; without it they would answer faster.
@@ -93,7 +110,13 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         "vocal-server listening"
     );
 
-    let shared = Arc::new(session::Shared::new(db.clone(), base_url, options));
+    let channel_list = db.call(|conn| channels::list(conn)).await?;
+    let shared = Arc::new(session::Shared::new(
+        db.clone(),
+        base_url,
+        channel_list,
+        options,
+    ));
 
     let http_listener = tokio::net::TcpListener::bind(config.http_listen)
         .await
@@ -130,6 +153,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         fingerprint,
         shared,
         db,
+        _lock: lock,
         http_addr,
         http_shutdown,
         http_task,
@@ -142,6 +166,13 @@ impl ServerHandle {
     /// Address the QUIC endpoint is bound to.
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    /// Reads channels, permissions, disabled accounts and revoked tokens again: members who
+    /// lost access to their channel leave it, sessions that ended are closed, and everyone
+    /// gets a new `ServerState`.
+    pub async fn reload_permissions(&self) -> Result<(), DbError> {
+        self.shared.reload_permissions().await
     }
 
     /// Address the HTTP listener is bound to.
