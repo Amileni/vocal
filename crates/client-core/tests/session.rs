@@ -307,3 +307,39 @@ async fn expired_token_ends_with_auth_failed() {
     assert!(matches!(end, Ok(None)), "unexpected event: {end:?}");
     alice.close().await;
 }
+
+#[tokio::test]
+async fn voice_state_is_shown_and_kept_after_reconnect() {
+    let mut server = TestServer::start().await;
+    let (alice, mut alice_events) = connect(server.options("alice").await).await;
+    let (bob, mut bob_events) = connect(server.options("bob").await).await;
+    alice.join(1).await.unwrap();
+    alice.set_voice_state(true, false).await.unwrap();
+    let alice_session = alice.session_id().unwrap();
+    wait_event(
+        &mut bob_events,
+        |e| matches!(e, ClientEvent::Member(m) if m.session_id == alice_session && m.muted),
+    )
+    .await;
+
+    server.stop().await;
+    wait_event(&mut alice_events, |e| {
+        matches!(e, ClientEvent::Reconnecting)
+    })
+    .await;
+    server.restart().await;
+    wait_event(&mut alice_events, |e| matches!(e, ClientEvent::Reconnected)).await;
+    let alice_session = alice.session_id().unwrap();
+    // Bob sees Alice muted again, either in his new state or in a member event.
+    wait_event(&mut bob_events, |e| match e {
+        ClientEvent::State(state) => state
+            .members
+            .iter()
+            .any(|m| m.session_id == alice_session && m.muted && m.channel_id == 1),
+        ClientEvent::Member(m) => m.session_id == alice_session && m.muted && m.channel_id == 1,
+        _ => false,
+    })
+    .await;
+    alice.close().await;
+    bob.close().await;
+}

@@ -566,6 +566,8 @@ struct Shared {
     live: Mutex<Option<Arc<Session>>>,
     /// Voice channel to rejoin after a reconnection.
     channel: Mutex<Option<u64>>,
+    /// Muted and deafened, sent again after a reconnection.
+    voice_state: Mutex<(bool, bool)>,
     closing: AtomicBool,
     /// For the pipeline's events. Weak, so the channel still closes after `Disconnected`.
     events: mpsc::WeakSender<ClientEvent>,
@@ -591,6 +593,7 @@ impl Client {
         let shared = Arc::new(Shared {
             live: Mutex::new(Some(session.clone())),
             channel: Mutex::new(None),
+            voice_state: Mutex::new((false, false)),
             closing: AtomicBool::new(false),
             events: events.downgrade(),
         });
@@ -634,6 +637,19 @@ impl Client {
         let session = self.live()?;
         expect_ok(session.request(Out::LeaveVoice(pb::LeaveVoice {})).await?)?;
         *lock(&self.shared.channel) = None;
+        Ok(())
+    }
+
+    /// Muted (the server drops this client's voice) and deafened (it relays none to it);
+    /// sent again after a reconnection.
+    pub async fn set_voice_state(&self, muted: bool, deafened: bool) -> Result<(), ClientError> {
+        let session = self.live()?;
+        expect_ok(
+            session
+                .request(Out::SetVoiceState(pb::SetVoiceState { muted, deafened }))
+                .await?,
+        )?;
+        *lock(&self.shared.voice_state) = (muted, deafened);
         Ok(())
     }
 
@@ -774,6 +790,21 @@ async fn reconnect(
                     session.stop();
                     continue;
                 }
+            }
+        }
+        let (muted, deafened) = *lock(&shared.voice_state);
+        if muted || deafened {
+            let restored = session
+                .request(Out::SetVoiceState(pb::SetVoiceState { muted, deafened }))
+                .await
+                .and_then(expect_ok);
+            if let Err(error) = restored {
+                debug!(%error, "voice state not restored");
+                session
+                    .conn
+                    .close(CLOSE_NORMAL, b"voice state not restored");
+                session.stop();
+                continue;
             }
         }
         info!(session_id = session.session_id, "reconnected");
