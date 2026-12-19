@@ -39,7 +39,11 @@ export function SettingsDialog({ levelDb, speaking, profile, onClose }: Props) {
   const apply = (next: Settings) => {
     setSettings(next);
     setError(null);
-    api.updateSettings(next).catch((e: unknown) => setError(errorText(e)));
+    api.updateSettings(next).catch((e: unknown) => {
+      setError(errorText(e));
+      // Show what is really in use (a failed device change is undone).
+      api.getSettings().then(setSettings, () => {});
+    });
   };
   const setKey = () => {
     setCapturing(true);

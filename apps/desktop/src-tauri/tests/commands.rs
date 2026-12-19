@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -71,11 +71,16 @@ struct Files {
     input: Option<PathBuf>,
     output: Option<PathBuf>,
     opened: AtomicUsize,
+    /// The devices cannot be opened.
+    broken: AtomicBool,
 }
 
 impl AudioDevices for Files {
     fn open(&self, _settings: &vocal_desktop::settings::AudioSettings) -> AudioPair {
         self.opened.fetch_add(1, Ordering::SeqCst);
+        if self.broken.load(Ordering::SeqCst) {
+            return AudioPair::default();
+        }
         AudioPair {
             capture: self
                 .input
@@ -471,8 +476,24 @@ async fn changed_devices_are_switched_without_reconnecting() {
     alice.core.update_settings(settings.clone()).unwrap();
     assert_eq!(files.opened.load(Ordering::SeqCst), 2);
     // Same devices again: nothing reopened.
-    alice.core.update_settings(settings).unwrap();
+    alice.core.update_settings(settings.clone()).unwrap();
     assert_eq!(files.opened.load(Ordering::SeqCst), 2);
+    // A device that cannot be opened: the call and the settings keep the old ones.
+    files.broken.store(true, Ordering::SeqCst);
+    let mut unplugged = settings.clone();
+    unplugged.audio.output_device = Some("Gone".to_owned());
+    unplugged.transmit = Transmit::Continuous;
+    assert!(matches!(
+        alice.core.update_settings(unplugged),
+        Err(CommandError::Failed(_))
+    ));
+    let kept = alice.core.settings();
+    assert_eq!(kept.audio, settings.audio);
+    assert_eq!(
+        kept.transmit,
+        Transmit::Continuous,
+        "the rest still applies"
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     while let Ok(event) = alice.events.try_recv() {
         assert!(!matches!(

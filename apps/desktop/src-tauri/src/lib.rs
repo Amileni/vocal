@@ -122,26 +122,37 @@ fn get_settings(core: State<'_, Arc<Core>>) -> Settings {
     core.settings()
 }
 
-#[tauri::command]
-fn update_settings(core: State<'_, Arc<Core>>, settings: Settings) -> Result<(), CommandError> {
-    core.update_settings(settings)
+/// Runs `f` off the main thread: it may open devices or write the settings file.
+async fn blocking<T: Send + 'static>(
+    core: &Arc<Core>,
+    f: impl FnOnce(&Core) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    let core = core.clone();
+    tokio::task::spawn_blocking(move || f(&core))
+        .await
+        .map_err(|e| CommandError::Failed(e.to_string()))?
 }
 
 #[tauri::command]
-fn set_volume(
+async fn update_settings(
+    core: State<'_, Arc<Core>>,
+    settings: Settings,
+) -> Result<(), CommandError> {
+    blocking(core.inner(), move |core| core.update_settings(settings)).await
+}
+
+#[tauri::command]
+async fn set_volume(
     core: State<'_, Arc<Core>>,
     user_id: u64,
     volume: PersonVolume,
 ) -> Result<(), CommandError> {
-    core.set_volume(user_id, volume)
+    blocking(core.inner(), move |core| core.set_volume(user_id, volume)).await
 }
 
 #[tauri::command]
 async fn list_devices(core: State<'_, Arc<Core>>) -> Result<DeviceLists, CommandError> {
-    let core = core.inner().clone();
-    tokio::task::spawn_blocking(move || core.devices())
-        .await
-        .map_err(|e| CommandError::Failed(e.to_string()))
+    blocking(core.inner(), |core| Ok(core.devices())).await
 }
 
 /// Waits up to 10 s for the next key or side mouse button; `None` if nothing was pressed.

@@ -326,19 +326,24 @@ impl Core {
         pipeline.set_transmit_mode(new.transmit.into());
         pipeline.set_processing(new.processing_settings());
         if old.audio != new.audio {
-            match self.audio.open(&new.audio) {
+            let switched = match self.audio.open(&new.audio) {
                 AudioPair {
                     capture: Some(capture),
                     playback: Some(playback),
                 } => pipeline
                     .switch_devices(capture, playback)
-                    .map_err(|e| CommandError::Failed(format!("cannot switch the devices: {e}")))?,
-                _ => {
-                    return Err(CommandError::Failed(
-                        "cannot open the chosen devices".to_owned(),
-                    ));
-                }
+                    .map_err(|e| CommandError::Failed(format!("cannot switch the devices: {e}"))),
+                _ => Err(CommandError::Failed(
+                    "cannot open the chosen devices".to_owned(),
+                )),
+            };
+            if switched.is_err() {
+                // The call keeps the old devices: the settings say so too.
+                let mut settings = lock(&self.settings);
+                settings.audio = old.audio;
+                self.save(&settings);
             }
+            switched?;
         }
         Ok(())
     }
@@ -501,12 +506,17 @@ impl Core {
         );
         match pipeline {
             Ok(pipeline) => {
-                pipeline.set_ptt(self.ptt_pressed.load(std::sync::atomic::Ordering::Acquire));
                 for (user_id, volume) in settings.volumes_for(&live.server) {
                     pipeline.set_user_volume(user_id, volume.gain());
                 }
                 *lock(&live.shared.voice) = Some(pipeline.input());
-                *lock(&live.shared.pipeline) = Some(pipeline);
+                let mut slot = lock(&live.shared.pipeline);
+                let pipeline = slot.insert(pipeline);
+                // Order matters: `set_ptt` stores the key state before taking this lock, so
+                // either the value read here is already the latest, or `set_ptt` takes the
+                // lock after us and applies it to this pipeline. A release is never lost.
+                pipeline.set_ptt(self.ptt_pressed.load(std::sync::atomic::Ordering::Acquire));
+                drop(slot);
                 if let Some(reason) = missing {
                     (self.emit)(UiEvent::AudioUnavailable {
                         reason: reason.to_owned(),
