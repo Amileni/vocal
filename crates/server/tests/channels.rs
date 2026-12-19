@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -11,7 +12,7 @@ use vocal_protocol::pb::{self, client_message, server_message};
 use vocal_protocol::perm::{ALL, JOIN_VOICE, SPEAK, VIEW_CHANNEL};
 use vocal_server::channels::{self, ChannelCommand};
 use vocal_server::perm::{ADMINISTRATOR, MEMBER};
-use vocal_server::{ServerHandle, accounts, auth};
+use vocal_server::{LoginGate, ServerHandle, ServerOptions, accounts, auth};
 
 /// Adds or replaces an override of `group` on `channel`.
 async fn set_override(server: &ServerHandle, channel: u64, group: u64, allow: u32, deny: u32) {
@@ -183,18 +184,63 @@ async fn hidden_channel_hides_its_members() {
     let mut member = Client::login(&endpoint, &server, "member").await;
     create_admin(&server, "admin").await;
     let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    let session = admin.session_id;
     admin.join(2).await;
-    let event = member
-        .wait_voice_state(admin.session_id, |s| s.connected)
-        .await;
-    assert_eq!(event.channel_id, 0);
+
+    // While the administrator is in the hidden channel, a new login of the member places it
+    // outside any channel.
     let state = login_state(&server, "member").await;
     let shown = state
         .members
         .iter()
-        .find(|m| m.session_id == admin.session_id)
+        .find(|m| m.session_id == session)
         .unwrap();
     assert_eq!(shown.channel_id, 0);
+
+    // Then it moves to a visible channel: every event the member got in between hides
+    // channel 2.
+    admin.join(1).await;
+    let mut seen = Vec::new();
+    loop {
+        if let Some(server_message::Body::VoiceState(event)) = member.next_event().await.body
+            && event.session_id == session
+        {
+            seen.push(event.channel_id);
+            if event.channel_id == 1 {
+                break;
+            }
+        }
+    }
+    assert!(!seen.contains(&2), "hidden channel leaked: {seen:?}");
+    assert!(
+        seen.len() >= 3,
+        "connection, hidden join and visible join: {seen:?}"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn login_during_a_reload_gets_the_new_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(LoginGate::default());
+    let config = vocal_server::Config::load(&write_config(dir.path())).unwrap();
+    let options = ServerOptions {
+        login_gate: Some(gate.clone()),
+        ..ServerOptions::default()
+    };
+    let server = vocal_server::start(config, options).await.unwrap();
+    create_user(&server, "member").await;
+
+    // The login has read its permissions; the channel is hidden and reloaded before it
+    // registers.
+    let (state, ()) = tokio::join!(login_state(&server, "member"), async {
+        gate.reached.notified().await;
+        set_override(&server, 2, MEMBER, 0, VIEW_CHANNEL).await;
+        server.reload_permissions().await.unwrap();
+        gate.release.notify_one();
+    });
+    let ids: Vec<u64> = state.channels.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![1, 3]);
     server.shutdown().await;
 }
 

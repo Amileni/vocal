@@ -35,14 +35,28 @@ use tracing::info;
 pub struct ServerOptions {
     /// Time allowed from the first packet to a successful authentication.
     pub auth_timeout: Duration,
+    /// Tests only: pauses each login between reading its permissions and registering.
+    #[doc(hidden)]
+    pub login_gate: Option<Arc<LoginGate>>,
 }
 
 impl Default for ServerOptions {
     fn default() -> Self {
         Self {
             auth_timeout: Duration::from_secs(10),
+            login_gate: None,
         }
     }
+}
+
+/// Tests only: lets a test run something while a login is paused before registering.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct LoginGate {
+    /// Notified when a login reaches the gate.
+    pub reached: tokio::sync::Notify,
+    /// The login waits for this.
+    pub release: tokio::sync::Notify,
 }
 
 /// How often the relay times are logged.

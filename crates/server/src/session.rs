@@ -70,6 +70,9 @@ struct State {
     router: Router,
     /// Every channel, in tree order; replaced by `reload_permissions`.
     channels: Vec<Channel>,
+    /// Bumped by each `reload_permissions`; a login whose permissions were read under an
+    /// older generation reads them again.
+    generation: u64,
 }
 
 struct Member {
@@ -224,7 +227,8 @@ impl Shared {
         outbound: mpsc::Sender<pb::ServerMessage>,
         token_hash: [u8; 32],
         access: Access,
-    ) -> SessionGuard {
+        generation: u64,
+    ) -> (SessionGuard, bool) {
         let mut state = self.state();
         let id = loop {
             state.next_session_id = state.next_session_id.wrapping_add(1).max(1);
@@ -245,10 +249,41 @@ impl Shared {
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
-        SessionGuard {
-            shared: self.clone(),
-            id,
+        let current = state.generation == generation;
+        (
+            SessionGuard {
+                shared: self.clone(),
+                id,
+            },
+            current,
+        )
+    }
+
+    /// The reload generation and the channel list, read together.
+    fn channels_snapshot(&self) -> (u64, Vec<Channel>) {
+        let state = self.state();
+        (state.generation, state.channels.clone())
+    }
+
+    /// Reads a user's permissions; returns them with the generation they belong to.
+    async fn read_access(&self, user_id: u64) -> Result<(u64, Access), DbError> {
+        let (generation, channel_list) = self.channels_snapshot();
+        let access = self
+            .db
+            .call(move |conn| channels::access(conn, user_id, &channel_list))
+            .await?;
+        Ok((generation, access))
+    }
+
+    /// Replaces a registered session's permissions. Returns `false`, and still applies them
+    /// (they are newer than what the session had), if a reload ran since they were read.
+    fn update_access(&self, session: u32, access: Access, generation: u64) -> bool {
+        let mut state = self.state();
+        let current = state.generation == generation;
+        if let Some(member) = state.members.get_mut(&session) {
+            member.access = access;
         }
+        current
     }
 
     fn server_state(&self, session: u32) -> pb::ServerState {
@@ -289,6 +324,7 @@ impl Shared {
         let mut guard = self.state();
         let state = &mut *guard;
         state.channels = channel_list;
+        state.generation = state.generation.wrapping_add(1);
         let mut moved = Vec::new();
         for (id, update) in updates {
             // A session that ended meanwhile is simply gone.
@@ -326,10 +362,6 @@ impl Shared {
             send_event(id, member, msg);
         }
         Ok(())
-    }
-
-    fn channels(&self) -> Vec<Channel> {
-        self.state().channels.clone()
     }
 
     fn user_id(&self, session: u32) -> Option<u64> {
@@ -546,25 +578,42 @@ async fn authenticate(
     };
 
     let user_id = login.user.user_id;
-    let channels = shared.channels();
-    let access = match shared
-        .db
-        .call(move |conn| channels::access(conn, user_id, &channels))
-        .await
-    {
-        Ok(access) => access,
-        Err(error) => {
-            warn!(%error, "cannot read permissions");
-            return Err(Rejection::Error {
-                control: Box::new(control),
-                request_id,
-                code: pb::ErrorCode::Internal,
-                close: CLOSE_PROTOCOL_ERROR,
-                reason: "internal error",
-            });
+    let internal = |control: Control, error: DbError| {
+        warn!(%error, "cannot read permissions");
+        Rejection::Error {
+            control: Box::new(control),
+            request_id,
+            code: pb::ErrorCode::Internal,
+            close: CLOSE_PROTOCOL_ERROR,
+            reason: "internal error",
         }
     };
-    let session = shared.register(login.user, conn.clone(), outbound, login.token_hash, access);
+    let (generation, access) = match shared.read_access(user_id).await {
+        Ok(read) => read,
+        Err(error) => return Err(internal(control, error)),
+    };
+    if let Some(gate) = &shared.options.login_gate {
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
+    let (session, mut current) = shared.register(
+        login.user,
+        conn.clone(),
+        outbound,
+        login.token_hash,
+        access,
+        generation,
+    );
+    // A reload that ran between the read and the registration did not see this session:
+    // read again until no reload slips in between.
+    while !current {
+        match shared.read_access(user_id).await {
+            Ok((generation, access)) => {
+                current = shared.update_access(session.id, access, generation);
+            }
+            Err(error) => return Err(internal(control, error)),
+        }
+    }
     drop(slot);
     control
         .send(
