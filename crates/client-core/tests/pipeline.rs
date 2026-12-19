@@ -40,7 +40,7 @@ struct Member {
 }
 
 async fn member(server: &TestServer, name: &str) -> Member {
-    let (client, events) = connect(server.options(name)).await;
+    let (client, events) = connect(server.options(name).await).await;
     client.join(1).await.unwrap();
     Member {
         client,

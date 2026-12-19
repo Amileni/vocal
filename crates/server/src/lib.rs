@@ -1,7 +1,10 @@
 //! vocal server: QUIC endpoint, sessions and voice relay.
 
+pub mod accounts;
+pub mod auth;
 mod config;
 pub mod db;
+pub mod limits;
 mod net;
 pub mod perm;
 mod rate;
@@ -59,6 +62,11 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         .with_context(|| format!("cannot create data_dir {}", config.data_dir.display()))?;
     let db = Db::open(&db::path_in(&config.data_dir))
         .with_context(|| format!("cannot open the database in {}", config.data_dir.display()))?;
+    // Unknown usernames are checked against this hash; without it they would answer faster.
+    tokio::task::spawn_blocking(auth::dummy_hash)
+        .await
+        .context("cannot prepare the dummy password hash")?
+        .context("cannot prepare the dummy password hash")?;
     let cert = tls::load_or_create(&config)?;
     let fingerprint = cert.fingerprint;
 
@@ -71,7 +79,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         "vocal-server listening"
     );
 
-    let shared = Arc::new(session::Shared::new(config.dev_key, options));
+    let shared = Arc::new(session::Shared::new(db.clone(), options));
     let accept_task = tokio::spawn(net::accept_loop(endpoint.clone(), shared.clone()));
     let log_task = tokio::spawn(relay::log_relay_times(shared.clone(), RELAY_LOG_PERIOD));
     Ok(ServerHandle {

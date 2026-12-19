@@ -7,7 +7,7 @@ mod pipeline;
 mod sim;
 mod trust;
 
-pub use connection::{Client, ConnectOptions, VoiceSender, backoff, server_host};
+pub use connection::{Client, ConnectOptions, Credentials, VoiceSender, backoff, server_host};
 pub use error::ClientError;
 pub use events::ClientEvent;
 pub use pipeline::{Pipeline, PipelineOptions, VoiceInput};

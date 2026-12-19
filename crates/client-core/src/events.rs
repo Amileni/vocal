@@ -14,6 +14,9 @@ pub enum ClientEvent {
     /// Full server state: after connecting and after each reconnection. Session ids change on
     /// reconnection, so it replaces everything known before.
     State(pb::ServerState),
+    /// Right after the first `State` of a password login: the session token, to keep for the
+    /// next start. Reconnections already use it.
+    TokenIssued(Vec<u8>),
     /// One member changed (`connected = false`: the session is gone).
     Member(pb::VoiceState),
     /// A relayed voice packet. Dropped, never queued, when the application falls behind.

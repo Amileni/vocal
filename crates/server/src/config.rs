@@ -22,8 +22,6 @@ pub struct Config {
     pub tls_cert: Option<PathBuf>,
     /// Private key (PEM) matching `tls_cert`.
     pub tls_key: Option<PathBuf>,
-    /// Development authentication key (phase 1 only); empty disables `DevAuth`.
-    pub dev_key: String,
     /// Releases page (phase 2).
     pub download_url: String,
     /// Upload size limit in MiB (phase 3).
@@ -44,7 +42,8 @@ struct ConfigFile {
     public_url: String,
     tls_cert: PathBuf,
     tls_key: PathBuf,
-    dev_key: String,
+    /// Removed in phase 2; only read to explain the error.
+    dev_key: Option<String>,
     download_url: String,
     max_upload_mib: u64,
     storage_quota_gib: u64,
@@ -60,7 +59,7 @@ impl Default for ConfigFile {
             public_url: String::new(),
             tls_cert: PathBuf::new(),
             tls_key: PathBuf::new(),
-            dev_key: String::new(),
+            dev_key: None,
             download_url: String::new(),
             max_upload_mib: 25,
             storage_quota_gib: 10,
@@ -81,6 +80,13 @@ impl Config {
             .with_context(|| format!("cannot resolve {}", path.display()))?;
         let base = absolute.parent().unwrap_or(Path::new("/"));
 
+        if file.dev_key.is_some() {
+            bail!(
+                "dev_key is no longer used: accounts replaced the development authentication. \
+                 Remove the dev_key line from {}",
+                path.display()
+            );
+        }
         let Some(data_dir) = resolve(base, file.data_dir) else {
             bail!("data_dir must not be empty");
         };
@@ -97,7 +103,6 @@ impl Config {
             public_url: file.public_url,
             tls_cert,
             tls_key,
-            dev_key: file.dev_key,
             download_url: file.download_url,
             max_upload_mib: file.max_upload_mib,
             storage_quota_gib: file.storage_quota_gib,
@@ -170,7 +175,6 @@ http_listen = "0.0.0.0:8080"
 public_url = "https://vocal.example.org"
 tls_cert = ""
 tls_key = ""
-dev_key = ""
 download_url = ""
 max_upload_mib = 25
 storage_quota_gib = 10
@@ -186,7 +190,6 @@ web_dir = ""
         assert_eq!(config.quic_listen, "0.0.0.0:4433".parse().unwrap());
         assert_eq!(config.tls_cert, None);
         assert_eq!(config.web_dir, None);
-        assert_eq!(config.dev_key, "");
 
         let empty = write(dir.path(), "");
         let config = Config::load(&empty).unwrap();
@@ -195,6 +198,15 @@ web_dir = ""
             config.data_dir,
             std::path::absolute(dir.path()).unwrap().join("data")
         );
+    }
+
+    #[test]
+    fn old_dev_key_is_explained() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "dev_key = \"secret\"\n");
+        let err = format!("{:#}", Config::load(&path).unwrap_err());
+        assert!(err.contains("dev_key is no longer used"), "{err}");
+        assert!(!err.contains("secret"), "{err}");
     }
 
     #[test]

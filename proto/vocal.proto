@@ -6,15 +6,17 @@ package vocal.v1;
 
 message ClientMessage {
   uint64 request_id = 1;
+  reserved 11;                          // DevAuth, phase 1 only
+  reserved "dev_auth";
   oneof body {
     Hello hello = 10;
-    DevAuth dev_auth = 11;              // phase 1 only; reserve this field in phase 2
     PasswordAuth password_auth = 12;    // phase 2
     TokenAuth token_auth = 13;          // phase 2
     JoinVoice join_voice = 20;
     LeaveVoice leave_voice = 21;
     SetVoiceState set_voice_state = 22;
     Ping ping = 23;
+    Logout logout = 24;                 // revokes the session token, reply Ok, then close
     SendMessage send_message = 30;      // phase 3
     EditMessage edit_message = 31;
     DeleteMessage delete_message = 32;
@@ -42,7 +44,6 @@ message ServerMessage {
 
 message Hello { uint32 protocol_version = 1; string client_version = 2; }
 message HelloOk { uint32 protocol_version = 1; string server_version = 2; }
-message DevAuth { string dev_key = 1; string display_name = 2; }
 message PasswordAuth { string username = 1; string password = 2; string device_name = 3; }
 message TokenAuth { bytes token = 1; }
 message AuthOk {
@@ -99,6 +100,7 @@ message SetVoiceState { bool muted = 1; bool deafened = 2; }
 message Ping { uint64 client_time_ms = 1; }
 message Pong { uint64 client_time_ms = 1; }
 message Ok {}
+message Logout {}
 
 message Attachment {
   uint64 file_id = 1;

@@ -21,9 +21,6 @@ public_url = "https://vocal.example.org"
 tls_cert = ""
 tls_key = ""
 
-# Development authentication key (phase 1 only). Empty disables it.
-dev_key = ""
-
 # Releases page shown to new users (phase 2).
 download_url = ""
 

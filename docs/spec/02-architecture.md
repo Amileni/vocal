@@ -62,7 +62,6 @@ http_listen = "0.0.0.0:8080"        # phase 2; port not forwarded on the router
 public_url = "https://vocal.example.org"
 tls_cert = ""                        # empty: self-signed certificate created in data_dir
 tls_key = ""
-dev_key = ""                         # phase 1 only, removed in phase 2
 download_url = ""                    # phase 2: releases page
 max_upload_mib = 25                  # phase 3
 storage_quota_gib = 10               # phase 3

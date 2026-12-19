@@ -15,13 +15,13 @@ use vocal_protocol::pb::{client_message, server_message};
 
 #[tokio::test]
 async fn relays_only_within_channel() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
     let mut counters = server.relay_counters();
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
-    let mut c = Client::login(&endpoint, &server, "C").await;
-    let mut probe = Client::login(&endpoint, &server, "Probe").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
+    let mut c = Client::login(&endpoint, &server, "user-c").await;
+    let mut probe = Client::login(&endpoint, &server, "probe").await;
     a.join(1).await;
     b.join(1).await;
     c.join(2).await;
@@ -53,10 +53,10 @@ async fn relays_only_within_channel() {
 
 #[tokio::test]
 async fn speaker_id_comes_from_connection() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
     a.join(1).await;
     b.join(1).await;
 
@@ -73,12 +73,12 @@ async fn speaker_id_comes_from_connection() {
 
 #[tokio::test]
 async fn deafened_member_receives_nothing() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
     let mut counters = server.relay_counters();
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
-    let mut e = Client::login(&endpoint, &server, "E").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
+    let mut e = Client::login(&endpoint, &server, "user-e").await;
     for client in [&mut a, &mut b, &mut e] {
         client.join(1).await;
     }
@@ -97,11 +97,11 @@ async fn deafened_member_receives_nothing() {
 
 #[tokio::test]
 async fn muted_sender_is_not_relayed() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
     let mut counters = server.relay_counters();
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
     a.join(1).await;
     b.join(1).await;
 
@@ -118,11 +118,11 @@ async fn muted_sender_is_not_relayed() {
 
 #[tokio::test]
 async fn sender_outside_a_channel_is_not_relayed() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
     let mut counters = server.relay_counters();
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
     b.join(1).await;
 
     a.send_voice(1, b"outside");
@@ -145,11 +145,11 @@ async fn sender_outside_a_channel_is_not_relayed() {
 
 #[tokio::test]
 async fn invalid_datagram_is_dropped_connection_kept() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
     let mut counters = server.relay_counters();
-    let mut a = Client::login(&endpoint, &server, "A").await;
-    let mut b = Client::login(&endpoint, &server, "B").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
     a.join(1).await;
     b.join(1).await;
 
@@ -177,9 +177,9 @@ async fn invalid_datagram_is_dropped_connection_kept() {
 
 #[tokio::test]
 async fn unknown_channel_is_not_found() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut a = Client::login(&endpoint, &server, "A").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
 
     let reply = a
         .request(client_message::Body::JoinVoice(pb::JoinVoice {
@@ -196,13 +196,13 @@ async fn unknown_channel_is_not_found() {
 
 #[tokio::test]
 async fn disconnect_notifies_others() {
-    let (_dir, server) = start_server(DEV_KEY).await;
+    let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut b = Client::login(&endpoint, &server, "B").await;
-    let mut a = Client::login(&endpoint, &server, "A").await;
+    let mut b = Client::login(&endpoint, &server, "user-b").await;
+    let mut a = Client::login(&endpoint, &server, "user-a").await;
 
     // B learns about A's arrival and moves.
-    b.wait_voice_state(a.session_id, |s| s.connected && s.display_name == "A")
+    b.wait_voice_state(a.session_id, |s| s.connected && s.display_name == "user-a")
         .await;
     a.join(3).await;
     b.wait_voice_state(a.session_id, |s| s.channel_id == 3)

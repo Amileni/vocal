@@ -1,15 +1,19 @@
 //! `vocal-cli`: command-line client, used for prototyping and tests.
 //!
-//! `vocal-cli --server HOST:PORT --name NAME --dev-key KEY [--fingerprint HEX]
+//! `vocal-cli --server HOST:PORT --username NAME [--fingerprint HEX]
 //! join <channel> [--input in.wav] [--output out.wav]`
+//!
+//! The password comes from `VOCAL_PASSWORD` or is asked for; the session token the server
+//! returns is kept next to `known_servers` and used instead of the password next time.
 //!
 //! On Windows, the microphone and speakers replace the files that are not given
 //! (`--input-device`, `--output-device`, `--exclusive`, `--backend`; `--list-devices`).
 //!
-//! `vocal-cli ... bench [--clients 10] [--speakers 3] [--seconds 60] [--bulk-mib 25]`
+//! `vocal-cli ... bench [--clients 10] [--speakers 3] [--seconds 60]`
 
 mod bench;
 mod known_servers;
+mod tokens;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -19,14 +23,15 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 use vocal_audio::{
     Backend, CaptureBackend, DeviceCapture, DeviceInfo, DeviceKind, DeviceOptions, DevicePlayback,
     FileCapture, FileSink, PlaybackBackend,
 };
 use vocal_client_core::{
-    Client, ClientError, ClientEvent, ConnectOptions, Pipeline, PipelineOptions, ServerTrust,
-    fingerprint_hex, parse_fingerprint, server_host,
+    Client, ClientError, ClientEvent, ConnectOptions, Credentials, Pipeline, PipelineOptions,
+    ServerTrust, fingerprint_hex, parse_fingerprint, server_host,
 };
 use vocal_protocol::pb;
 
@@ -36,17 +41,9 @@ struct Args {
     /// Server address, HOST:PORT.
     #[arg(long, required_unless_present = "list_devices")]
     server: Option<String>,
-    /// Name shown to the other members.
+    /// Account name. The password comes from `VOCAL_PASSWORD`, or is asked for.
     #[arg(long, required_unless_present = "list_devices")]
-    name: Option<String>,
-    /// Development key: `dev_key` in the server configuration.
-    #[arg(
-        long,
-        env = "VOCAL_DEV_KEY",
-        hide_env_values = true,
-        required_unless_present = "list_devices"
-    )]
-    dev_key: Option<String>,
+    username: Option<String>,
     /// SHA-256 fingerprint of the server's self-signed certificate, as the server logs it.
     /// Remembered for the next connections.
     #[arg(long)]
@@ -113,10 +110,6 @@ enum Command {
         /// Duration of the measurement.
         #[arg(long, default_value_t = 60.0)]
         seconds: f64,
-        /// Also sends this many MiB to the server's test sink on the first speaker's
-        /// connection, starting at a quarter of the duration.
-        #[arg(long)]
-        bulk_mib: Option<u64>,
         /// Channel id.
         #[arg(long, default_value_t = 1)]
         channel: u64,
@@ -126,23 +119,93 @@ enum Command {
 /// The connection settings, present unless `--list-devices`.
 struct Connection<'a> {
     server: &'a str,
-    name: &'a str,
-    dev_key: &'a str,
+    username: &'a str,
     fingerprint: Option<&'a str>,
 }
 
 impl Args {
     fn connection(&self) -> anyhow::Result<Connection<'_>> {
-        match (&self.server, &self.name, &self.dev_key) {
-            (Some(server), Some(name), Some(dev_key)) => Ok(Connection {
+        match (&self.server, &self.username) {
+            (Some(server), Some(username)) => Ok(Connection {
                 server,
-                name,
-                dev_key,
+                username,
                 fingerprint: self.fingerprint.as_deref(),
             }),
-            _ => bail!("--server, --name and --dev-key are required"),
+            _ => bail!("--server and --username are required"),
         }
     }
+}
+
+/// Device name stored with the session on the server.
+const DEVICE_NAME: &str = "vocal-cli";
+/// Environment variable holding the password.
+const PASSWORD_VAR: &str = "VOCAL_PASSWORD";
+
+/// The password from `VOCAL_PASSWORD`, or typed in the terminal without echo.
+fn password(username: &str) -> anyhow::Result<String> {
+    if let Some(password) = std::env::var(PASSWORD_VAR).ok().filter(|p| !p.is_empty()) {
+        return Ok(password);
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("no password: set {PASSWORD_VAR} or run in a terminal");
+    }
+    rpassword::prompt_password(format!("Password for {username}: "))
+        .context("cannot read the password")
+}
+
+fn password_credentials(username: &str) -> anyhow::Result<Credentials> {
+    Ok(Credentials::Password {
+        username: username.to_owned(),
+        password: password(username)?,
+        device_name: DEVICE_NAME.to_owned(),
+    })
+}
+
+/// Keeps or forgets the session token of this server and account.
+fn store_token(args: &Connection<'_>, token: Option<&[u8]>) {
+    let Some(path) = tokens::default_path() else {
+        return;
+    };
+    match tokens::store(&path, args.server, args.username, token) {
+        Ok(()) if token.is_some() => info!(path = %path.display(), "session token saved"),
+        Ok(()) => {}
+        Err(error) => warn!(%error, path = %path.display(), "cannot save the session token"),
+    }
+}
+
+/// The saved token if there is one, otherwise the password.
+fn saved_or_password(args: &Connection<'_>) -> anyhow::Result<(Credentials, bool)> {
+    let saved =
+        tokens::default_path().and_then(|path| tokens::lookup(&path, args.server, args.username));
+    match saved {
+        Some(token) => Ok((Credentials::Token(token), true)),
+        None => Ok((password_credentials(args.username)?, false)),
+    }
+}
+
+/// Connects with the saved token, or with the password when there is none or the server
+/// refuses it.
+async fn connect(
+    args: &Connection<'_>,
+    trust: ServerTrust,
+) -> anyhow::Result<(Client, mpsc::Receiver<ClientEvent>)> {
+    let options = |credentials| ConnectOptions {
+        server: args.server.to_owned(),
+        trust: trust.clone(),
+        credentials,
+    };
+    let (credentials, saved) = saved_or_password(args)?;
+    match Client::connect(options(credentials)).await {
+        Ok(connected) => return Ok(connected),
+        Err(ClientError::AuthFailed(_)) if saved => {
+            info!("the saved session was refused; logging in with the password");
+            store_token(args, None);
+        }
+        Err(error) => return Err(explain(error)),
+    }
+    Client::connect(options(password_credentials(args.username)?))
+        .await
+        .map_err(explain)
 }
 
 #[tokio::main]
@@ -178,18 +241,9 @@ async fn main() -> anyhow::Result<()> {
             clients,
             speakers,
             seconds,
-            bulk_mib,
             channel,
         }) => {
-            return run_bench(
-                &args.connection()?,
-                *clients,
-                *speakers,
-                *seconds,
-                *bulk_mib,
-                *channel,
-            )
-            .await;
+            return run_bench(&args.connection()?, *clients, *speakers, *seconds, *channel).await;
         }
         None => bail!("missing command: join or bench (see --help)"),
     };
@@ -215,37 +269,48 @@ async fn run_bench(
     clients: usize,
     speakers: usize,
     seconds: f64,
-    bulk_mib: Option<u64>,
     channel: u64,
 ) -> anyhow::Result<()> {
     let duration = Duration::try_from_secs_f64(seconds)
         .ok()
         .filter(|d| !d.is_zero())
         .context("--seconds: expected a positive duration")?;
-    let bulk_bytes = bulk_mib
-        .map(|mib| mib.checked_mul(1 << 20).context("--bulk-mib: too large"))
-        .transpose()?;
     let (trust, _) = trust(connection)?;
-    let report = bench::run(bench::BenchOptions {
+    let options = |credentials| bench::BenchOptions {
         connect: ConnectOptions {
             server: connection.server.to_owned(),
-            trust,
-            dev_key: connection.dev_key.to_owned(),
-            display_name: connection.name.to_owned(),
+            trust: trust.clone(),
+            credentials,
         },
         clients,
         speakers,
         duration,
         channel,
-        bulk_bytes,
-    })
-    .await
+    };
+    let (credentials, saved) = saved_or_password(connection)?;
+    let report = match bench::run(options(credentials)).await {
+        Err(e) if saved && is_auth_failure(&e) => {
+            info!("the saved session was refused; logging in with the password");
+            store_token(connection, None);
+            bench::run(options(password_credentials(connection.username)?)).await
+        }
+        other => other,
+    }
     .map_err(|e| match e.downcast::<ClientError>() {
         Ok(error) => explain(error),
         Err(e) => e,
     })?;
+    if let Some(token) = &report.issued_token {
+        store_token(connection, Some(token));
+    }
     print!("{report}");
     Ok(())
+}
+
+fn is_auth_failure(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .any(|e| matches!(e.downcast_ref(), Some(ClientError::AuthFailed(_))))
 }
 
 /// The device list, defaults marked with `*`.
@@ -342,14 +407,7 @@ async fn join(
         ServerTrust::Fingerprint(fp) => Some(fp),
         ServerTrust::WebPki { .. } => None,
     };
-    let (client, mut events) = Client::connect(ConnectOptions {
-        server: args.server.to_owned(),
-        trust,
-        dev_key: args.dev_key.to_owned(),
-        display_name: args.name.to_owned(),
-    })
-    .await
-    .map_err(explain)?;
+    let (client, mut events) = connect(args, trust).await?;
     if let (true, Some(fp), Some(path)) = (remember, pinned, known_servers::default_path()) {
         match known_servers::remember(&path, args.server, &fp) {
             Ok(()) => info!(path = %path.display(), "fingerprint remembered"),
@@ -432,6 +490,7 @@ async fn join(
                 Some(ClientEvent::State(state)) => {
                     info!(members = state.members.len(), "server state");
                 }
+                Some(ClientEvent::TokenIssued(token)) => store_token(args, Some(&token)),
                 Some(ClientEvent::Reconnecting) => warn!("connection lost, reconnecting"),
                 Some(ClientEvent::Reconnected) => info!("reconnected"),
                 Some(ClientEvent::Disconnected(error)) => break Err(explain(error)),
@@ -484,10 +543,8 @@ mod tests {
             "vocal-cli",
             "--server",
             "vocal.example.org:4433",
-            "--name",
+            "--username",
             "alice",
-            "--dev-key",
-            "k",
             "--fingerprint",
             &"ab".repeat(32),
             "join",
@@ -524,10 +581,8 @@ mod tests {
             "vocal-cli",
             "--server",
             "vocal.example.org:4433",
-            "--name",
+            "--username",
             "a",
-            "--dev-key",
-            "k",
             "join",
             "Voice",
             "--input-device",
@@ -560,10 +615,8 @@ mod tests {
             "vocal-cli",
             "--server",
             "s:1",
-            "--name",
+            "--username",
             "a",
-            "--dev-key",
-            "k",
             "join",
             "1",
             "--input",
@@ -621,10 +674,8 @@ mod tests {
             "vocal-cli",
             "--server",
             "vocal.example.org:4433",
-            "--name",
+            "--username",
             "a",
-            "--dev-key",
-            "k",
             "--fingerprint",
             "1234",
             "join",
@@ -640,27 +691,24 @@ mod tests {
             "vocal-cli",
             "--server",
             "192.0.2.10:4433",
-            "--name",
+            "--username",
             "b",
-            "--dev-key",
-            "k",
             "bench",
-            "--bulk-mib",
-            "25",
+            "--channel",
+            "2",
         ])
         .unwrap();
         let Some(Command::Bench {
             clients,
             speakers,
             seconds,
-            bulk_mib,
             channel,
         }) = args.command
         else {
             panic!("expected bench");
         };
         assert_eq!((clients, speakers, seconds), (10, 3, 60.0));
-        assert_eq!((bulk_mib, channel), (Some(25), 1));
+        assert_eq!(channel, 2);
     }
 
     #[test]
