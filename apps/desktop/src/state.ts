@@ -1,0 +1,116 @@
+// What the interface shows, built from the event stream. Pure functions, tested with Vitest.
+import type { Channel, Member, UiEvent } from "./api";
+
+export type Connection = "connected" | "reconnecting" | "disconnected";
+
+export interface ViewState {
+  sessionId: number | null;
+  channels: Channel[];
+  members: Map<number, Member>;
+  /** Remote sessions currently speaking. */
+  speaking: Set<number>;
+  /** The own microphone, from the voice activity detector. */
+  localSpeaking: boolean;
+  levelDb: number;
+  connection: Connection;
+  /** Last problem worth showing, if any. */
+  notice: string | null;
+}
+
+export const initialState: ViewState = {
+  sessionId: null,
+  channels: [],
+  members: new Map(),
+  speaking: new Set(),
+  localSpeaking: false,
+  levelDb: -100,
+  connection: "disconnected",
+  notice: null,
+};
+
+export function reduce(state: ViewState, event: UiEvent): ViewState {
+  switch (event.type) {
+    case "state":
+      return {
+        ...state,
+        sessionId: event.sessionId ?? state.sessionId,
+        channels: event.channels,
+        members: new Map(event.members.filter((m) => m.connected).map((m) => [m.sessionId, m])),
+        speaking: new Set(),
+        connection: "connected",
+        notice: null,
+      };
+    case "member": {
+      const members = new Map(state.members);
+      const speaking = new Set(state.speaking);
+      if (event.member.connected) {
+        members.set(event.member.sessionId, event.member);
+      } else {
+        members.delete(event.member.sessionId);
+        speaking.delete(event.member.sessionId);
+      }
+      return { ...state, members, speaking };
+    }
+    case "speaking": {
+      const speaking = new Set(state.speaking);
+      if (event.active) {
+        speaking.add(event.sessionId);
+      } else {
+        speaking.delete(event.sessionId);
+      }
+      return { ...state, speaking };
+    }
+    case "localActivity":
+      return { ...state, localSpeaking: event.speaking, levelDb: event.levelDb };
+    case "reconnecting":
+      return { ...state, connection: "reconnecting", speaking: new Set() };
+    case "reconnected":
+      return { ...state, connection: "connected", sessionId: event.sessionId ?? state.sessionId };
+    case "disconnected":
+      return { ...initialState, notice: event.reason };
+    case "audioUnavailable":
+      return { ...state, notice: `No sound: ${event.reason}.` };
+  }
+}
+
+/** Whether a member shows as speaking. The own session follows the local microphone. */
+export function isSpeaking(state: ViewState, sessionId: number): boolean {
+  if (sessionId === state.sessionId) {
+    const me = state.members.get(sessionId);
+    return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted;
+  }
+  return state.speaking.has(sessionId);
+}
+
+export interface TreeNode {
+  channel: Channel;
+  members: Member[];
+  children: TreeNode[];
+}
+
+const byPosition = (a: Channel, b: Channel) =>
+  a.position - b.position || a.name.localeCompare(b.name);
+const byName = (a: Member, b: Member) =>
+  a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" });
+
+/** Channels nested by parent, with the members in each; a missing parent puts it at the top. */
+export function buildTree(channels: Channel[], members: Iterable<Member>): TreeNode[] {
+  const nodes = new Map<number, TreeNode>();
+  for (const channel of [...channels].sort(byPosition)) {
+    nodes.set(channel.id, { channel, members: [], children: [] });
+  }
+  for (const member of members) {
+    nodes.get(member.channelId)?.members.push(member);
+  }
+  const roots: TreeNode[] = [];
+  for (const node of nodes.values()) {
+    node.members.sort(byName);
+    const parent = nodes.get(node.channel.parentId);
+    if (parent && parent !== node) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  }
+  return roots;
+}
