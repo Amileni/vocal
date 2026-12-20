@@ -15,7 +15,7 @@ input { font: inherit; padding: 0.4rem; border: 1px solid #c7cbe0; border-radius
 .login { display: flex; flex-direction: column; gap: 0.8rem; width: min(26rem, 90vw); background: #fff; padding: 1.5rem; border-radius: 10px; }
 .login label { display: flex; flex-direction: column; gap: 0.25rem; }
 .login h1 { margin: 0; color: var(--accent); }
-.notice { background: #fff4e5; border: 1px solid #f5c26b; padding: 0.5rem; border-radius: 6px; margin: 0.5rem 0; }
+.notice { overflow-wrap: anywhere; background: #fff4e5; border: 1px solid #f5c26b; padding: 0.5rem; border-radius: 6px; margin: 0.5rem 0; }
 .app header { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 1rem; background: #fff; border-bottom: 1px solid #dde1ee; }
 .app .notice { margin: 0.5rem 1rem; }
 .who { font-weight: 600; }
@@ -48,3 +48,4 @@ select { max-width: 100%; min-width: 0; font: inherit; padding: 0.3rem; border-r
 .settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
 .invite-url { width: 100%; box-sizing: border-box; }
 .update { display: flex; align-items: center; gap: 0.6rem; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 0.5rem 0.8rem; }
+.notice.warning { border-left: 4px solid #b45309; padding-left: 0.5rem; }
