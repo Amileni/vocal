@@ -2,8 +2,10 @@
 
 **Goal:** the friends switch over. Every channel has a text chat, readable without joining
 voice, end-to-end encrypted: messages, edits, deletions, replies, mentions, unread counts,
-images (animated GIFs included) and files, with themes. A member who was away gets everything back; a new device gets the history
-back with the recovery phrase; the database alone reveals no message; a backup restores.
+images (animated GIFs included) and files, typing indicator, drafts, mention notifications
+and themes; the application keeps running in the background. A member who was away gets
+everything back; a new device gets the history back with the recovery phrase; the database
+alone reveals no message; a backup restores.
 
 **Architecture:** the server is the MLS delivery service. It stores ciphertext, orders
 events with a global `seq`, tracks each channel's MLS group from its public handshake
@@ -27,10 +29,11 @@ approved.
 - New libraries (checked on 2026-12-20, all pass the `deny.toml` license list): `openmls`
   0.9 (stable line, not the 0.10 release candidates), `openmls_rust_crypto` 0.6,
   `openmls_traits` 0.6 (MIT); `ed25519-dalek` 2 (BSD-3-Clause); `bip39` 3 (CC0-1.0); `hkdf`
-  0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1 (MIT OR Apache-2.0); `infer` 0.22
-  (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14 (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG,
-  GIF and WebP features only); npm `react-markdown` (MIT). Each is justified again in the PR
-  that adds it.
+  0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1
+  (MIT OR Apache-2.0); `infer` 0.22 (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14
+  (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG, GIF and WebP features
+  only); `tauri-plugin-notification` 2 and `tauri-plugin-autostart` 2 (MIT OR Apache-2.0);
+  npm `react-markdown` (MIT). Each is justified again in the PR that adds it.
 - `openmls_sqlite_storage` is not used: it pins `rusqlite` 0.37, and two bundled SQLite
   copies cannot link beside our `rusqlite` 0.44 (decision D4).
 - Protocol changes are additive; `PROTOCOL_VERSION` stays 1 (decision D1).
@@ -81,7 +84,9 @@ message and a body ciphertext; server-visible metadata stays in clear (`reply_to
 group info, key backups and read state take fields 200 to 249 (decision D1). The encrypted
 payload (`MessageContent`: text, attachments with their keys, names, types and sizes) is
 defined in `vocal.proto` under a comment saying the server never sees it.
-`ErrorCode` gains `CONFLICT = 9`. `HelloOk` gains `history_id` (decision D12).
+`Typing { channel_id }` (client, field 35) and `TypingEvent { channel_id, user_id }`
+(server, field 35) carry the typing indicator (decision D17). `ErrorCode` gains
+`CONFLICT = 9`. `HelloOk` gains `history_id` (decision D12).
 
 Specs: decisions D2 to D7, D12 and D13 written into `03`, `05` and `06`; `key_packages`
 dropped from the schema; `devices`, `mls_groups`, `mls_public_state`, `read_state` and
@@ -122,6 +127,9 @@ impl ChatStore {
 - [ ] `live_events_reach_online_viewers_only`, the author's other sessions included.
 - [ ] `mentions_and_reply_to_are_stored_in_clear`; `reply_to` must be in the same channel.
 - [ ] `read_state_is_shared_between_sessions` (`MarkRead`, pushed to the user's other sessions).
+- [ ] `typing_reaches_other_viewers_only`: needs `SEND_MESSAGES`, relayed at once to the
+      channel's other online viewers, never stored, never an event with a `seq`; more than
+      one per channel every 2 s from a session is dropped.
 - [ ] `granted_access_does_not_replay_old_seq`; `revoked_access_stops_events`.
 - [ ] Control-message rate limit (30/s) covers the new messages.
 
@@ -344,6 +352,22 @@ and decrypts, then checks the type again.
       links open in the system browser after a confirmation.
 - [ ] Edit and delete own messages; delete others' with `MANAGE_MESSAGES`.
 - [ ] Unread counts and mention counts in the channel tree; read when the chat is visible.
+- [ ] Typing indicator under the message list ("Alice is typing…", "Alice and Bob are
+      typing…", "Several people are typing…"): sent at most every 3 s while the composer
+      changes, shown for 5 s after the last one, cleared when that member's message arrives
+      (decision D17).
+- [ ] Drafts: the composer's text and reply target are kept per channel when switching
+      channels and across restarts, in the encrypted local store (never in `settings.json`),
+      and erased once sent.
+- [ ] Windows notification when a message mentions the user and the window is not focused
+      or another channel is open. Checked first on Windows: if clicks on a toast reach the
+      application, a click opens that channel; if not (the plugin reports actions on mobile
+      only), a click brings vocal to the front and, when the window gains the focus within
+      a minute of a notification, the channel of the latest notification opens. Setting
+      "Notify on: mentions (default) / all messages / nothing"; the notification names the
+      author and the channel, and shows the text only if "Show message text in
+      notifications" is on (off by default, decision D18). No notification for the user's
+      own messages or during catch-up of old ones.
 - [ ] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
       thumbnail shows while the file loads); larger ones show the thumbnail and play when
       clicked (decision D15). GIFs play only while visible (paused out of view); a setting
@@ -353,7 +377,8 @@ and decrypts, then checks the type again.
       `vocal-media` protocol from Rust (decision D11); CSP gains only `img-src vocal-media:`.
 - [ ] Every new color is a theme variable of T3.12's list (`chat` group), so
       `no_raw_colors_outside_theme` stays green.
-- [ ] Vitest: message list from events, unread counters, markdown refuses HTML.
+- [ ] Vitest: message list from events, unread counters, markdown refuses HTML, typing
+      indicator expiry, draft kept across a channel switch.
 - [ ] Rust tests of the new commands against a real server.
 
 ## T3.10 Desktop: encryption screens
@@ -369,7 +394,7 @@ and decrypts, then checks the type again.
       channel with an unaccepted identity change until it is accepted.
 - [ ] Local store key in the Credential Manager (`keyring`), never in a
       file; memory only on other systems, as for tokens.
-- [ ] `docs/manual-tests.md`: M-11 to M-16 and P-02 (below) with status "to do".
+- [ ] `docs/manual-tests.md`: M-11 to M-17 and P-02 (below) with status "to do".
 
 ## T3.11 Backup and restore
 
@@ -420,12 +445,39 @@ Every color of the interface becomes a CSS variable with a documented name (deci
       an unknown key is refused; a missing color takes the base theme's value; a hand-edited
       `settings.json` with a bad color falls back to the base theme.
 
-## T3.13 Phase report
+## T3.13 Desktop: running in the background
 
-**Depends on:** T3.10, T3.11, T3.12. **Files:** `docs/phase-3-report.md`.
+**Depends on:** phase 2 (the notification click needs T3.9). **Files:**
+`apps/desktop/src-tauri/src/{tray,autostart}.rs`, `apps/desktop/src/settings/`.
+
+Like Discord, closing the window keeps vocal running: voice, push-to-talk, chat and
+notifications go on (decision D19).
+
+- [ ] An icon in the Windows notification area (Tauri's `tray-icon`): a click shows the
+      window; its menu has Open, Mute, Deafen and Quit; the icon shows a dot while a mention
+      is unread.
+- [ ] Closing the window hides it; setting "Close button: keep running in the background
+      (default) / quit". The first time it hides, a notification says vocal is still running.
+- [ ] Quit (tray menu, or the setting) leaves voice, disconnects cleanly and exits.
+- [ ] Everything that must work while hidden runs in Rust, not in the webview (WebView2
+      slows down or suspends the scripts of a hidden window): receiving chat events,
+      deciding that a message mentions the user, showing the notification and the tray dot.
+- [ ] Setting "Start with Windows" (off by default) with `tauri-plugin-autostart`; the
+      entry passes `--hidden`, so only that start stays in the notification area (a normal
+      launch shows the window), and it signs in with the saved token. The NSIS uninstaller
+      removes the `HKCU\...\Run` entry.
+- [ ] A second launch shows the running window (single instance, already in place since the
+      `vocal://` links).
+- [ ] Rust tests without a webview: close and quit logic (hide versus exit by setting); a
+      mention event produces a notification request and the tray dot; `--hidden` keeps the
+      window hidden; settings load and save of the new keys.
+
+## T3.14 Phase report
+
+**Depends on:** T3.10, T3.11, T3.12, T3.13. **Files:** `docs/phase-3-report.md`.
 
 - [ ] Relay p99 with 10 clients, 3 speaking, while one uploads 25 MiB, compared with phase 2.
-- [ ] Results of M-11 to M-16 and P-02 as reported; anything not run stays "to do".
+- [ ] Results of M-11 to M-17 and P-02 as reported; anything not run stays "to do".
 - [ ] The friends' switch-over: what was missing, what they asked for.
 
 ## Manual tests added in this phase
@@ -437,6 +489,9 @@ Every color of the interface becomes a CSS variable with a documented name (deci
 - M-15: a member offline for a day reconnects and gets everything back.
 - M-16: an animated GIF plays in the chat on both PCs; a theme exported on one PC and
   imported on the other looks the same; a hand-broken theme file is refused.
+- M-17: with the window closed (vocal in the notification area), voice and push-to-talk
+  keep working; a mention from another PC shows a Windows notification and its click opens
+  the channel; "Start with Windows" starts it hidden and signed in; the typing indicator appears and goes away.
 - P-02: P-01 again with a real 25 MiB upload over Wi-Fi, pacing at its default, then off.
 
 ## Decisions
@@ -459,7 +514,10 @@ Every color of the interface becomes a CSS variable with a documented name (deci
 | D14 | Local message cache | a `rusqlite` 0.44 file in the application data folder; each value encrypted with AES-256-GCM under a 32-byte key kept in the Credential Manager |
 | D15 | Animated GIFs | shown animated in the chat without opening them; GIFs are not re-encoded to WebP (`image` cannot write animated WebP), they are rewritten losslessly to drop metadata, with a first-frame WebP thumbnail for loading and for GIFs over 8 MiB |
 | D16 | Themes | built-in Dark, Light and High contrast; one or two accent colors; a full page for every color; JSON import and export with strict validation before applying; themes hold colors only (no fonts, images or CSS), so a shared theme file cannot run or load anything |
+| D17 | Typing indicator | an ephemeral control message relayed to the channel's online viewers, never stored; the server learns who types where and when, the same kind of metadata as message times |
+| D18 | Mention notifications | `tauri-plugin-notification` 2 (MIT OR Apache-2.0); the text stays out of notifications by default, because Windows keeps notifications in its notification center outside the encrypted store; the author and channel names stay there too, the same kind of metadata the server already sees; "nothing" leaves no trace |
+| D19 | Running in the background | closing the window hides it to the notification area by default, as Discord does; quitting is in the tray menu or chosen as the close button's action; "Start with Windows" is opt-in |
 
 **End of phase:** the four checks of the roadmap pass (absent member, new device with the
-phrase, database alone, restore), M-11 to M-16 and P-02 reported, and the friends use vocal
+phrase, database alone, restore), M-11 to M-17 and P-02 reported, and the friends use vocal
 instead of TeamSpeak.
