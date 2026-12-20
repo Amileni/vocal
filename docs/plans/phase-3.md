@@ -196,20 +196,20 @@ impl Device {
 Tests use an in-memory delivery service written in the test (orders commits, keeps the
 latest group info), not the real server.
 
-- [ ] `three_devices_exchange_messages`: create, two external joins, messages both ways.
-- [ ] `handshakes_are_public_messages`: a commit made by `Device` is parsed by an
+- [x] `three_devices_exchange_messages`: create, two external joins, messages both ways.
+- [x] `handshakes_are_public_messages`: a commit made by `Device` is parsed by an
       `openmls::PublicGroup` in the test; application messages are `PrivateMessage`.
-- [ ] `external_join_checks_the_pinned_identity`: the certificate is checked against the
+- [x] `external_join_checks_the_pinned_identity`: the certificate is checked against the
       identity key already pinned for that account, never a key given with the join.
-- [ ] `removed_device_cannot_decrypt_after_commit` (external-sender removal, then a commit).
-- [ ] `uncertified_member_is_refused`: a join whose credential is not certified by the
+- [x] `removed_device_cannot_decrypt_after_commit` (external-sender removal, then a commit).
+- [x] `uncertified_member_is_refused`: a join whose credential is not certified by the
       account's identity key makes `apply_handshake` fail and the channel shows a warning.
-- [ ] `identity_change_blocks_sending` until accepted.
-- [ ] `state_survives_reopen`: create, external join, removal, then close and reopen the
+- [x] `identity_change_blocks_sending` until accepted.
+- [x] `state_survives_reopen`: create, external join, removal, then close and reopen the
       store, keep decrypting.
-- [ ] `store_file_reveals_nothing`: known plaintext and keys absent from the file bytes;
+- [x] `store_file_reveals_nothing`: known plaintext and keys absent from the file bytes;
       wrong key → error, not garbage.
-- [ ] `losing_a_commit_race_recovers`: apply the winner's commit, commit again.
+- [x] `losing_a_commit_race_recovers`: apply the winner's commit, commit again.
 
 ## T3.5 Server: MLS delivery service, devices and key backups
 
