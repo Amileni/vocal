@@ -284,6 +284,12 @@ async fn form_redeem_answers_with_a_page() {
             .replace(':', "")
             .contains(&fingerprint)
     );
+    // A link that opens the application with everything but the password filled in.
+    let link = format!(
+        "vocal://connect?server={}&amp;username=alice&amp;fingerprint={fingerprint}",
+        server.local_addr()
+    );
+    assert!(response.body.contains(&link), "{}", response.body);
     server.shutdown().await;
 }
 

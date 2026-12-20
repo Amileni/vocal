@@ -107,9 +107,9 @@ pub(crate) fn account_created(
         "<li>Install the vocal application (ask the administrator for the download link).</li>"
             .to_owned()
     };
-    let fingerprint = fingerprint.map_or_else(String::new, |fp| {
+    let fingerprint_item = fingerprint.map_or_else(String::new, |fp| {
         format!(
-            "<li>Under \"Advanced\", paste this certificate fingerprint:<br><code>{}</code></li>",
+            "<li>Certificate fingerprint (under \"Advanced\"): <code>{}</code></li>",
             escape(fp)
         )
     });
@@ -119,14 +119,47 @@ pub(crate) fn account_created(
             r#"<h1>Your account <code>{user}</code> is ready</h1>
 <ol>
 {download}
-<li>In the application, type this server address:<br><code>{address}</code></li>
-{fingerprint}
-<li>Log in with your username and password.</li>
-</ol>"#,
+<li>Open the application with this server filled in, then type your password:<br><a class="button" href="{link}">Open in vocal</a></li>
+</ol>
+<p>If the button does nothing, type these in the application:</p>
+<ul>
+<li>Server address: <code>{address}</code></li>
+{fingerprint_item}
+<li>Your username and password.</li>
+</ul>"#,
             user = escape(username),
+            link = escape(&open_link(server_address, username, fingerprint)),
             address = escape(server_address),
         ),
     )
+}
+
+/// `vocal://connect?server=…&username=…[&fingerprint=…]`: opens the application with the
+/// sign-in form filled in. Never a password or a token: the link can stay in a history.
+pub(crate) fn open_link(server_address: &str, username: &str, fingerprint: Option<&str>) -> String {
+    let mut link = format!(
+        "vocal://connect?server={}&username={}",
+        query_value(server_address),
+        query_value(username)
+    );
+    if let Some(fingerprint) = fingerprint {
+        link.push_str("&fingerprint=");
+        link.push_str(&query_value(fingerprint));
+    }
+    link
+}
+
+/// Percent-encodes everything but unreserved characters and `:` (host:port).
+fn query_value(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~:".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// An error page with its explanation.
@@ -152,6 +185,18 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn open_links_encode_their_values() {
+        assert_eq!(
+            open_link("vocal.example.org:4433", "alice", None),
+            "vocal://connect?server=vocal.example.org:4433&username=alice"
+        );
+        assert_eq!(
+            open_link("[2001:db8::1]:4433", "a.b", Some("ab01")),
+            "vocal://connect?server=%5B2001:db8::1%5D:4433&username=a.b&fingerprint=ab01"
+        );
     }
 
     #[test]
