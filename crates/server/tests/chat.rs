@@ -339,6 +339,9 @@ async fn live_events_reach_online_viewers_only() {
     set_override(&server, LOBBY, carol_group, 0, VIEW_CHANNEL).await;
     add_group(&server, carol.user_id, carol_group).await;
     server.reload_permissions().await.unwrap();
+    for client in [&mut alice_phone, &mut bob, &mut carol] {
+        assert!(!sync(client, 0).await.has_more);
+    }
 
     let (seq, sent) = send(&mut alice, LOBBY, b"hi").await;
     let (bob_seq, bob_sees) = next_chat(&mut bob).await;
@@ -351,6 +354,44 @@ async fn live_events_reach_online_viewers_only() {
 }
 
 #[tokio::test]
+async fn live_events_start_once_the_session_has_caught_up() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    let store = ChatStore::new(server.db().clone());
+    for i in 0..600u32 {
+        let message = NewMessage {
+            channel_id: LOBBY,
+            mls_message: b"m".to_vec(),
+            ciphertext: i.to_be_bytes().to_vec(),
+            ..NewMessage::default()
+        };
+        store.send(alice.user_id, message).await.unwrap();
+    }
+    // Before any Sync, and while a Sync still has more, nothing is pushed live: the event
+    // comes in a later batch, in seq order.
+    send(&mut alice, LOBBY, b"before sync").await;
+    no_chat_event(&mut bob, Duration::from_millis(200)).await;
+    let first = sync(&mut bob, 0).await;
+    assert!(first.has_more);
+    let (pending_seq, _) = send(&mut alice, LOBBY, b"during sync").await;
+    no_chat_event(&mut bob, Duration::from_millis(200)).await;
+    let last = sync(&mut bob, first.last_seq).await;
+    assert!(!last.has_more);
+    assert_eq!(last.last_seq, pending_seq);
+    let seqs: Vec<u64> = [&first, &last]
+        .iter()
+        .flat_map(|b| b.events.iter().map(|e| e.seq))
+        .collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(seqs.len(), 602);
+    // Caught up: the next one is live.
+    let (seq, _) = send(&mut alice, LOBBY, b"live").await;
+    assert_eq!(next_chat(&mut bob).await.0, seq);
+}
+
+#[tokio::test]
 async fn mentions_and_reply_to_are_stored_in_clear() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
@@ -358,6 +399,7 @@ async fn mentions_and_reply_to_are_stored_in_clear() {
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     let (_, parent) = send(&mut alice, LOBBY, b"parent").await;
     let (_, other) = send(&mut alice, MUSIC, b"elsewhere").await;
+    sync(&mut bob, 0).await;
     let (alice_id, bob_id) = (alice.user_id, bob.user_id);
     let reply = move |reply_to: u64| {
         C::SendMessage(pb::SendMessage {

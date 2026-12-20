@@ -111,11 +111,21 @@ pub(super) async fn respond(
                 .await
                 .map(|event| shared.publish(session, request_id, event))
         }
-        In::Sync(sync) => shared
-            .chat
-            .events_after(user_id, sync.after_seq, access.visible())
-            .await
-            .map(|batch| Some(Out::SyncBatch(batch))),
+        In::Sync(sync) => {
+            // Under the chat lock: no event is written between this batch and the switch to
+            // live events, so the session misses none and gets none twice.
+            let _order = shared.chat_order.lock().await;
+            shared
+                .chat
+                .events_after(user_id, sync.after_seq, access.visible())
+                .await
+                .map(|batch| {
+                    if !batch.has_more {
+                        shared.set_live(session);
+                    }
+                    Some(Out::SyncBatch(batch))
+                })
+        }
         In::GetHistory(get) => {
             if access.can_see(get.channel_id) {
                 shared
@@ -184,8 +194,16 @@ impl Shared {
             .map(|m| (m.user_id, m.access.clone()))
     }
 
-    /// Queues a chat event for every session that can see its channel: the session that
-    /// made the change gets it as the reply to `request_id`, the others as an event.
+    /// From now on the session gets live chat events.
+    fn set_live(&self, session: u32) {
+        if let Some(member) = self.state().members.get_mut(&session) {
+            member.live = true;
+        }
+    }
+
+    /// Queues a chat event for every session that can see its channel and has caught up: the
+    /// session that made the change gets it as the reply to `request_id`, the others as an
+    /// event.
     /// Returns `None`: the reply is already queued.
     fn publish(&self, origin: u32, request_id: u64, event: pb::MessageEvent) -> Option<Out> {
         let channel = match &event.event {
@@ -196,7 +214,7 @@ impl Shared {
         for (&id, member) in &state.members {
             let request_id = if id == origin {
                 request_id
-            } else if member.access.can_see(channel) {
+            } else if member.live && member.access.can_see(channel) {
                 0
             } else {
                 continue;

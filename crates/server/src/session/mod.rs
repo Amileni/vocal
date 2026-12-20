@@ -97,6 +97,9 @@ struct Member {
     token_hash: [u8; 32],
     /// What the user may do, resolved at login and by `reload_permissions`.
     access: Access,
+    /// Set by the first `Sync` that returns `has_more = false`; live chat events go only to
+    /// sessions that have caught up, so that none arrives ahead of a batch.
+    live: bool,
 }
 
 impl State {
@@ -261,6 +264,7 @@ impl Shared {
             outbound,
             token_hash,
             access,
+            live: false,
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
