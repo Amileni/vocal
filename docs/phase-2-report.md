@@ -110,7 +110,7 @@ exclusive mode, and lower the 30 ms kept ahead of the speakers.
 
 | Test | Status | Note |
 | --- | --- | --- |
-| M-03 mouth-to-ear latency (N2) | partial | 170 ms, see below |
+| M-03 mouth-to-ear latency (N2) | partial | 170 ms, see above |
 | M-06 push-to-talk in a fullscreen game | to do | |
 | M-07 echo cancellation with loudspeakers | to do | processing was off ("All off") during the first use |
 | M-08 update N to N+1 | to do | needs two releases; the release workflow has not run yet (tag by the owner) |
