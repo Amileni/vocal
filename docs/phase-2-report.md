@@ -8,11 +8,11 @@ application that installs and updates itself (`docs/plans/phase-2.md`).
 | --- | --- | --- |
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.071 ms (10 clients, 3 speakers), 0.077 ms (100 streams) | met, same as phase 1 |
 | No loss in the relay bench | 0 lost out of 175,500 and 650,000 packets | met |
-| M-09: a friend goes from the invitation link to talking in under 5 minutes | not run yet | to do (owner) |
+| M-09: a friend goes from the invitation link to talking in under 5 minutes | under 5 minutes (owner) | met |
 | M-03 / N2: mouth-to-ear latency < 60 ms median | 170 ms with a wireless headset behind Sonar (TeamSpeak: 260 ms, same devices); software part 50 ms | partial: not met with these devices, wired headset to measure |
 
 The phase ends, as the plan says, once the owner reports M-09 under 5 minutes and M-03 under
-60 ms; M-03 gave 170 ms with a wireless headset (below).
+60 ms. M-09 is met; M-03 gave 170 ms with a wireless headset (below).
 
 ## What phase 2 delivered
 
@@ -114,7 +114,7 @@ exclusive mode, and lower the 30 ms kept ahead of the speakers.
 | M-06 push-to-talk in a fullscreen game | to do | |
 | M-07 echo cancellation with loudspeakers | to do | processing was off ("All off") during the first use |
 | M-08 update N to N+1 | to do | needs two releases; the release workflow has not run yet (tag by the owner) |
-| M-09 friend onboarding < 5 min | to do | the first use above covers the path, but was not a friend's first time and was not timed |
+| M-09 friend onboarding < 5 min | done | under 5 minutes; copying the fingerprint was the awkward step (not needed with a public certificate) |
 
 Phase 1 tests still open: M-01 (second Windows PC), M-02 partial, M-04, M-05, D-01 restart and
 stop times (`docs/manual-tests.md`).
