@@ -2,9 +2,10 @@
 
 **Goal:** the friends switch over. Every channel has a text chat, readable without joining
 voice, end-to-end encrypted: messages, edits, deletions, replies, mentions, unread counts,
-images (animated GIFs included) and files, typing indicator, drafts, mention
-notifications and themes; the application keeps running in the background. A member who was away gets everything back; a new device gets the history
-back with the recovery phrase; the database alone reveals no message; a backup restores.
+images (animated GIFs included) and files, typing indicator, drafts, mention notifications
+and themes; the application keeps running in the background. A member who was away gets
+everything back; a new device gets the history back with the recovery phrase; the database
+alone reveals no message; a backup restores.
 
 **Architecture:** the server is the MLS delivery service. It stores ciphertext, orders
 events with a global `seq`, tracks each channel's MLS group from its public handshake
@@ -28,11 +29,11 @@ approved.
 - New libraries (checked on 2026-12-20, all pass the `deny.toml` license list): `openmls`
   0.9 (stable line, not the 0.10 release candidates), `openmls_rust_crypto` 0.6,
   `openmls_traits` 0.6 (MIT); `ed25519-dalek` 2 (BSD-3-Clause); `bip39` 3 (CC0-1.0); `hkdf`
-  0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1 (MIT OR Apache-2.0); `infer` 0.22
-  (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14 (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG,
-  GIF and WebP features only); `tauri-plugin-notification` 2 and `tauri-plugin-autostart` 2 (MIT OR Apache-2.0); npm
-`react-markdown` (MIT). Each is justified again in the PR
-  that adds it.
+  0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1
+  (MIT OR Apache-2.0); `infer` 0.22 (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14
+  (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG, GIF and WebP features
+  only); `tauri-plugin-notification` 2 and `tauri-plugin-autostart` 2 (MIT OR Apache-2.0);
+  npm `react-markdown` (MIT). Each is justified again in the PR that adds it.
 - `openmls_sqlite_storage` is not used: it pins `rusqlite` 0.37, and two bundled SQLite
   copies cannot link beside our `rusqlite` 0.44 (decision D4).
 - Protocol changes are additive; `PROTOCOL_VERSION` stays 1 (decision D1).
@@ -84,7 +85,8 @@ group info, key backups and read state take fields 200 to 249 (decision D1). The
 payload (`MessageContent`: text, attachments with their keys, names, types and sizes) is
 defined in `vocal.proto` under a comment saying the server never sees it.
 `Typing { channel_id }` (client, field 35) and `TypingEvent { channel_id, user_id }`
-(server, field 35) carry the typing indicator (decision D17). `ErrorCode` gains `CONFLICT = 9`. `HelloOk` gains `history_id` (decision D12).
+(server, field 35) carry the typing indicator (decision D17). `ErrorCode` gains
+`CONFLICT = 9`. `HelloOk` gains `history_id` (decision D12).
 
 Specs: decisions D2 to D7, D12 and D13 written into `03`, `05` and `06`; `key_packages`
 dropped from the schema; `devices`, `mls_groups`, `mls_public_state`, `read_state` and
@@ -358,11 +360,14 @@ and decrypts, then checks the type again.
       channels and across restarts, in the encrypted local store (never in `settings.json`),
       and erased once sent.
 - [ ] Windows notification when a message mentions the user and the window is not focused
-      or another channel is open; a click opens that channel. Setting "Notify on: mentions
-      (default) / all messages / nothing"; the notification names the author and the channel,
-      and shows the text only if "Show message text in notifications" is on (off by default,
-      decision D18). No notification for the user's own messages or during catch-up of old
-      ones.
+      or another channel is open. Checked first on Windows: if clicks on a toast reach the
+      application, a click opens that channel; if not (the plugin reports actions on mobile
+      only), a click brings vocal to the front and, when the window gains the focus within
+      a minute of a notification, the channel of the latest notification opens. Setting
+      "Notify on: mentions (default) / all messages / nothing"; the notification names the
+      author and the channel, and shows the text only if "Show message text in
+      notifications" is on (off by default, decision D18). No notification for the user's
+      own messages or during catch-up of old ones.
 - [ ] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
       thumbnail shows while the file loads); larger ones show the thumbnail and play when
       clicked (decision D15). GIFs play only while visible (paused out of view); a setting
@@ -504,7 +509,7 @@ notifications go on (decision D19).
 | D15 | Animated GIFs | shown animated in the chat without opening them; GIFs are not re-encoded to WebP (`image` cannot write animated WebP), they are rewritten losslessly to drop metadata, with a first-frame WebP thumbnail for loading and for GIFs over 8 MiB |
 | D16 | Themes | built-in Dark, Light and High contrast; one or two accent colors; a full page for every color; JSON import and export with strict validation before applying; themes hold colors only (no fonts, images or CSS), so a shared theme file cannot run or load anything |
 | D17 | Typing indicator | an ephemeral control message relayed to the channel's online viewers, never stored; the server learns who types where and when, the same kind of metadata as message times |
-| D18 | Mention notifications | `tauri-plugin-notification` 2 (MIT OR Apache-2.0); the text stays out of notifications by default, because Windows keeps notifications in its notification center outside the encrypted store |
+| D18 | Mention notifications | `tauri-plugin-notification` 2 (MIT OR Apache-2.0); the text stays out of notifications by default, because Windows keeps notifications in its notification center outside the encrypted store; the author and channel names stay there too, the same kind of metadata the server already sees; "nothing" leaves no trace |
 | D19 | Running in the background | closing the window hides it to the notification area by default, as Discord does; quitting is in the tray menu or chosen as the close button's action; "Start with Windows" is opt-in |
 
 **End of phase:** the four checks of the roadmap pass (absent member, new device with the
