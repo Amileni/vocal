@@ -3,8 +3,10 @@
 pub mod accounts;
 pub mod auth;
 pub mod channels;
+pub mod chat;
 mod config;
 pub mod db;
+mod events;
 mod http;
 pub mod invites;
 pub mod limits;
@@ -111,10 +113,12 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
     );
 
     let channel_list = db.call(|conn| channels::list(conn)).await?;
+    let history_id = db.call(|conn| events::history_id(conn)).await?;
     let shared = Arc::new(session::Shared::new(
         db.clone(),
         base_url,
         channel_list,
+        history_id,
         options,
     ));
 
