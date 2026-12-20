@@ -214,6 +214,20 @@ fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), CommandError> {
     result.map_err(|e| CommandError::Failed(format!("cannot change the start with Windows: {e}")))
 }
 
+/// Makes the "Start with Windows" entry match the setting, which is the reference: an
+/// earlier failure, a cleaner or the Startup tab of the Task Manager may have changed it.
+fn sync_autostart(app: &AppHandle, wanted: bool) {
+    match app.autolaunch().is_enabled() {
+        Ok(enabled) if enabled == wanted => {}
+        Ok(_) => {
+            if let Err(error) = set_autostart(app, wanted) {
+                tracing::warn!(%error, "cannot match the start with Windows to the setting");
+            }
+        }
+        Err(error) => tracing::info!(%error, "cannot read the start with Windows entry"),
+    }
+}
+
 /// The full state, for a window shown after events it may have missed.
 #[tauri::command]
 fn current_view(core: State<'_, Arc<Core>>) -> Option<UiEvent> {
@@ -337,6 +351,7 @@ pub fn run() -> tauri::Result<()> {
             app.manage(watcher);
             app.manage(core.clone());
             tray::create(app.handle())?;
+            sync_autostart(app.handle(), core.settings().start_with_windows);
             let launch = Launch::from_args(std::env::args());
             if launch.shows_window() {
                 tray::show_main(app.handle());

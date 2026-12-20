@@ -277,17 +277,19 @@ mod tests {
     }
 
     #[test]
-    fn uninstaller_removes_the_start_with_windows_entry() {
+    fn uninstaller_removes_the_start_with_windows_entry_but_updates_keep_it() {
         let nsis = &config()["bundle"]["windows"]["nsis"];
         assert_eq!(nsis["installerHooks"], "./windows/hooks.nsh");
         let hooks = include_str!("../windows/hooks.nsh");
         assert!(hooks.contains("!macro NSIS_HOOK_POSTUNINSTALL"), "{hooks}");
+        // Updates run the uninstaller with /UPDATE: the entry must survive them. Tauri's
+        // template deletes the Run value itself outside updates.
+        assert!(hooks.contains("${If} $UpdateMode <> 1"), "{hooks}");
         assert!(
-            hooks.contains(
-                r#"DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "vocal""#
-            ),
-            "{hooks}"
+            !hooks.contains(r#"CurrentVersion\Run" "vocal""#),
+            "the Run value must not be deleted here: {hooks}"
         );
+        assert!(hooks.contains(r#"StartupApproved\Run" "vocal""#), "{hooks}");
         assert_eq!(AUTOSTART_NAME, "vocal");
     }
 
