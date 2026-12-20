@@ -11,14 +11,21 @@ user_groups(user_id, group_id, PRIMARY KEY (user_id, group_id))
 channels(id, parent_id, name, position, profile)
 channel_overrides(channel_id, group_id, allow INTEGER, deny INTEGER,
                   PRIMARY KEY (channel_id, group_id))
-messages(id, channel_id, author_id, body, reply_to, created_at, edited_at, deleted_at)
-files(id, blake3 UNIQUE, size, mime, width, height, created_at)
+messages(id, channel_id, author_id, ciphertext, reply_to, mentions, created_at, edited_at,
+         deleted_at)
+mls_groups(channel_id PRIMARY KEY, epoch)
+mls_handshakes(channel_id, epoch, message, created_at, PRIMARY KEY (channel_id, epoch))
+devices(id, user_id, signature_key UNIQUE, certificate, created_at, revoked_at)
+key_packages(id, device_id, key_package, created_at)
+identity_keys(user_id PRIMARY KEY, public_key, changed_at)
+key_backups(user_id, message_id, encrypted_key, PRIMARY KEY (user_id, message_id))
+files(id, blake3 UNIQUE, size, created_at)
 message_files(message_id, file_id, name)
 events(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel_id, message_id, kind, created_at)
 audit_log(id, actor_id, action, target, created_at)
 ```
 
-Dates in Unix milliseconds. A deleted message keeps its row with `body` emptied; its files that
+Dates in Unix milliseconds. A deleted message keeps its row with `ciphertext` emptied; its files that
 are no longer referenced are erased.
 
 The schema allows several groups per user from phase 2 on.
