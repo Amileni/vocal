@@ -69,6 +69,9 @@ global to the server. The client keeps the last applied `seq` and sends `Sync { 
 after authentication. The server replies in batches of 500 (`has_more`), filtered by current
 permissions, then pushes live events.
 
+Message events carry ciphertext only (`06-security.md`); MLS handshake messages of a channel
+are events too, so a client applies them in order before the messages of the next epoch.
+
 Newly granted access to a channel does not replay old `seq` values: the client then loads the
 history with `GetHistory`. Revoked access removes the channel from the local cache.
 
