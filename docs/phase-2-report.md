@@ -9,10 +9,10 @@ application that installs and updates itself (`docs/plans/phase-2.md`).
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.071 ms (10 clients, 3 speakers), 0.077 ms (100 streams) | met, same as phase 1 |
 | No loss in the relay bench | 0 lost out of 175,500 and 650,000 packets | met |
 | M-09: a friend goes from the invitation link to talking in under 5 minutes | not run yet | to do (owner) |
-| M-03 / N2: mouth-to-ear latency < 60 ms median | not run yet | to do (owner) |
+| M-03 / N2: mouth-to-ear latency < 60 ms median | 170 ms with a wireless headset behind Sonar (TeamSpeak: 260 ms, same devices); software part 50 ms | partial: not met with these devices, wired headset to measure |
 
 The phase ends, as the plan says, once the owner reports M-09 under 5 minutes and M-03 under
-60 ms.
+60 ms; M-03 gave 170 ms with a wireless headset (below).
 
 ## What phase 2 delivered
 
@@ -85,11 +85,32 @@ Also worth knowing for an installation: the server's HTTP port (8080 by default)
 used by another service on the machine, and with the host network of `compose.yml` the server
 then stops at startup with `cannot listen on 127.0.0.1:8080`; `http_listen` takes another port.
 
+## Mouth-to-ear latency (M-03)
+
+The owner measured it on December 20 with one Windows PC: the application sent (processing
+off, shared mode, wired microphone), `vocal-cli` received on the same PC through the server on
+the LAN and played on a wireless Corsair headset behind SteelSeries Sonar, and a phone recorded
+each clap and its echo from the headset. The echo times come from the recordings' envelopes
+(1 ms resolution), not by ear.
+
+| Application | Claps | Median | Range |
+| --- | --- | --- | --- |
+| vocal | 14 | 170 ms | 167 to 190 ms |
+| TeamSpeak, same devices | 13 (10 clear echoes) | 260 ms | 254 to 266 ms |
+
+A new test, `software_latency` (`crates/client-core/tests/pipeline.rs`), sends clicks from a
+real-time capture ring through a server to a real-time playback ring: **50 ms**, steady (about
+20 ms of jitter buffer target and 30 ms kept ahead of the speakers, plus Opus). The rest of the
+170 ms is in the devices: Windows' shared-mode buffers, Sonar and the wireless headset, which
+TeamSpeak pays as well. So vocal is about 90 ms faster than TeamSpeak here, but the 60 ms
+target is not met with this headset. Next: measure with a wired headset without Sonar and in
+exclusive mode, and lower the 30 ms kept ahead of the speakers.
+
 ## Manual tests
 
 | Test | Status | Note |
 | --- | --- | --- |
-| M-03 mouth-to-ear latency (N2) | to do | needs two PCs on the same network; the owner has one Windows PC, the Linux PC's microphone is faulty |
+| M-03 mouth-to-ear latency (N2) | partial | 170 ms, see below |
 | M-06 push-to-talk in a fullscreen game | to do | |
 | M-07 echo cancellation with loudspeakers | to do | processing was off ("All off") during the first use |
 | M-08 update N to N+1 | to do | needs two releases; the release workflow has not run yet (tag by the owner) |

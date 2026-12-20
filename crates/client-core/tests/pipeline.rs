@@ -783,4 +783,8 @@ async fn software_latency() {
         heard.len()
     );
     assert!(delays.len() + 1 >= sent.len(), "clicks lost");
+    // About 50 ms here (20 ms jitter buffer target, 30 ms kept ahead of the speakers, Opus);
+    // the bound leaves room for a slow CI machine.
+    let median = delays[delays.len() / 2];
+    assert!(median < 100.0, "software latency {median:.1} ms");
 }
