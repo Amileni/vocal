@@ -23,8 +23,21 @@ export function App() {
       dispatch(event);
       if (event.type === "disconnected") {
         setConnected(false);
+      } else if (event.type === "state") {
+        // Also signed in by the start with Windows, without the form.
+        setConnected(true);
       }
     });
+    // Signed in before this page listened (start in the background): take the state now.
+    api.currentView().then(
+      (view) => {
+        if (view) {
+          dispatch(view);
+          setConnected(true);
+        }
+      },
+      () => {},
+    );
     return () => {
       void unlisten.then((stop) => stop());
     };

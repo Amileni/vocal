@@ -14,9 +14,11 @@ use vocal_client_core::{
 };
 use vocal_protocol::pb;
 
+use crate::background::{self, Attention, TrayAction};
 use crate::ptt::{Binding, Watched};
 use crate::settings::{AudioSettings, PersonVolume, Settings};
 use crate::tokens::TokenStore;
+use crate::view::View;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -230,6 +232,10 @@ pub struct Core {
     ptt_pressed: std::sync::atomic::AtomicBool,
     /// The push-to-talk binding the watcher follows.
     ptt: Arc<Watched>,
+    /// What the interface shows, for a window shown later and the notification area menu.
+    view: Arc<Mutex<View>>,
+    /// Unread mentions (the dot of the notification area icon).
+    attention: Attention,
 }
 
 /// Where the token of an account on a server is kept.
@@ -251,6 +257,12 @@ impl Core {
             .unwrap_or_default();
         let ptt = Arc::new(Watched::default());
         ptt.set(binding(&settings));
+        let view = Arc::new(Mutex::new(View::default()));
+        let follow = view.clone();
+        let emit: Emit = Arc::new(move |event| {
+            lock(&follow).apply(&event);
+            emit(event);
+        });
         Self {
             tokens,
             audio,
@@ -261,6 +273,51 @@ impl Core {
             settings_path,
             ptt_pressed: std::sync::atomic::AtomicBool::new(false),
             ptt,
+            view,
+            attention: Attention::default(),
+        }
+    }
+
+    /// The full state the interface should show, or `None` when signed out.
+    pub fn current_view(&self) -> Option<UiEvent> {
+        lock(&self.view).snapshot()
+    }
+
+    /// The user's own `(muted, deafened)`, when signed in.
+    pub fn own_voice(&self) -> Option<(bool, bool)> {
+        lock(&self.view).own_voice()
+    }
+
+    /// The notice "vocal is still running" was shown: never again.
+    pub fn background_notice_shown(&self) {
+        let mut settings = lock(&self.settings);
+        settings.background_notice_shown = true;
+        self.save(&settings);
+    }
+
+    pub fn attention(&self) -> &Attention {
+        &self.attention
+    }
+
+    /// Signs in with the last server, username and fingerprint and the saved token: the start
+    /// from Windows, without a window (decision D19).
+    pub async fn sign_in_saved(&self) -> Result<u32, CommandError> {
+        let saved = self.settings();
+        self.connect(ConnectRequest {
+            server: saved.server,
+            username: saved.username,
+            password: String::new(),
+            fingerprint: saved.fingerprint,
+        })
+        .await
+    }
+
+    /// Mute or Deafen from the notification area menu; other actions do nothing here.
+    pub async fn tray_action(&self, action: TrayAction) -> Result<(), CommandError> {
+        let (muted, deafened) = self.own_voice().ok_or(CommandError::NotConnected)?;
+        match background::toggled(action, muted, deafened) {
+            Some((muted, deafened)) => self.set_voice_state(muted, deafened).await,
+            None => Ok(()),
         }
     }
 
@@ -472,6 +529,7 @@ impl Core {
         };
         lock(&self.current).take();
         live.task.abort();
+        lock(&self.view).clear();
         stop_pipeline(&live.shared);
         match Arc::try_unwrap(live.client) {
             Ok(client) => client.close().await,

@@ -4,16 +4,23 @@
 //! one event stream, [`EVENT`].
 
 mod about;
+pub mod background;
 mod commands;
 pub mod links;
 pub mod ptt;
 pub mod settings;
 mod tokens;
+mod tray;
 mod updates;
+mod view;
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_notification::NotificationExt as _;
+
+use background::{CloseOutcome, Launch};
 
 use settings::{AudioSettings, PersonVolume, Settings};
 
@@ -157,10 +164,7 @@ fn open_links<'a>(app: &AppHandle, urls: impl IntoIterator<Item = &'a str>) {
         pending.put(link);
         let _ = app.emit(links::EVENT, ());
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
+    tray::show_main(app);
 }
 
 #[tauri::command]
@@ -186,10 +190,68 @@ async fn blocking<T: Send + 'static>(
 
 #[tauri::command]
 async fn update_settings(
+    app: AppHandle,
     core: State<'_, Arc<Core>>,
     settings: Settings,
 ) -> Result<(), CommandError> {
-    blocking(core.inner(), move |core| core.update_settings(settings)).await
+    let start_with_windows = settings.start_with_windows;
+    let before = core.settings().start_with_windows;
+    blocking(core.inner(), move |core| core.update_settings(settings)).await?;
+    if start_with_windows != before {
+        set_autostart(&app, start_with_windows)?;
+    }
+    Ok(())
+}
+
+/// Adds or removes the "Start with Windows" entry, which passes `--hidden`.
+fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), CommandError> {
+    let launcher = app.autolaunch();
+    let result = if enabled {
+        launcher.enable()
+    } else {
+        launcher.disable()
+    };
+    result.map_err(|e| CommandError::Failed(format!("cannot change the start with Windows: {e}")))
+}
+
+/// The full state, for a window shown after events it may have missed.
+#[tauri::command]
+fn current_view(core: State<'_, Arc<Core>>) -> Option<UiEvent> {
+    core.current_view()
+}
+
+/// The unread mentions were seen: the dot of the notification area icon goes away.
+#[tauri::command]
+fn mentions_read(app: AppHandle, core: State<'_, Arc<Core>>) {
+    core.attention().clear();
+    tray::refresh_dot(&app);
+}
+
+/// What the close button does (decision D19).
+fn on_close_requested(window: &tauri::Window, api: &tauri::CloseRequestApi) {
+    let app = window.app_handle();
+    let Some(core) = app.try_state::<Arc<Core>>() else {
+        return;
+    };
+    api.prevent_close();
+    match background::on_close(&core.settings()) {
+        CloseOutcome::Quit => tray::quit(app),
+        CloseOutcome::Hide { notify } => {
+            let _ = window.hide();
+            if notify {
+                let shown = app
+                    .notification()
+                    .builder()
+                    .title("vocal is still running")
+                    .body("It stays in the notification area. Use Quit in its menu to close it.")
+                    .show();
+                if let Err(error) = shown {
+                    tracing::info!(%error, "cannot show the notification");
+                }
+                core.background_notice_shown();
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -218,13 +280,22 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
     .map_err(|e| CommandError::Failed(e.to_string()))?
 }
 
-/// Starts the application; returns when its window is closed.
+/// Starts the application; returns when it quits.
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         // First: a second start (a `vocal://` link while running) goes to this instance.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A second launch shows the running window, with or without a link.
+            tray::show_main(app);
             open_links(app, args.iter().map(String::as_str));
         }))
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .app_name(background::AUTOSTART_NAME)
+                .args([background::HIDDEN_ARG])
+                .build(),
+        )
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -264,8 +335,25 @@ pub fn run() -> tauri::Result<()> {
                 target.set_ptt(p)
             })?;
             app.manage(watcher);
-            app.manage(core);
+            app.manage(core.clone());
+            tray::create(app.handle())?;
+            let launch = Launch::from_args(std::env::args());
+            if launch.shows_window() {
+                tray::show_main(app.handle());
+            }
+            if launch.signs_in() {
+                tauri::async_runtime::spawn(async move {
+                    if let Err(error) = core.sign_in_saved().await {
+                        tracing::info!(%error, "no sign-in at start");
+                    }
+                });
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                on_close_requested(window, api);
+            }
         })
         .invoke_handler(tauri::generate_handler![
             connect,
@@ -282,7 +370,9 @@ pub fn run() -> tauri::Result<()> {
             update_settings,
             set_volume,
             list_devices,
-            capture_ptt_key
+            capture_ptt_key,
+            current_view,
+            mentions_read
         ])
         .run(tauri::generate_context!())
 }
