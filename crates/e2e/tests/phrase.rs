@@ -62,7 +62,7 @@ fn hex(bytes: &[u8]) -> String {
 fn derivation_known_answer() {
     // The derivation must never change silently: a change would lock every account out of
     // its history. These values were computed once with this implementation.
-    let secrets = RecoveryPhrase::parse(FIXED).unwrap().derive();
+    let secrets = RecoveryPhrase::parse(FIXED).unwrap().derive().unwrap();
     assert_eq!(hex(&secrets.identity.public_key()), IDENTITY_PUBLIC);
     assert_eq!(
         hex(secrets.backup_key.fingerprint().as_slice()),
@@ -73,7 +73,7 @@ fn derivation_known_answer() {
 #[test]
 fn secrets_do_not_print() {
     let phrase = RecoveryPhrase::parse(FIXED).unwrap();
-    let secrets = phrase.derive();
+    let secrets = phrase.derive().unwrap();
     let printed = format!("{phrase:?} {secrets:?}");
     assert!(!printed.contains("abandon"), "{printed}");
     assert!(!printed.contains("amount"), "{printed}");

@@ -15,4 +15,6 @@ pub enum E2eError {
     TooLarge,
     #[error("the operating system's random generator failed")]
     Random,
+    #[error("key derivation failed")]
+    Derivation,
 }
