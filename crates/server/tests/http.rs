@@ -317,6 +317,27 @@ async fn first_admin_file_created_once() {
     server.shutdown().await;
 }
 
+/// A kept link follows a changed `public_url` (the first start often has the example one).
+#[tokio::test]
+async fn kept_first_admin_link_uses_the_current_public_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = vocal_server::db::Db::open(&dir.path().join("vocal.db")).unwrap();
+    invites::ensure_first_admin(&db, dir.path(), "https://vocal.example.org")
+        .await
+        .unwrap();
+    let path = invites::first_admin_path(dir.path());
+    let first = std::fs::read_to_string(&path).unwrap();
+    let (_, token) = first.trim().rsplit_once("/invite/").unwrap();
+
+    invites::ensure_first_admin(&db, dir.path(), "http://192.0.2.10:8090")
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap().trim(),
+        format!("http://192.0.2.10:8090/invite/{token}")
+    );
+}
+
 #[tokio::test]
 async fn regenerated_first_admin_link_revokes_the_old_one() {
     let dir = tempfile::tempdir().unwrap();

@@ -66,7 +66,7 @@ writes a single-use invitation link into `data_dir/first-admin.url` (readable by
 only) and logs only that path. Read it (`sudo cat /var/lib/vocal/first-admin.url`, or
 `/opt/vocal/data/first-admin.url` with Docker), open the link, choose a username and a
 password: the account is an administrator and the file disappears. A restart before that keeps
-the same link; an unused link expires after 7 days and a new one is written at the next start.
+the same link, rewritten with the current `public_url`; an unused link expires after 7 days and a new one is written at the next start.
 
 **Inviting a friend:** an administrator (or anyone with the *Manage users* permission) creates
 a link from the application; each link creates one Member account and expires after 7 days.
