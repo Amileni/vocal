@@ -12,6 +12,9 @@ publish.workspace = true
 prost.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+protox.workspace = true
+
 [build-dependencies]
 prost-build.workspace = true
 protox.workspace = true
