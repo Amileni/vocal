@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { api, errorText, type DeviceLists, type Settings, type Transmit } from "../api";
 import { keyLabel, meterPercent, withProcessing } from "../settings";
+import { ThemeSettings } from "../theme/ThemeSettings";
+import { loadSavedTheme } from "../theme/model";
 
 type Props = {
   /** Live microphone level and voice activity, from the event stream. */
@@ -201,6 +203,11 @@ export function SettingsDialog({ levelDb, speaking, profile, onClose }: Props) {
           ))}
           {profile && <p>Channel profile: {profile}</p>}
         </fieldset>
+
+        <ThemeSettings
+          theme={loadSavedTheme(settings.theme).theme}
+          onSave={(theme) => apply({ ...settings, theme })}
+        />
 
         <button onClick={onClose}>Close</button>
       </div>

@@ -89,6 +89,8 @@ export type Settings = {
   };
   /** Per server, then per user id (as a string key). */
   volumes: Record<string, Record<string, PersonVolume>>;
+  /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
+  theme?: unknown;
   /** Keys from newer versions, kept as they are. */
   [unknown: string]: unknown;
 };
