@@ -47,3 +47,4 @@ select { font: inherit; padding: 0.3rem; border-radius: 6px; border: 1px solid #
 .menu label { display: flex; flex-direction: column; gap: 0.25rem; }
 .settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
 .invite-url { width: 100%; box-sizing: border-box; }
+.update { display: flex; align-items: center; gap: 0.6rem; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 0.5rem 0.8rem; }

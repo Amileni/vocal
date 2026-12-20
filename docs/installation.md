@@ -1,4 +1,4 @@
-# Installing the server
+# Installing vocal
 
 `vocal-server` runs as a standalone binary or in Docker, with the same binary and the same
 configuration file ([`config.example.toml`](../config.example.toml)). Both modes are described
@@ -68,11 +68,35 @@ only) and logs only that path. Read it (`sudo cat /var/lib/vocal/first-admin.url
 password: the account is an administrator and the file disappears. A restart before that keeps
 the same link; an unused link expires after 7 days and a new one is written at the next start.
 
-**Inviting a friend:** an administrator (or anyone with the *Manage users* permission) creates
-a link from the application; each link creates one Member account and expires after 7 days.
-The friend opens it, chooses a username and a password, downloads the application and types
-the server address shown on the page; with a self-signed certificate the page also shows the
-fingerprint to compare.
+**Inviting a friend:** an administrator (or anyone with the *Manage users* permission) clicks
+**Invite** in the application, next to the server name, then **Copy** and sends the link. Each
+link creates one Member account and expires after 7 days. The friend opens it, chooses a
+username and a password, downloads the application and types the server address shown on the
+page; with a self-signed certificate the page also shows the fingerprint to compare.
+
+## Installing the application (Windows)
+
+Download `vocal-setup-x86_64-windows.exe` from the latest release (the invitation page's
+download button leads there) and run it. It installs for the current user only, without
+administrator rights, in `%LOCALAPPDATA%\vocal`, and downloads Microsoft WebView2 if Windows
+does not have it yet (Windows 10 and 11 usually do).
+
+The installer is not signed with a code-signing certificate yet, so **Microsoft Defender
+SmartScreen** may show "Windows protected your PC": click **More info**, check that the
+application is `vocal-setup-x86_64-windows.exe`, then **Run anyway**. Compare the file with
+`SHA256SUMS` from the same release if in doubt (`Get-FileHash vocal-setup-x86_64-windows.exe`
+in PowerShell).
+
+On the sign-in screen, type the server address from the invitation page with its port
+(`vocal.example.org:4433`), the fingerprint if the page shows one, the username and the
+password. The application remembers the server and the sign-in (in the Windows Credential
+Manager, never the password).
+
+**Updates:** at each start the application checks the latest release. When a newer version is
+signed with the project's key, a banner offers it: **Install and restart** downloads it,
+checks its signature and restarts the new version; settings and the sign-in are kept. **Later**
+hides the banner until the next start. Uninstall from Windows Settings > Apps; settings stay in
+`%APPDATA%\io.github.amileni.vocal`.
 
 ## Channels
 

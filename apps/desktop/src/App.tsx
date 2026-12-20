@@ -6,6 +6,7 @@ import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { initialState, reduce } from "./state";
 
 export function App() {
@@ -38,6 +39,7 @@ export function App() {
   if (!connected) {
     return (
       <main className="login-page">
+        <UpdateBanner />
         <Login notice={state.notice} onConnected={() => setConnected(true)} />
         <button className="link" onClick={() => setShowAbout(true)}>
           About vocal
