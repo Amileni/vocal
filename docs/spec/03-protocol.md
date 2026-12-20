@@ -148,7 +148,9 @@ of accounts, so the server also checks credentials itself:
   device, registered and not revoked, so a revoked device key cannot come back.
 - Other commits: the sender's leaf is the session's device.
 - `CreateGroup`: the group's only leaf is the session's device and the group carries the
-  server's external sender. Handshakes are MLS public messages and the server tracks each group with an
+  server's external sender.
+
+Handshakes are MLS public messages and the server tracks each group with an
 `openmls` `PublicGroup`; it checks that a commit applies to the current epoch, includes every
 pending proposal, and that the group info sent with it matches the epoch and tree it creates.
 Two commits on one epoch: the first wins, the second gets `CONFLICT`, applies the winner's
