@@ -11,6 +11,13 @@ Before each phase, detail `docs/plans/phase-N.md` in the format of phase 1.
 | 6 Bots | bots are MLS members of their channels with their own device; incoming webhooks (shown as not end-to-end encrypted), token API, Rust SDK, "/" commands, own identity and permissions, rate limits | a sample bot in a separate container answers a command |
 | 7 Plugins | client plugins in a WebAssembly sandbox: audio stages (capture and playback chains) and interface panels; declared permissions, installed per user; server plugins considered after | a sample audio plugin and a sample panel load without changing the application |
 
+## Ideas kept for later
+
+- Emoji reactions on messages, in a later features phase.
+- History search, done by the client on its decrypted local cache (the server cannot search
+  end-to-end encrypted messages).
+- Pinned messages per channel.
+
 ## Open questions before the phase concerned
 
 - Phase 2: final name, icon, update signing keys.
