@@ -34,7 +34,9 @@ below; the addresses are examples (`vocal.example.org`, `192.0.2.10`).
 
 ## Reverse proxy, first administrator and invitations
 
-The HTTP listener (`http_listen`, `127.0.0.1:8080` by default) serves the invitation pages. Put
+The HTTP listener (`http_listen`, `127.0.0.1:8080` by default) serves the invitation pages. If
+another service already uses that port (Docker's host network shares the machine's ports), the
+server stops at startup with `cannot listen on 127.0.0.1:8080`: pick a free port. Put
 it behind the reverse proxy that already terminates HTTPS on the machine, for example with
 Nginx:
 
