@@ -130,14 +130,15 @@ async fn install_update(
     updates::install(&app, &pending).await
 }
 
-/// The `vocal://` link the application was opened with, once.
+/// The `vocal://` link the application was opened with, once, compared with the last sign-in
+/// now: at startup the link arrives before the settings are loaded.
 #[tauri::command]
-fn take_open_link(pending: State<'_, links::Pending>) -> Option<links::LinkOutcome> {
-    pending
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
+fn take_open_link(
+    core: State<'_, Arc<Core>>,
+    pending: State<'_, links::Pending>,
+) -> Option<links::LinkOutcome> {
+    let saved = core.settings();
+    pending.take(&saved.server, &saved.fingerprint)
 }
 
 /// Hands the first valid `vocal://connect` link of `urls` to the sign-in form.
@@ -145,25 +146,16 @@ fn open_links<'a>(app: &AppHandle, urls: impl IntoIterator<Item = &'a str>) {
     let Some(link) = urls.into_iter().find_map(links::parse) else {
         return;
     };
-    match (
-        app.try_state::<Arc<Core>>(),
-        app.try_state::<links::Pending>(),
-    ) {
-        // Signed in: the sign-in form is not shown, and a link kept for later would fill it
-        // hours later without context.
-        (Some(core), _) if core.is_connected() => {
-            tracing::info!("vocal:// link ignored: already signed in");
-        }
-        (core, Some(pending)) => {
-            let saved = core.map(|core| core.settings()).unwrap_or_default();
-            let outcome = links::check(link, &saved.server, &saved.fingerprint);
-            *pending
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
-            let _ = app.emit(links::EVENT, ());
-        }
-        (_, None) => {}
+    let connected = app
+        .try_state::<Arc<Core>>()
+        .is_some_and(|core| core.is_connected());
+    if connected {
+        // The sign-in form is not shown, and a link kept for later would fill it hours later
+        // without context.
+        tracing::info!("vocal:// link ignored: already signed in");
+    } else if let Some(pending) = app.try_state::<links::Pending>() {
+        pending.put(link);
+        let _ = app.emit(links::EVENT, ());
     }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();

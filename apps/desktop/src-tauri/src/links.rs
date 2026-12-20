@@ -3,7 +3,7 @@
 //! A link never signs in by itself and never carries a password or a token; the user still
 //! types the password and presses "Connect".
 
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use serde::Serialize;
 use vocal_client_core::parse_fingerprint;
@@ -55,7 +55,24 @@ pub fn check(link: OpenLink, saved_server: &str, saved_fingerprint: &str) -> Lin
 
 /// The link the application was opened with, until the sign-in form takes it.
 #[derive(Default)]
-pub struct Pending(pub Mutex<Option<LinkOutcome>>);
+pub struct Pending(Mutex<Option<OpenLink>>);
+
+impl Pending {
+    /// Keeps `link`, replacing an earlier one not taken yet.
+    pub fn put(&self, link: OpenLink) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(link);
+    }
+
+    /// The kept link, once, checked against the last sign-in as it is now.
+    pub fn take(&self, saved_server: &str, saved_fingerprint: &str) -> Option<LinkOutcome> {
+        let link = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        Some(check(link, saved_server, saved_fingerprint))
+    }
+}
 
 /// Reads a `vocal://connect` link; `None` for anything else or any malformed value.
 pub fn parse(link: &str) -> Option<OpenLink> {
@@ -243,6 +260,22 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// At startup the link arrives before the settings are read: it is checked when taken.
+    #[test]
+    fn a_kept_link_is_checked_when_taken() {
+        let pending = Pending::default();
+        pending.put(link("vocal.example.org:4433", &"ab".repeat(32)));
+        assert!(matches!(
+            pending.take("vocal.example.org:4433", FP),
+            Some(LinkOutcome::Refused { .. })
+        ));
+        assert_eq!(
+            pending.take("vocal.example.org:4433", FP),
+            None,
+            "taken once"
+        );
     }
 
     #[test]
