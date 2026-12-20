@@ -6,7 +6,10 @@
 proto/vocal.proto        control protocol contract
 crates/protocol          generated types, frames, voice header (no I/O)
 crates/audio             codec, jitter buffer, capture and playback backends
-crates/client-core       QUIC connection, session, voice pipeline (no UI)
+crates/e2e               end-to-end encryption (phase 3): identity, recovery phrase,
+                         MLS groups, content encryption, encrypted local store (no I/O
+                         besides the local store file)
+crates/client-core       QUIC connection, session, voice pipeline, chat (no UI)
 crates/cli               command-line client (vocal-cli), prototype and tests
 crates/server            vocal-server binary
 apps/desktop             Tauri 2 application (phase 2)
@@ -16,8 +19,10 @@ contrib/                 systemd service
 config.example.toml
 ```
 
-Dependency direction: `protocol` ← `audio` ← `client-core` ← (`cli`, `apps/desktop`).
-`server` depends only on `protocol`.
+Dependency direction: `protocol` ← `audio` ← `client-core` ← (`cli`, `apps/desktop`), and
+`protocol` ← `e2e` ← `client-core`. `server` depends on `protocol` and, for the public MLS
+group state of the delivery service, on `openmls` (phase 3); never on `e2e`, which holds
+client secrets.
 
 ## Required libraries
 
@@ -36,6 +41,12 @@ Dependency direction: `protocol` ← `audio` ← `client-core` ← (`cli`, `apps
 | Noise suppression (phase 2) | `nnnoiseless` | 0.5 |
 | UI (phase 2) | `tauri` 2 (not the 3 alpha), React + TypeScript interface | 2 |
 | Logs | `tracing` | 0.1 |
+| MLS (phase 3) | `openmls` (exact version pinned), `openmls_rust_crypto`, `openmls_traits` | 0.9 / 0.6 / 0.6 |
+| Identity signatures (phase 3) | `ed25519-dalek` | 2 |
+| Recovery phrase (phase 3) | `bip39` | 3 |
+| Content encryption (phase 3) | `aes-gcm`, `hkdf`, `zeroize` | 0.11 / 0.13 / 1 |
+| File hashes (phase 3) | `blake3` | 1 |
+| Images (phase 3, client) | `infer`, `img-parts`, `gif`, `image` (PNG, JPEG, GIF, WebP only) | 0.22 / 0.4 / 0.14 / 0.25 |
 
 Changing a required library needs an entry in `docs/decisions.md` and the owner's approval.
 

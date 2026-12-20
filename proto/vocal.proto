@@ -22,9 +22,24 @@ message ClientMessage {
     DeleteMessage delete_message = 32;
     Sync sync = 33;
     GetHistory get_history = 34;
+    Typing typing = 35;                 // ephemeral, never stored
     CreateInvite create_invite = 40;    // phase 2, needs MANAGE_USERS
+    // 200-249: end-to-end encryption and read state (phase 3).
+    RegisterIdentity register_identity = 200;
+    ResetIdentity reset_identity = 201;
+    RegisterDevice register_device = 202;
+    ListDevices list_devices = 203;
+    RevokeDevice revoke_device = 204;
+    GetIdentities get_identities = 205;
+    CreateGroup create_group = 206;
+    GetGroupInfo get_group_info = 207;
+    Commit commit = 208;
+    PutKeyBackups put_key_backups = 209;
+    MarkRead mark_read = 210;
+    GetReadState get_read_state = 211;
   }
-  // 40-99: administration (phase 4). 100+: bots (phase 6).
+  // 30-39: chat. 40-99: administration (phase 4). 100-199: bots (phase 6).
+  // 200-249: end-to-end encryption and read state (phase 3).
 }
 
 message ServerMessage {
@@ -37,15 +52,25 @@ message ServerMessage {
     VoiceState voice_state = 21;        // one member changed
     Pong pong = 23;
     Ok ok = 24;
-    MessageEvent message_event = 30;    // phase 3, live
+    MessageEvent message_event = 30;    // phase 3: live event, or the reply to Send/Edit/DeleteMessage
     SyncBatch sync_batch = 33;
     History history = 34;
+    TypingEvent typing_event = 35;      // relayed at once, never stored
     InviteCreated invite_created = 40;  // reply to CreateInvite
+    DeviceRegistered device_registered = 202;  // reply to RegisterDevice
+    DeviceList device_list = 203;       // reply to ListDevices
+    Identities identities = 205;        // reply to GetIdentities
+    GroupInfo group_info = 207;         // reply to GetGroupInfo
+    ReadState read_state = 210;         // reply to GetReadState; pushed to the user's other sessions after MarkRead
   }
 }
 
 message Hello { uint32 protocol_version = 1; string client_version = 2; }
-message HelloOk { uint32 protocol_version = 1; string server_version = 2; }
+message HelloOk {
+  uint32 protocol_version = 1;
+  string server_version = 2;
+  bytes history_id = 3;    // 16 random bytes; changes when a backup is restored (phase 3)
+}
 message PasswordAuth { string username = 1; string password = 2; string device_name = 3; }
 message TokenAuth { bytes token = 1; }
 message AuthOk {
@@ -53,6 +78,9 @@ message AuthOk {
   uint64 user_id = 2;
   bytes token = 3;         // only after PasswordAuth
   uint32 global_permissions = 4;
+  // Phase 3: the server's MLS external sender, TLS-encoded openmls `ExternalSender`
+  // (Ed25519 public key and basic credential "vocal-server"), put in every group.
+  bytes mls_external_sender = 5;
 }
 
 enum ErrorCode {
@@ -65,6 +93,7 @@ enum ErrorCode {
   ERROR_CODE_NOT_FOUND = 6;
   ERROR_CODE_TOO_LARGE = 7;
   ERROR_CODE_INTERNAL = 8;
+  ERROR_CODE_CONFLICT = 9;   // phase 3: stale MLS epoch or pending proposal, or an existing group or identity
 }
 message Error { ErrorCode code = 1; string message = 2; }
 
@@ -108,42 +137,191 @@ message Logout {}
 message CreateInvite {}
 message InviteCreated { string url = 1; int64 expires_at_ms = 2; }
 
-message Attachment {
-  uint64 file_id = 1;
-  string name = 2;
-  string mime = 3;
-  uint64 size = 4;
-  uint32 width = 5;
-  uint32 height = 6;
-}
+// Chat (phase 3). The server never receives a plaintext body, file name or file type:
+// messages carry an MLS application message and a ciphertext (`06-security.md`).
+// What stays in clear: channel, author, times, reply_to, mentions and file ids.
 message ChatMessage {
   uint64 id = 1;
   uint64 channel_id = 2;
   uint64 author_id = 3;
-  string body = 4;
-  uint64 reply_to = 5;
+  reserved 4, 9;
+  reserved "body", "attachments";
+  uint64 reply_to = 5;       // 0 = none; same channel
   int64 created_at_ms = 6;
-  int64 edited_at_ms = 7;
-  bool deleted = 8;
-  repeated Attachment attachments = 9;
+  int64 edited_at_ms = 7;    // 0 = never edited
+  bool deleted = 8;          // a deleted message keeps its id and loses mls_message and ciphertext
+  bytes mls_message = 10;    // MLS application message (PrivateMessage) holding a SealedContentKey
+  bytes ciphertext = 11;     // MessageContent encrypted with the content key (layout in 06-security.md)
+  repeated uint64 mentions = 12;  // mentioned user ids
+  repeated uint64 file_ids = 13;  // uploaded files the message refers to (thumbnails included)
+  bytes key_backup = 14;     // only in History: the requester's own backup of the content key
+  uint64 author_device_id = 15;
 }
 message SendMessage {
   uint64 channel_id = 1;
-  string body = 2;
+  reserved 2;
+  reserved "body";
   uint64 reply_to = 3;
-  repeated uint64 file_ids = 4;
+  repeated uint64 file_ids = 4;   // uploaded files the message refers to (thumbnails included)
+  bytes mls_message = 5;
+  bytes ciphertext = 6;
+  repeated uint64 mentions = 7;
 }
-message EditMessage { uint64 message_id = 1; string body = 2; }
+// Replaces mls_message, ciphertext and mentions; the files stay.
+message EditMessage {
+  uint64 message_id = 1;
+  reserved 2;
+  reserved "body";
+  bytes mls_message = 3;
+  bytes ciphertext = 4;
+  repeated uint64 mentions = 5;
+}
 message DeleteMessage { uint64 message_id = 1; }
-message MessageEvent { uint64 seq = 1; ChatMessage message = 2; }
+
+// One entry of the server's global event log, in seq order. Exactly one event is set.
+message MessageEvent {
+  uint64 seq = 1;
+  oneof event {
+    ChatMessage message = 2;         // created, edited or deleted
+    MlsHandshake handshake = 3;      // accepted commit, or a proposal of the server
+    IdentityChange identity_change = 4;
+  }
+}
+// An MLS handshake of a channel's group, as an MLS public message (decision D3).
+message MlsHandshake {
+  uint64 channel_id = 1;
+  uint64 epoch = 2;          // the epoch the message applies to
+  bytes message = 3;
+}
+// An account's identity key was replaced (ResetIdentity): clients warn and stop
+// encrypting to it until the user accepts the change.
+message IdentityChange { uint64 user_id = 1; bytes public_key = 2; int64 changed_at_ms = 3; }
+
 message Sync { uint64 after_seq = 1; }
 message SyncBatch { repeated MessageEvent events = 1; bool has_more = 2; uint64 last_seq = 3; }
 message GetHistory { uint64 channel_id = 1; uint64 before_message_id = 2; uint32 limit = 3; }
 message History { repeated ChatMessage messages = 1; bool has_more = 2; }
 
-// File streams (phase 3): a single framed message, then raw bytes.
-message UploadRequest { uint64 channel_id = 1; string name = 2; uint64 size = 3; bytes blake3 = 4; }
+// Typing indicator (decision D17): needs SEND_MESSAGES, relayed to the channel's other
+// online viewers, never stored, never an event with a seq.
+message Typing { uint64 channel_id = 1; }
+message TypingEvent { uint64 channel_id = 1; uint64 user_id = 2; }
+
+// Identities and devices (phase 3).
+// Ed25519 identity public key (32 bytes), derived from the recovery phrase. The first one
+// of an account is registered once; a different one needs ResetIdentity.
+message RegisterIdentity { bytes public_key = 1; }
+// Replaces the identity key: the account's other devices are revoked and every channel is
+// told with an IdentityChange event. The history of the old identity is lost.
+message ResetIdentity { bytes public_key = 1; }
+// Certificate of a device's MLS signature key by the account's identity key. It is the
+// identity of the device's MLS basic credential.
+message DeviceCertificate {
+  uint64 user_id = 1;
+  bytes device_key = 2;      // Ed25519 MLS signature public key, 32 bytes
+  // Ed25519 signature by the identity key of
+  // "vocal-device-certificate-v1" || user_id (u64 big-endian) || device_key.
+  bytes signature = 3;
+}
+// Sent after each sign-in: binds the device to the connection. A known certificate gives
+// back its existing id; a revoked one is refused.
+message RegisterDevice { bytes certificate = 1; string name = 2; }   // encoded DeviceCertificate
+message DeviceRegistered { uint64 device_id = 1; }
+message ListDevices {}
+message DeviceInfo {
+  uint64 device_id = 1;
+  string name = 2;
+  int64 created_at_ms = 3;
+  int64 revoked_at_ms = 4;   // 0 = active
+  bool current = 5;          // the device of this session
+}
+message DeviceList { repeated DeviceInfo devices = 1; }
+message RevokeDevice { uint64 device_id = 1; }    // own devices only
+message GetIdentities { repeated uint64 user_ids = 1; }
+message IdentityKey { uint64 user_id = 1; bytes public_key = 2; int64 changed_at_ms = 3; }
+message Identities { repeated IdentityKey identities = 1; }   // accounts without one are left out
+
+// MLS groups: one per text channel; the server is the delivery service (decisions D2, D3).
+// Creates the channel's group at epoch 0; CONFLICT if it exists.
+message CreateGroup { uint64 channel_id = 1; bytes group_info = 2; }
+message GetGroupInfo { uint64 channel_id = 1; }   // NOT_FOUND while the channel has no group
+// MLS group info with the ratchet tree extension, as the last commit left it.
+message GroupInfo { uint64 channel_id = 1; uint64 epoch = 2; bytes group_info = 3; }
+// A commit (an external commit to join included) on `epoch`, with the group info of the
+// epoch it creates. Reply Ok, or CONFLICT if the epoch is stale or the commit leaves out a
+// pending proposal; the accepted commit becomes an MlsHandshake event.
+message Commit { uint64 channel_id = 1; uint64 epoch = 2; bytes commit = 3; bytes group_info = 4; }
+
+// Key backups: a KeyBackupPayload sealed with the account's backup key (AES-256-GCM, the
+// message id and channel id as associated data, layout in 06-security.md). Replaced on each
+// upload for the same message id.
+message KeyBackup { uint64 message_id = 1; bytes encrypted_key = 2; }
+message PutKeyBackups { repeated KeyBackup backups = 1; }
+
+// Read state, shared by the sessions of an account (decision D13).
+message MarkRead { uint64 channel_id = 1; uint64 last_read_seq = 2; }
+message GetReadState {}
+message ChannelRead { uint64 channel_id = 1; uint64 last_read_seq = 2; }
+message ReadState { repeated ChannelRead channels = 1; }
+
+// File streams (phase 3): a single framed message, then raw bytes. Files are encrypted by
+// the sending client; the server knows neither their name nor their type.
+message UploadRequest {
+  uint64 channel_id = 1;
+  reserved 2;
+  reserved "name";
+  uint64 size = 3;
+  bytes blake3 = 4;          // of the encrypted bytes
+}
+// A file (or thumbnail) is one AES-256-GCM ciphertext under its own key, laid out like a
+// message ciphertext (06-security.md); the receiver decrypts it in memory and shows or writes
+// nothing before the tag is checked.
 message UploadAccepted {}
 message UploadDone { uint64 file_id = 1; }
-message DownloadRequest { uint64 file_id = 1; bool thumbnail = 2; }
-message DownloadHeader { uint64 size = 1; string mime = 2; }
+message DownloadRequest {
+  uint64 file_id = 1;
+  reserved 2;
+  reserved "thumbnail";      // a thumbnail is a file of its own
+}
+message DownloadHeader {
+  uint64 size = 1;
+  reserved 2;
+  reserved "mime";
+}
+
+// ---------------------------------------------------------------------------------------
+// Encrypted payloads. The server never sees these messages: they only travel encrypted.
+
+// Payload of the MLS application message of a chat message.
+message SealedContentKey {
+  bytes content_key = 1;     // 32 bytes, AES-256-GCM key of ChatMessage.ciphertext
+  bytes body_hash = 2;       // BLAKE3 of ChatMessage.ciphertext
+}
+// Plaintext of a KeyBackup: what the device learnt from the MLS application message, so a
+// device reading history from backups checks the author and the ciphertext without trusting
+// the server's clear metadata.
+message KeyBackupPayload {
+  bytes content_key = 1;
+  bytes body_hash = 2;
+  uint64 author_id = 3;      // user id of the MLS sender's certificate
+  bytes author_device_key = 4;    // device key of the MLS sender's certificate
+}
+// Plaintext of ChatMessage.ciphertext.
+message MessageContent {
+  string text = 1;           // Markdown, 4000 characters at most
+  repeated ContentAttachment attachments = 2;
+}
+message ContentAttachment {
+  uint64 file_id = 1;
+  bytes file_key = 2;        // AES-256-GCM key of the file
+  string name = 3;           // never used as a path
+  string mime = 4;           // detected from the bytes by the sender; checked again by the receiver
+  uint64 size = 5;           // plaintext size
+  uint32 width = 6;          // images only
+  uint32 height = 7;
+  uint64 thumbnail_file_id = 8;   // 0 = no thumbnail
+  bytes thumbnail_key = 9;
+  uint32 thumbnail_width = 10;
+  uint32 thumbnail_height = 11;
+  bool animated = 12;        // animated GIF (decision D15)
+}
