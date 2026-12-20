@@ -625,3 +625,162 @@ async fn failed_switch_keeps_the_old_devices() {
     alice.client.close().await;
     bob.client.close().await;
 }
+
+/// Clicks every `PERIOD`, written at real-time pace like a microphone; records when each
+/// click is written.
+struct ClickCapture {
+    sent: Arc<Mutex<Vec<Instant>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Reads like a speaker, 10 ms at a time in real time; records when each click is read.
+struct ClickSink {
+    heard: Arc<Mutex<Vec<Instant>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+const CLICK_PERIOD_TICKS: u32 = 50;
+const TICK: Duration = Duration::from_millis(10);
+
+fn wait_until(start: Instant, tick: u32) {
+    let due = start + TICK * tick;
+    if let Some(left) = due.checked_duration_since(Instant::now()) {
+        std::thread::sleep(left);
+    }
+}
+
+impl CaptureBackend for ClickCapture {
+    fn start(&mut self, channels: u16, mut sink: rtrb::Producer<f32>) -> Result<(), AudioError> {
+        let (sent, stop) = (self.sent.clone(), self.stop.clone());
+        self.thread = Some(std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut tick = 0u32;
+            while !stop.load(Ordering::Acquire) {
+                let click = tick % CLICK_PERIOD_TICKS == 10;
+                for i in 0..480 {
+                    // A 2 ms burst of a 1 kHz tone: survives Opus.
+                    let value = if click && i < 96 {
+                        0.8 * (i as f32 * std::f32::consts::TAU / 48.0).sin()
+                    } else {
+                        0.0
+                    };
+                    for _ in 0..channels {
+                        let _ = sink.push(value);
+                    }
+                }
+                if click {
+                    sent.lock().unwrap().push(Instant::now());
+                }
+                tick += 1;
+                wait_until(start, tick);
+            }
+        }));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+impl vocal_audio::PlaybackBackend for ClickSink {
+    fn start(&mut self, channels: u16, mut source: rtrb::Consumer<f32>) -> Result<(), AudioError> {
+        let (heard, stop) = (self.heard.clone(), self.stop.clone());
+        self.thread = Some(std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut tick = 0u32;
+            let mut loud_before = false;
+            while !stop.load(Ordering::Acquire) {
+                let mut loud = false;
+                for _ in 0..480 * usize::from(channels) {
+                    if source.pop().unwrap_or(0.0).abs() > 0.2 {
+                        loud = true;
+                    }
+                }
+                if loud && !loud_before {
+                    heard.lock().unwrap().push(Instant::now());
+                }
+                loud_before = loud;
+                tick += 1;
+                wait_until(start, tick);
+            }
+        }));
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// Time from a sample entering the talker's capture ring to the same sample leaving the
+/// listener's playback ring: the software part of mouth-to-ear latency (M-03), without the
+/// devices' own buffers.
+#[tokio::test(flavor = "multi_thread")]
+async fn software_latency() {
+    let server = TestServer::start().await;
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let heard: Arc<Mutex<Vec<Instant>>> = Arc::default();
+    let listener = Pipeline::start(
+        &bob.client,
+        PipelineOptions {
+            profile: AudioProfile::Voice,
+            playback: Some(Box::new(ClickSink {
+                heard: heard.clone(),
+                stop: Arc::default(),
+                thread: None,
+            })),
+            processing: off(),
+            ..PipelineOptions::default()
+        },
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    tokio::spawn(forward(bob.events.take().unwrap(), listener.input(), tx));
+    let sent: Arc<Mutex<Vec<Instant>>> = Arc::default();
+    let talker = Pipeline::start(
+        &alice.client,
+        PipelineOptions {
+            profile: AudioProfile::Voice,
+            capture: Some(Box::new(ClickCapture {
+                sent: sent.clone(),
+                stop: Arc::default(),
+                thread: None,
+            })),
+            transmit: TransmitMode::Continuous,
+            processing: off(),
+            ..PipelineOptions::default()
+        },
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    talker.stop();
+    listener.stop();
+    let sent = sent.lock().unwrap().clone();
+    let heard = heard.lock().unwrap().clone();
+    let mut delays: Vec<f64> = sent
+        .iter()
+        .filter_map(|s| {
+            heard
+                .iter()
+                .find(|h| **h > *s && **h - *s < Duration::from_millis(400))
+                .map(|h| (*h - *s).as_secs_f64() * 1000.0)
+        })
+        .collect();
+    delays.sort_by(f64::total_cmp);
+    eprintln!(
+        "sent {} heard {} delays ms {delays:.1?}",
+        sent.len(),
+        heard.len()
+    );
+    assert!(delays.len() + 1 >= sent.len(), "clicks lost");
+}
