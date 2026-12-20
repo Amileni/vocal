@@ -243,7 +243,7 @@ the `0x7F` sink.
       and `08`.
 - [x] `docs/installation.md`: installation with and without Docker.
 - [x] Report: N1 (server p99), loss and p99 with and without a transfer, on a machine named
-      generically. N2 stays "to be measured" until the owner has done M-03.
+      generically. N2 stays "to be measured" until M-03 has been done.
 
 **End of phase:** the owner reads the report. If voice degrades during a transfer, propose
 (without applying it) a second dedicated connection or an encrypted UDP transport.

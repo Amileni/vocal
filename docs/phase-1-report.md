@@ -6,8 +6,8 @@ through the server with `vocal-cli`, and N1 and N2 are measured (`docs/spec/01-p
 | Target | Result | Status |
 | --- | --- | --- |
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.062 ms (10 clients, 3 speakers), 0.155 ms (100 streams) | met |
-| Voice during a large transfer (phase 1 risk 2) | wired: no effect (p99 1.6 ms); Wi-Fi: p99 up to 170 ms, no loss | accepted by the owner (wired is the low-latency case) |
-| N2: mouth-to-ear latency < 60 ms median (fiber) | to be measured | waits for manual test M-03 (owner) |
+| Voice during a large transfer (phase 1 risk 2) | wired: no effect (p99 1.6 ms); Wi-Fi: p99 up to 170 ms, no loss | accepted (wired is the low-latency case) |
+| N2: mouth-to-ear latency < 60 ms median (fiber) | to be measured | waits for manual test M-03 |
 
 ## Machine and method
 
@@ -37,11 +37,11 @@ through the server with `vocal-cli`, and N1 and N2 are measured (`docs/spec/01-p
 
 The 25 MiB transfer took 0.06 s (395 MiB/s) over loopback.
 
-### Owner's run (P-01, partial), December 19, 2026
+### Real network run (P-01, partial), December 19, 2026
 
-Server in Docker (`docker/compose.yml`, host network) on the owner's Linux server; `vocal-cli`
+Server in Docker (`docker/compose.yml`, host network) on a Linux home server; `vocal-cli`
 (release build) on a Linux laptop on the same home network, so all ten clients share the
-laptop's link. Same command, 60 s each. A `vocal-cli join Voice` session of the owner stayed in
+laptop's link. Same command, 60 s each. Another `vocal-cli join Voice` session stayed in
 the channel during both runs, so each packet was relayed to one more client than counted (10
 instead of 9): about 10 % more traffic, which does not change the comparison.
 
@@ -70,7 +70,7 @@ instead of 9): about 10 % more traffic, which does not change the comparison.
   buffer). The bench gives one figure for all speakers, and in this run all clients share the
   laptop's link.
 
-### Second owner's run, with the split (December 19, 2026)
+### Second real network run, with the split (December 19, 2026)
 
 Same setup (laptop on Wi-Fi, server on a cable), `bench --bulk-mib 25`, no other session:
 
@@ -85,9 +85,9 @@ link (the laptop's Wi-Fi upload), not in the QUIC connection. A second QUIC conn
 files would not help here; pacing transfers below the link rate (case 3 below) is the fix to
 study.
 
-### Third owner's run, over a cable (December 19, 2026)
+### Third real network run, over a cable (December 19, 2026)
 
-Same command from the owner's Windows PC on the wired network (the transfer ran at
+Same command from a Windows PC on the wired network (the transfer ran at
 109.8 MiB/s, a gigabit link):
 
 | Voice | Expected | Lost | p50 | p99 | Max |
@@ -102,9 +102,9 @@ the Wi-Fi link's queue. The risk remains wherever the sender's link is the bottl
 and the upload of a home Internet connection, whose router buffers behave the same way. So
 pacing file transfers stays the recommendation for phase 3.
 
-### Owner's decision (December 19, 2026)
+### Decision (December 19, 2026)
 
-The owner accepts the result: the low-latency use case is a wired connection, where a transfer
+The result is accepted: the low-latency use case is a wired connection, where a transfer
 does not affect voice, and the Wi-Fi runs are not taken as representative. No change is
 planned for phase 2; the options below stay on record for phase 3, when file transfers arrive.
 
@@ -112,7 +112,7 @@ planned for phase 2; the options below stay on record for phase 3, when file tra
 
 1. **Measure first:** `vocal-cli bench --bulk-mib` now splits the voice sent during the
    transfer between the transfer's connection and the other speakers, which share the same
-   link. Run it again, ideally once over Wi-Fi and once over a cable: the owner's laptop was on
+   link. Run it again, ideally once over Wi-Fi and once over a cable: the laptop was on
    Wi-Fi (the server on a cable), where the radio's own queues are a likely cause.
 2. **If only that connection suffers:** move file transfers to a second, dedicated QUIC
    connection (or limit the share of the congestion window that file streams may use), so
@@ -125,9 +125,9 @@ planned for phase 2; the options below stay on record for phase 3, when file tra
 An encrypted UDP transport outside QUIC would only help in case 2, at a much higher cost than
 a second connection, so it is not proposed first.
 
-## Still to do by the owner
+## Still to do (manual tests)
 
 - M-03 (mouth-to-ear latency, gives N2) and the other hardware tests in
   [`manual-tests.md`](manual-tests.md).
-- P-01: done on the home network, over Wi-Fi and over a cable; result accepted by the owner.
+- P-01: done on the home network, over Wi-Fi and over a cable; result accepted.
 - D-01: install and connection done; restart and stop times still to check.

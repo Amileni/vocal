@@ -13,7 +13,7 @@ audio processing, push-to-talk and voice activity detection in `crates/audio` an
 
 **Specs:** `docs/spec/`, `proto/vocal.proto`. Read them along with this plan.
 
-**Starts after:** phase 1 complete (T1.9 and T1.10 merged, report read by the owner). If the
+**Starts after:** phase 1 complete (T1.9 and T1.10 merged, report read). If the
 report shows voice degrading during a transfer, the transport decision comes first and this
 plan is revised.
 
@@ -309,7 +309,7 @@ connections. CSP: `default-src 'self'`, no remote content.
 **Depends on:** T2.10. **Files:** `docs/phase-2-report.md`.
 
 - [x] Server relay p99 with 10 clients, 3 speaking, compared with phase 1.
-- [x] Results of M-03 (processing on and off), M-06 to M-09 as reported by the owner; anything
+- [x] Results of M-03 (processing on and off), M-06 to M-09 as reported; anything
       not run stays "to do".
 
 ## Manual tests added in this phase
@@ -321,7 +321,7 @@ connections. CSP: `default-src 'self'`, no remote content.
 
 ## Decisions
 
-D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
+D1 to D3 answered on 2026-12-18; D4 to D11 approved as proposed.
 
 | Id | Question | Proposal |
 | --- | --- | --- |
@@ -339,4 +339,4 @@ D1 to D3 answered by the owner on 2026-12-18; D4 to D11 approved as proposed.
 | D13 | Plugins (interface and audio processing, added by others later) | no plugin system in phase 2, but the audio processing is built as `AudioStage` chains and the interface keeps panels separate, so a later phase can load sandboxed (WebAssembly) plugins; phase 7 added to the roadmap |
 | D12 | Personal voice isolation (keep only the user's own voice, like Teams) | not in phase 2; evaluated after phase 2 as its own study (open models, licenses, latency, CPU) |
 
-**End of phase:** M-09 under 5 minutes and M-03 under 60 ms, as reported by the owner.
+**End of phase:** M-09 under 5 minutes and M-03 under 60 ms, as reported from the manual tests.
