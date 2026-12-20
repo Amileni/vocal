@@ -37,11 +37,11 @@ pub enum LinkOutcome {
 /// Compares `link` with the last sign-in (`settings.json`: server and fingerprint).
 pub fn check(link: OpenLink, saved_server: &str, saved_fingerprint: &str) -> LinkOutcome {
     let same_server = !saved_server.is_empty() && link.server.eq_ignore_ascii_case(saved_server);
+    // The saved value is what the user typed (colons, spaces, case): compare the bytes.
+    let saved = saved_fingerprint.trim();
     if same_server
-        && !saved_fingerprint.is_empty()
-        && !link
-            .fingerprint
-            .eq_ignore_ascii_case(saved_fingerprint.trim())
+        && !saved.is_empty()
+        && parse_fingerprint(saved) != parse_fingerprint(&link.fingerprint)
     {
         return LinkOutcome::Refused {
             server: link.server,
@@ -214,6 +214,24 @@ mod tests {
             ),
             LinkOutcome::Fill {
                 new_server: true,
+                ..
+            }
+        ));
+        // Saved as typed, with colons.
+        let colons = FP
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| std::str::from_utf8(pair).unwrap())
+            .collect::<Vec<_>>()
+            .join(":");
+        assert!(matches!(
+            check(
+                link("vocal.example.org:4433", FP),
+                "vocal.example.org:4433",
+                &colons
+            ),
+            LinkOutcome::Fill {
+                new_server: false,
                 ..
             }
         ));
