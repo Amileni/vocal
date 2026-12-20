@@ -14,6 +14,9 @@ use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
 /// File name inside the application data folder.
 pub const FILE_NAME: &str = "settings.json";
 
+/// Largest theme kept, as JSON (the interface refuses larger theme files too).
+pub const MAX_THEME_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Transmit {
@@ -140,6 +143,10 @@ pub struct Settings {
     pub audio: AudioSettings,
     /// Per server (`host:port`), then per user id.
     pub volumes: BTreeMap<String, BTreeMap<u64, PersonVolume>>,
+    /// Interface theme (decision D16), as the interface saved it. The interface checks it
+    /// when loaded, like an imported theme file; `null`: the default theme.
+    #[serde(skip_serializing_if = "Value::is_null")]
+    pub theme: Value,
     /// Keys this version does not know (written by a newer one): kept as they are.
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
@@ -157,6 +164,7 @@ impl Default for Settings {
             processing: Processing::default(),
             audio: AudioSettings::default(),
             volumes: BTreeMap::new(),
+            theme: Value::Null,
             unknown: Map::new(),
         }
     }
@@ -201,6 +209,9 @@ impl Settings {
             self.vad_threshold_db = ProcessingSettings::default().vad_threshold_db;
         }
         self.vad_threshold_db = self.vad_threshold_db.clamp(-90.0, 0.0);
+        if serde_json::to_string(&self.theme).map_or(true, |t| t.len() > MAX_THEME_BYTES) {
+            self.theme = Value::Null;
+        }
         for people in self.volumes.values_mut() {
             for person in people.values_mut() {
                 *person = person.clamped();
@@ -266,6 +277,44 @@ mod tests {
     }
 
     #[test]
+    fn theme_is_kept_through_save_and_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let theme = serde_json::json!({
+            "format": "vocal-theme",
+            "version": 1,
+            "name": "Mine",
+            "base": "light",
+            "colors": { "accent": "#ff8800" }
+        });
+        let settings = Settings {
+            theme: theme.clone(),
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(loaded.theme, theme);
+        assert!(loaded.unknown.is_empty());
+    }
+
+    #[test]
+    fn no_theme_is_not_written() {
+        let text = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(!text.contains("theme"), "{text}");
+    }
+
+    #[test]
+    fn oversized_theme_is_dropped() {
+        let big = "x".repeat(MAX_THEME_BYTES + 1);
+        let settings = Settings {
+            theme: serde_json::json!({ "name": big }),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.theme, Value::Null);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join(FILE_NAME);
@@ -304,7 +353,7 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         std::fs::write(
             &path,
-            r#"{ "username": "bob", "theme": "dark", "processing": { "enabled": false, "glow": 1 } }"#,
+            r#"{ "username": "bob", "layout": "compact", "processing": { "enabled": false, "glow": 1 } }"#,
         )
         .unwrap();
         let settings = Settings::load(&path);
@@ -315,10 +364,13 @@ mod tests {
             "missing key: default"
         );
         assert_eq!(settings.transmit, Transmit::VoiceActivity);
-        assert_eq!(settings.unknown.get("theme"), Some(&Value::from("dark")));
+        assert_eq!(
+            settings.unknown.get("layout"),
+            Some(&Value::from("compact"))
+        );
         settings.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"theme\": \"dark\""), "{text}");
+        assert!(text.contains("\"layout\": \"compact\""), "{text}");
     }
 
     #[test]
