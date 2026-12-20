@@ -527,6 +527,8 @@ async fn authenticate(
             Out::HelloOk(pb::HelloOk {
                 protocol_version: PROTOCOL_VERSION,
                 server_version: env!("CARGO_PKG_VERSION").to_owned(),
+                // Filled from the database by the chat tasks (T3.2, decision D12).
+                history_id: Vec::new(),
             }),
         )
         .await?;
@@ -623,6 +625,8 @@ async fn authenticate(
                 user_id,
                 token: login.new_token.map(|t| t.to_vec()).unwrap_or_default(),
                 global_permissions: login.global_permissions,
+                // Filled by the MLS delivery service (T3.5).
+                mls_external_sender: Vec::new(),
             }),
         )
         .await?;
