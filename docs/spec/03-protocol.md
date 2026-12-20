@@ -108,7 +108,9 @@ server and every identity change adds an event with an increasing `seq` number, 
 the server (`MessageEvent`, exactly one of `message`, `handshake`, `identity_change`). The
 client keeps the last applied `seq` and sends `Sync { after_seq }` after authentication. The
 server replies in batches of 500 (`has_more`, `last_seq`), filtered by current permissions,
-then pushes live events. Identity changes are seen by every account.
+then pushes live events. A session gets live chat events only once a `Sync` has answered
+`has_more = false`; before that, new events reach it in its next batch, so it never sees a
+`seq` ahead of a batch nor the same event twice. Identity changes are seen by every account.
 
 Message events carry ciphertext only; MLS handshakes of a channel are events too, so a client
 that applies events in `seq` order always holds the epoch of the next application message
