@@ -308,8 +308,8 @@ connections. CSP: `default-src 'self'`, no remote content.
 
 **Depends on:** T2.10. **Files:** `docs/phase-2-report.md`.
 
-- [ ] Server relay p99 with 10 clients, 3 speaking, compared with phase 1.
-- [ ] Results of M-03 (processing on and off), M-06 to M-09 as reported by the owner; anything
+- [x] Server relay p99 with 10 clients, 3 speaking, compared with phase 1.
+- [x] Results of M-03 (processing on and off), M-06 to M-09 as reported by the owner; anything
       not run stays "to do".
 
 ## Manual tests added in this phase
