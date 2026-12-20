@@ -11,22 +11,40 @@ user_groups(user_id, group_id, PRIMARY KEY (user_id, group_id))
 channels(id, parent_id, name, position, profile)
 channel_overrides(channel_id, group_id, allow INTEGER, deny INTEGER,
                   PRIMARY KEY (channel_id, group_id))
-messages(id, channel_id, author_id, ciphertext, reply_to, mentions, created_at, edited_at,
-         deleted_at)
-mls_groups(channel_id PRIMARY KEY, epoch)
-mls_handshakes(channel_id, epoch, message, created_at, PRIMARY KEY (channel_id, epoch))
-devices(id, user_id, signature_key UNIQUE, certificate, created_at, revoked_at)
-key_packages(id, device_id, key_package, created_at)
+server_meta(key PRIMARY KEY, value)                -- phase 3: history_id
+messages(id, channel_id, author_id, author_device_id, mls_message, ciphertext, reply_to,
+         mentions, created_at, edited_at, deleted_at)
+events(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel_id, kind, message_id, handshake_id,
+       user_id, created_at)
+read_state(user_id, channel_id, last_read_seq, PRIMARY KEY (user_id, channel_id))
+channel_members(user_id, channel_id, joined_seq, PRIMARY KEY (user_id, channel_id))
 identity_keys(user_id PRIMARY KEY, public_key, changed_at)
+devices(id, user_id, name, signature_key UNIQUE, certificate, created_at, revoked_at)
+mls_groups(channel_id PRIMARY KEY, group_id UNIQUE, epoch, group_info)
+mls_handshakes(id, channel_id, epoch, message, created_at)
+mls_public_state(group_id, key, value, PRIMARY KEY (group_id, key))
 key_backups(user_id, message_id, encrypted_key, PRIMARY KEY (user_id, message_id))
 files(id, blake3 UNIQUE, size, created_at)
-message_files(message_id, file_id, name)
-events(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel_id, message_id, kind, created_at)
+message_files(message_id, file_id, PRIMARY KEY (message_id, file_id))
 audit_log(id, actor_id, action, target, created_at)
 ```
 
-Dates in Unix milliseconds. A deleted message keeps its row with `ciphertext` emptied; its files that
-are no longer referenced are erased.
+Dates in Unix milliseconds. Phase 3 tables come from migrations 0002 (chat), 0003
+(encryption) and 0004 (files); phase 2 databases upgrade in place.
+
+- `messages` holds no plaintext: `mls_message` is the MLS application message,
+  `ciphertext` the encrypted body (`06-security.md`); `mentions` holds user ids. A deleted
+  message keeps its row with `mls_message` and `ciphertext` emptied; its files that are no
+  longer referenced are erased.
+- `events.kind`: `message` (`message_id`), `handshake` (`handshake_id`, a commit or a removal
+  proposal of the server) or `identity` (`user_id`, `channel_id` 0, seen by every account).
+- `channel_members.joined_seq`: the `seq` at which the user gained access to the channel;
+  `GetHistory` returns nothing older.
+- `mls_public_state` is the server's `openmls` public group state (decision D4 of the phase 3
+  plan); `mls_groups.group_info` is the group info of the current epoch. Restoring a backup
+  empties `mls_groups`, `mls_handshakes` and `mls_public_state` and writes a new `history_id`.
+- `files` hold encrypted bytes, named by their BLAKE3 in `data_dir/files/`; no file name or
+  type is stored.
 
 The schema allows several groups per user from phase 2 on.
 

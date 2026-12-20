@@ -57,23 +57,105 @@ Datagram send buffer: 16 KiB, oldest dropped first. Voice is never retransmitted
 
 ## Files (phase 3)
 
-- Upload: type `0x02`, one `UploadRequest` frame, reply `UploadAccepted` or `Error`, then
-  exactly `size` bytes; the server checks size and BLAKE3 and replies `UploadDone`.
-- Download: type `0x03`, one `DownloadRequest` frame, reply `DownloadHeader` then the bytes.
-  Permissions are checked on every request.
+Files are encrypted by the sending client (`06-security.md`): the server receives neither
+their name nor their type, only encrypted bytes. A thumbnail is a file of its own.
+
+- Upload: type `0x02`, one `UploadRequest { channel_id, size, blake3 }` frame (needs
+  `ATTACH_FILES` in the channel; size and quota checked before any byte is read), reply
+  `UploadAccepted` or `Error`, then exactly `size` bytes; the server checks size and BLAKE3 of
+  the encrypted bytes and replies `UploadDone { file_id }`.
+- Download: type `0x03`, one `DownloadRequest { file_id }` frame, reply
+  `DownloadHeader { size }` then the bytes. Needs `VIEW_CHANNEL` in the channel of a message
+  that refers to the file, checked on every request.
+- Transfers are below the control stream in priority and paced (decision D9 of the phase 3
+  plan): one token bucket per server for all downloads, one per client for all uploads.
+- An uploaded file that no message refers to after 24 hours is erased, and so is a file whose
+  last message is deleted.
+
+## Chat (phase 3)
+
+Chat messages are end-to-end encrypted (`06-security.md`). `SendMessage` and `EditMessage`
+carry an MLS application message (`mls_message`, holding a `SealedContentKey`) and the body
+ciphertext (`ciphertext`, an encrypted `MessageContent`); the server never receives a
+plaintext body. `reply_to` (same channel), `mentions` (user ids) and `file_ids` stay in clear.
+
+| Request | Needs | Reply |
+| --- | --- | --- |
+| `SendMessage` | `SEND_MESSAGES` (and `ATTACH_FILES` with `file_ids`) | the `MessageEvent`, `request_id` echoed |
+| `EditMessage` | being the author | the `MessageEvent` |
+| `DeleteMessage` | being the author, or `MANAGE_MESSAGES` | the `MessageEvent` (`deleted`, payloads emptied) |
+| `GetHistory` | `VIEW_CHANNEL` | `History`, messages since the user's arrival in the channel |
+| `Typing` | `SEND_MESSAGES` | none: `TypingEvent` to the channel's other online viewers |
+| `MarkRead` | `VIEW_CHANNEL` | `Ok`; `ReadState` pushed to the user's other sessions |
+| `GetReadState` | | `ReadState` |
+
+A hidden or unknown channel or message answers `NOT_FOUND`; a ciphertext over 16 KiB or a
+text over 4000 characters (checked by clients) answers `TOO_LARGE`. An application message is
+accepted only at the group's current epoch and while no proposal is pending; otherwise
+`CONFLICT`, and the client commits or catches up, then sends again.
+
+`History` messages carry, in `key_backup`, the requester's own backup of each content key, so
+a new device reads them without the MLS group state.
+
+`Typing` is never stored and never gets a `seq`; more than one per channel every 2 s from a
+session is dropped. Clients send it at most every 3 s while the composer changes and show it
+for 5 s after the last one.
 
 ## Catch-up (phase 3)
 
-Every message creation, edit or deletion adds an event with an increasing `seq` number,
-global to the server. The client keeps the last applied `seq` and sends `Sync { after_seq }`
-after authentication. The server replies in batches of 500 (`has_more`), filtered by current
-permissions, then pushes live events.
+Every message creation, edit or deletion, every accepted MLS commit, every proposal of the
+server and every identity change adds an event with an increasing `seq` number, global to
+the server (`MessageEvent`, exactly one of `message`, `handshake`, `identity_change`). The
+client keeps the last applied `seq` and sends `Sync { after_seq }` after authentication. The
+server replies in batches of 500 (`has_more`, `last_seq`), filtered by current permissions,
+then pushes live events. Identity changes are seen by every account.
 
-Message events carry ciphertext only (`06-security.md`); MLS handshake messages of a channel
-are events too, so a client applies them in order before the messages of the next epoch.
+Message events carry ciphertext only; MLS handshakes of a channel are events too, so a client
+that applies events in `seq` order always holds the epoch of the next application message
+and never needs old epoch secrets.
 
-Newly granted access to a channel does not replay old `seq` values: the client then loads the
-history with `GetHistory`. Revoked access removes the channel from the local cache.
+Newly granted access to a channel does not replay old `seq` values: the client joins the
+channel's group and loads the history with `GetHistory`. Revoked access removes the channel
+from the local cache.
+
+`HelloOk.history_id` (16 random bytes) changes when a backup is restored. A client that sees
+a new value resets `after_seq` to 0, forgets its MLS groups and keeps its old local cache
+apart under the old value (decision D12 of the phase 3 plan).
+
+## End-to-end encryption (phase 3)
+
+| Request | Reply |
+| --- | --- |
+| `RegisterIdentity { public_key }` | `Ok`; same key again: `Ok`; another key: `CONFLICT` |
+| `ResetIdentity { public_key }` | `Ok`; the account's other devices are revoked, an `IdentityChange` event is added |
+| `RegisterDevice { certificate, name }` | `DeviceRegistered`; certificate not signed by the account's identity key, or revoked: `FORBIDDEN` |
+| `ListDevices` / `RevokeDevice { device_id }` | `DeviceList` / `Ok` (own devices only) |
+| `GetIdentities { user_ids }` | `Identities` |
+| `CreateGroup { channel_id, group_info }` | `Ok` at epoch 0; the group exists: `CONFLICT` |
+| `GetGroupInfo { channel_id }` | `GroupInfo`; no group yet: `NOT_FOUND` |
+| `Commit { channel_id, epoch, commit, group_info }` | `Ok`, and an `MlsHandshake` event; stale epoch, missing pending proposal or group info that does not match: `CONFLICT` |
+| `PutKeyBackups { backups }` | `Ok`; a backup replaces the user's previous one for that message |
+
+Every MLS request needs `VIEW_CHANNEL` in the channel and a registered, non-revoked device on
+the session: after each sign-in the client sends `RegisterDevice` with its certificate, which
+binds the device to that connection (a known certificate gives back its existing id; a
+revoked one is refused). `PublicGroup` knows nothing
+of accounts, so the server also checks credentials itself:
+
+- `RegisterDevice`: the certificate's `user_id` is the session's account and its signature
+  verifies with that account's identity key; otherwise `FORBIDDEN`.
+- External commit (join): the new leaf's credential is the certificate of the session's own
+  device, registered and not revoked, so a revoked device key cannot come back.
+- Other commits: the sender's leaf is the session's device.
+- `CreateGroup`: the group's only leaf is the session's device and the group carries the
+  server's external sender.
+
+Handshakes are MLS public messages and the server tracks each group with an
+`openmls` `PublicGroup`; it checks that a commit applies to the current epoch, includes every
+pending proposal, and that the group info sent with it matches the epoch and tree it creates.
+Two commits on one epoch: the first wins, the second gets `CONFLICT`, applies the winner's
+commit from the events and tries again. `AuthOk.mls_external_sender` is the server's external
+sender, put in every group, with which it proposes removals.
 
 ## Channels (phase 2)
 
