@@ -204,7 +204,8 @@ fn first_admin_token(data_dir: &Path) -> Option<[u8; TOKEN_LEN]> {
 }
 
 /// At startup: without an active administrator, makes sure `data_dir/first-admin.url` holds a
-/// valid single-use invitation into the Administrator group (keeping a still valid one), and
+/// valid single-use invitation into the Administrator group (keeping a still valid one, with
+/// the current base URL), and
 /// logs only the file's path. With an administrator, removes a leftover file.
 pub async fn ensure_first_admin(db: &Db, data_dir: &Path, base_url: &str) -> anyhow::Result<()> {
     let path = first_admin_path(data_dir);
@@ -228,6 +229,11 @@ pub async fn ensure_first_admin(db: &Db, data_dir: &Path, base_url: &str) -> any
             })
             .await?;
         if kept {
+            // Rewritten with the current base URL: `public_url` may have changed since.
+            write_private(
+                &path,
+                format!("{}\n", invite_url(base_url, &token)).as_bytes(),
+            )?;
             info!(path = %path.display(), "no administrator yet: open the invitation link in this file");
             return Ok(());
         }
