@@ -11,7 +11,7 @@ Before each phase, detail `docs/plans/phase-N.md` in the format of phase 1.
 | 6 Bots | bots are MLS members of their channels with their own device; incoming webhooks (shown as not end-to-end encrypted), token API, Rust SDK, "/" commands, own identity and permissions, rate limits | a sample bot in a separate container answers a command |
 | 7 Plugins | client plugins in a WebAssembly sandbox: audio stages (capture and playback chains) and interface panels; declared permissions, installed per user; server plugins considered after | a sample audio plugin and a sample panel load without changing the application |
 
-## To ask the owner before the phase concerned
+## Open questions before the phase concerned
 
 - Phase 2: final name, icon, update signing keys.
 - Phase 4: should the channels and permissions of the current TeamSpeak server be carried over?

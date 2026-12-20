@@ -8,10 +8,10 @@ application that installs and updates itself (`docs/plans/phase-2.md`).
 | --- | --- | --- |
 | N1: relaying a voice packet < 1 ms at the 99th percentile | 0.071 ms (10 clients, 3 speakers), 0.077 ms (100 streams) | met, same as phase 1 |
 | No loss in the relay bench | 0 lost out of 175,500 and 650,000 packets | met |
-| M-09: a friend goes from the invitation link to talking in under 5 minutes | under 5 minutes (owner) | met |
+| M-09: a friend goes from the invitation link to talking in under 5 minutes | under 5 minutes | met |
 | M-03 / N2: mouth-to-ear latency < 60 ms median | 170 ms with a wireless headset behind Sonar (TeamSpeak: 260 ms, same devices); software part 50 ms | partial: not met with these devices, wired headset to measure |
 
-The phase ends, as the plan says, once the owner reports M-09 under 5 minutes and M-03 under
+The phase ends, as the plan says, once M-09 is reported under 5 minutes and M-03 under
 60 ms. M-09 is met; M-03 gave 170 ms with a wireless headset (below).
 
 ## What phase 2 delivered
@@ -70,11 +70,11 @@ Two shorter runs of 60 s (10 clients, 3 speakers) gave the same picture: no loss
   far below what anyone can hear, and N1 is met with a wide margin either way.
 - **No loss** in any run.
 
-## First real use (owner, December 20, 2026)
+## First real use (December 20, 2026)
 
-The owner updated the Docker server on the owner's home network to phase 2, created the administrator
-account from the first administrator link, installed the application from the CI installer of
-T2.10 on Windows and talked with a second account in "Low latency". Two problems came up and
+The Docker server on a home network was updated to phase 2, the administrator
+account was created from the first administrator link, the application was installed from the
+CI installer of T2.10 on Windows and used to talk with a second account in "Low latency". Two problems came up and
 were fixed the same day:
 
 - The first administrator link kept the example address of the first start after `public_url`
@@ -87,7 +87,7 @@ then stops at startup with `cannot listen on 127.0.0.1:8080`; `http_listen` take
 
 ## Mouth-to-ear latency (M-03)
 
-The owner measured it on December 20 with one Windows PC: the application sent (processing
+It was measured on December 20 with one Windows PC: the application sent (processing
 off, shared mode, wired microphone), `vocal-cli` received on the same PC through the server on
 the LAN and played on a wireless Corsair headset behind SteelSeries Sonar, and a phone recorded
 each clap and its echo from the headset. The echo times come from the recordings' envelopes
@@ -113,7 +113,7 @@ exclusive mode, and lower the 30 ms kept ahead of the speakers.
 | M-03 mouth-to-ear latency (N2) | partial | 170 ms, see above |
 | M-06 push-to-talk in a fullscreen game | to do | |
 | M-07 echo cancellation with loudspeakers | to do | processing was off ("All off") during the first use |
-| M-08 update N to N+1 | to do | needs two releases; the release workflow has not run yet (tag by the owner) |
+| M-08 update N to N+1 | to do | needs two releases; the release workflow has not run yet (needs a tag) |
 | M-09 friend onboarding < 5 min | done | under 5 minutes; copying the fingerprint was the awkward step (not needed with a public certificate) |
 
 Phase 1 tests still open: M-01 (second Windows PC), M-02 partial, M-04, M-05, D-01 restart and
@@ -121,7 +121,7 @@ stop times (`docs/manual-tests.md`).
 
 ## Open points for the next phases
 
-- **First release:** the owner pushes a `v0.2.0` tag (version in `Cargo.toml` to raise first).
+- **First release:** a `v0.2.0` tag is pushed (version in `Cargo.toml` to raise first).
   It is the first run of the release workflow with the installer, the updater signature and
   `latest.json`; M-08 needs a second one.
 - **SmartScreen:** the installer is not Authenticode-signed (D11); SignPath Foundation (free for

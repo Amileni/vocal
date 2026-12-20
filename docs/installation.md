@@ -152,7 +152,7 @@ read-only file system outside `/data`, drops every capability and has no access 
 socket. With a public certificate, add its directories as read-only volumes, for example
 `- /etc/letsencrypt:/etc/letsencrypt:ro`, and use the same paths in `config.toml`.
 
-Until the owner publishes the first release, the image is not on `ghcr.io` yet: build it from a
+Until the first release is published, the image is not on `ghcr.io` yet: build it from a
 clone of the repository: prepare `docker/data/config.toml` as above (`data_dir = "/data"`,
 then `chown -R 10001:10001 docker/data`), then run
 `docker compose -f docker/compose.yml build` and `docker compose -f docker/compose.yml up -d`.
