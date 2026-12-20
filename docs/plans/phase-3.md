@@ -51,18 +51,18 @@ approved.
    application messages at the current epoch, a client in order never needs old epoch
    secrets (T3.6).
 4. Restoring a backup moves the server back in time: `seq` and epochs go back while clients
-   are ahead. A restore changes the server's `history_id`; clients that see a new one drop
-   their sync position and rejoin their groups (decision D12, T3.11).
+   are ahead. A restore changes the server's `history_id` and erases the MLS group state;
+   clients that see a new one drop their sync position, keep their old cache apart and
+   create or join new groups (decision D12, T3.11).
 5. Lost recovery phrase and lost devices: the history is gone, the server cannot help. The
-   application says so plainly when it shows the phrase, and can show the phrase again on a
-   signed-in device (decision D5).
+   application says so plainly when it shows the phrase, once, as the spec says (decision D5).
 6. Voice during an upload over Wi-Fi degraded in P-01 (p99 25 → 170 ms). Transfers are paced
    (decision D9) and the measurement is repeated with real uploads (P-02).
 7. Hostile files: the sender strips metadata and makes the thumbnail; the receiver checks
    the type again from the bytes and decodes images in Rust with limits (8000 × 8000, 64 MiB)
    before the webview sees them. SVG and HTML are only downloaded, never shown.
 8. Windows Credential Manager holds at most 2560 bytes per entry: only the local store key
-   and the recovery phrase's entropy go there; MLS state lives in the encrypted local store.
+   goes there; identity, MLS state and messages live in the encrypted local store.
 9. A member with access but no device in a channel's group yet cannot read what is sent
    before its device joins. Joining by external commit (decision D2) makes that window a
    few seconds after sign-in, without waiting for another member to be online.
@@ -181,7 +181,7 @@ impl Device {
         -> Result<Vec<MembershipChange>, E2eError>;          // refuses uncertified members
     pub fn encrypt(&mut self, channel_id: u64, content_key: &ContentKey, body_hash: &[u8; 32]) -> Result<Vec<u8>, E2eError>;
     pub fn decrypt(&mut self, channel_id: u64, msg: &[u8]) -> Result<(ContentKey, [u8; 32], Sender), E2eError>;
-    pub fn leave_lost_group(&mut self, channel_id: u64);       // after a restore (D12)
+    pub fn forget_groups(&mut self);                            // after a restore (D12)
 }
 ```
 
@@ -189,11 +189,16 @@ Tests use an in-memory delivery service written in the test (orders commits, kee
 latest group info), not the real server.
 
 - [ ] `three_devices_exchange_messages`: create, two external joins, messages both ways.
+- [ ] `handshakes_are_public_messages`: a commit made by `Device` is parsed by an
+      `openmls::PublicGroup` in the test; application messages are `PrivateMessage`.
+- [ ] `external_join_checks_the_pinned_identity`: the certificate is checked against the
+      identity key already pinned for that account, never a key given with the join.
 - [ ] `removed_device_cannot_decrypt_after_commit` (external-sender removal, then a commit).
 - [ ] `uncertified_member_is_refused`: a join whose credential is not certified by the
       account's identity key makes `apply_handshake` fail and the channel shows a warning.
 - [ ] `identity_change_blocks_sending` until accepted.
-- [ ] `state_survives_reopen`: close and reopen the store, keep decrypting.
+- [ ] `state_survives_reopen`: create, external join, removal, then close and reopen the
+      store, keep decrypting.
 - [ ] `store_file_reveals_nothing`: known plaintext and keys absent from the file bytes;
       wrong key → error, not garbage.
 - [ ] `losing_a_commit_race_recovers`: apply the winner's commit, commit again.
@@ -217,6 +222,11 @@ backups. `openmls::PublicGroup` runs over its own `PublicStorageProvider` on
       its group info is kept.
 - [ ] `external_join_requires_view_channel`, and its credential must be a registered,
       non-revoked device of the joining account.
+- [ ] `commit_carries_its_group_info`: every commit is sent with the group info of the epoch
+      it creates, in the same message; the server checks its epoch and tree hash against its
+      `PublicGroup` before accepting the commit, so the stored group info is never stale.
+- [ ] `commit_must_include_pending_proposals`: a commit (an empty one or an update included)
+      that leaves out a pending removal proposal is refused.
 - [ ] `losing_view_channel_proposes_removal` as external sender, for every device of the
       account; same for a disabled account and a revoked device.
 - [ ] `application_message_needs_current_epoch_and_no_pending_proposal` → `CONFLICT`.
@@ -279,7 +289,8 @@ Integration tests with a real server and three clients:
 Streams `0x02` and `0x03` of `03-protocol.md`, below the control stream in priority. Files
 live in `data_dir/files/` named by BLAKE3 (hex), written to a temporary name and renamed
 once checked. Keys `max_upload_mib` (25), `storage_quota_gib` (10) and
-`max_transfer_mib_per_s` (decision D9).
+`max_transfer_mib_per_s` (decision D9). The limit is one bucket shared by every download of
+the server.
 
 - [ ] `upload_checks_size_and_blake3`; a wrong hash or a short stream leaves no file.
 - [ ] `upload_requires_attach_files`; `download_requires_view_channel` of a message that
@@ -290,6 +301,8 @@ once checked. Keys `max_upload_mib` (25), `storage_quota_gib` (10) and
 - [ ] `client_file_name_never_reaches_the_disk` (the server never gets one).
 - [ ] `transfer_is_paced`: a 4 MiB download with a 1 MiB/s limit takes 3.5 to 5 s (no fixed
       sleep, measured).
+- [ ] `concurrent_transfers_share_the_limit`: two downloads at once take as long together as
+      their total at the limit.
 - [ ] `voice_relay_unaffected_by_transfer` over loopback (relay p99 under 5 ms).
 
 ## T3.8 Client: attachments and images
@@ -308,7 +321,8 @@ and decrypts, then checks the type again.
 - [ ] `thumbnail_is_webp_800px` and keeps the aspect ratio.
 - [ ] `decoding_limits_hold`: a 10000 × 10000 PNG header is refused without allocating it.
 - [ ] `svg_and_html_are_never_previewable`; a JPEG renamed `.png` is shown by content.
-- [ ] `upload_is_paced` by the client setting; cancelling stops the stream.
+- [ ] `upload_is_paced` by the client setting, one bucket for all uploads of the client;
+      cancelling stops the stream.
 - [ ] `received_file_with_wrong_key_or_hash_fails` cleanly.
 
 ## T3.9 Desktop: chat pane
@@ -336,11 +350,10 @@ and decrypts, then checks the type again.
       only way back to the history, then two words are typed back (decision D5).
 - [ ] New device: enter the phrase; "I lost it" resets the identity after a confirmation
       that says what is lost and that the others will see a warning.
-- [ ] "Show my recovery phrase" in the settings asks for the password again.
 - [ ] Own devices list with revoke; members' safety codes from their context menu.
 - [ ] Joins, removals and identity changes appear in the chat; sending is blocked in a
       channel with an unaccepted identity change until it is accepted.
-- [ ] Local store key and phrase entropy in the Credential Manager (`keyring`), never in a
+- [ ] Local store key in the Credential Manager (`keyring`), never in a
       file; memory only on other systems, as for tokens.
 - [ ] `docs/manual-tests.md`: M-11 to M-15 and P-02 (below) with status "to do".
 
@@ -353,9 +366,12 @@ and decrypts, then checks the type again.
       and a copy of the files it references, the external sender key and a manifest with the
       schema version; never the TLS key.
 - [ ] `vocal-server restore <dir>` with the server stopped (lock of T2.5), refuses a newer
-      schema or a missing file, writes a new `history_id` (decision D12).
-- [ ] `restore_round_trip`: messages, files and groups come back; clients reconnecting to the
-      restored server drop their sync position, rejoin their groups and keep chatting.
+      schema or a missing file, writes a new `history_id` and erases `mls_groups`,
+      `mls_handshakes` and `mls_public_state` (decision D12).
+- [ ] `restore_round_trip`: messages and files come back; clients reconnecting to the
+      restored server drop their sync position, the first one creates a new group per channel,
+      the others join it, old messages stay readable through the key backups, and chatting
+      goes on; the old local cache is kept apart under its `history_id`.
 - [ ] CI runs the backup and restore test on Linux (the `check` job already does with
       `cargo test`; the Docker image test also backs up and restores a container).
 - [ ] `docs/installation.md`: backup, restore, what a backup holds and that it reveals no
@@ -384,16 +400,16 @@ and decrypts, then checks the type again.
 | --- | --- | --- |
 | D1 | Protocol version and field numbers | `PROTOCOL_VERSION` stays 1, changes additive; plaintext chat fields `reserved`; new encryption messages in 200 to 249 (30 to 39 is chat, 40 to 99 administration, 100 to 199 bots) |
 | D2 | How a device enters a channel's MLS group | **by itself, with an external commit** from the group info the server keeps (the last committer uploads it). Every member's client accepts it only if the credential is certified by the account's identity key, and shows the join. Replaces "the next online member adds the user's devices" and key packages: no wait for someone to be online, no welcome routing, and the server still cannot add anyone, since it holds no identity key. Alternative: the spec's member adds with key packages |
-| D3 | Can the server read handshakes? | yes: handshakes are MLS public messages, application messages are encrypted (`MIXED_CIPHERTEXT` policy). The server tracks each group with `openmls::PublicGroup`, refuses invalid commits and knows which devices to remove. It learns who is in which group, which the metadata already shows |
-| D4 | MLS state storage | our own `StorageProvider` (client) and `PublicStorageProvider` (server) over a key/value table, because `openmls_sqlite_storage` pins `rusqlite` 0.37 and cannot link beside 0.44 |
-| D5 | Recovery phrase and identity | 24 BIP39 words; Argon2id (19 MiB, t = 2, fixed salt: the 256 bits of entropy are in the phrase) then HKDF give the identity key seed and the backup key, so the phrase alone restores both. Generated by the application at the account's first sign-in (the invitation page has no script), confirmed by typing two words back; the entropy is kept in the Credential Manager so a signed-in device can show it again after the password |
+| D3 | Can the server read handshakes? | yes: handshakes are MLS public messages, application messages are encrypted (openmls `MIXED_PLAINTEXT_WIRE_FORMAT_POLICY`: outgoing handshakes as public messages; application messages are always private in MLS). The server tracks each group with `openmls::PublicGroup`, refuses invalid commits and knows which devices to remove. It learns who is in which group, which the metadata already shows |
+| D4 | MLS state storage | our own `StorageProvider` (client) and `PublicStorageProvider` (server) over a key/value table, written here (no code taken from `openmls_memory_storage`), because `openmls_sqlite_storage` pins `rusqlite` 0.37 and cannot link beside 0.44; `openmls` is pinned to an exact version, since its storage format is versioned and a change needs a migration of the stored state |
+| D5 | Recovery phrase and identity | 24 BIP39 words; Argon2id (19 MiB, t = 2, fixed salt: the 256 bits of entropy are in the phrase) then HKDF give the identity key seed and the backup key, so the phrase alone restores both. Generated by the application at the account's first sign-in (the invitation page has no script), confirmed by typing two words back; shown once, as the spec says, and never kept by the application. Rejected: keeping it in the Credential Manager to show it again, since malware in the Windows session would then get the identity and the whole history |
 | D6 | Second device certified by an existing device | not in phase 3: a new device is certified with the phrase. Approval from a signed-in device comes in phase 5 with phones |
 | D7 | Stored message format | the row holds the MLS application message (content key and body hash) and the body ciphertext; an edit replaces both and the authors' key backups for that message id |
 | D8 | Thumbnail encoder | `image` 0.25's WebP encoder (pure Rust, lossless only); if a thumbnail exceeds 300 KiB, it is stepped down to 400 px. No C `libwebp` |
-| D9 | Pacing transfers (phase 1 P-01) | token bucket on each side of a transfer: server key `max_transfer_mib_per_s` (default 3, 0 = off) applies to downloads, an application setting with the same default to uploads; BBR in `quinn` is left aside (still experimental there); P-02 measures voice with and without |
+| D9 | Pacing transfers (phase 1 P-01) | one token bucket per server for all downloads (server key `max_transfer_mib_per_s`, default 1, 0 = off) and one per client for all uploads (application setting, same default): 1 MiB/s (8 Mbit/s) stays under most home upload links, which carry uploads from friends and downloads from the home server; BBR in `quinn` is left aside (still experimental there); a limit that backs off when the voice round-trip time rises is a later option; P-02 measures voice with and without and settles the default |
 | D10 | Markdown | `react-markdown` without raw HTML (its default) and with images disabled; links open in the system browser after a confirmation |
 | D11 | Showing decrypted images in the webview | a `vocal-media://` protocol served from Rust (memory cache of decrypted thumbnails, type checked, `nosniff`); the webview never gets file keys |
-| D12 | Restoring a backup while clients are ahead | the database holds a random `history_id`, sent in `HelloOk`; `restore` writes a new one; a client that sees a change resets `after_seq` to 0, drops its groups and rejoins by external commit; messages newer than the backup stay readable in its local cache only |
+| D12 | Restoring a backup while clients are ahead | the database holds a random `history_id`, sent in `HelloOk`; `restore` writes a new one and erases the MLS group state; a client that sees a change resets `after_seq` to 0, forgets its groups and keeps its old cache apart under the old `history_id` (ids and `seq` are reused after a restore); the first client creates a new group per channel (create once), the others join it; old messages stay readable through the key backups, which do not depend on the groups; messages newer than the backup stay readable in the old cache only |
 | D13 | Unread counts across devices | `read_state(user_id, channel_id, last_read_seq)` on the server, set by `MarkRead`, pushed to the user's other sessions; mention counts from the clear `mentions` ids |
 | D14 | Local message cache | a `rusqlite` 0.44 file in the application data folder; each value encrypted with AES-256-GCM under a 32-byte key kept in the Credential Manager |
 
