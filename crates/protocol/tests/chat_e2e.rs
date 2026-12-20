@@ -254,6 +254,18 @@ fn encrypted_payload_messages_round_trip() {
         content
     );
 
+    let backup = pb::KeyBackupPayload {
+        content_key: vec![3; 32],
+        body_hash: vec![4; 32],
+        author_id: 3,
+        author_device_key: vec![5; 32],
+    };
+    let bytes = backup.encode_to_vec();
+    assert_eq!(
+        pb::KeyBackupPayload::decode(bytes.as_slice()).unwrap(),
+        backup
+    );
+
     let sealed = pb::SealedContentKey {
         content_key: vec![3; 32],
         body_hash: vec![4; 32],

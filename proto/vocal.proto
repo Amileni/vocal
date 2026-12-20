@@ -151,7 +151,7 @@ message ChatMessage {
   int64 edited_at_ms = 7;    // 0 = never edited
   bool deleted = 8;          // a deleted message keeps its id and loses mls_message and ciphertext
   bytes mls_message = 10;    // MLS application message (PrivateMessage) holding a SealedContentKey
-  bytes ciphertext = 11;     // MessageContent encrypted with the content key (AES-256-GCM)
+  bytes ciphertext = 11;     // MessageContent encrypted with the content key (layout in 06-security.md)
   repeated uint64 mentions = 12;  // mentioned user ids
   repeated uint64 file_ids = 13;  // uploaded files the message refers to (thumbnails included)
   bytes key_backup = 14;     // only in History: the requester's own backup of the content key
@@ -223,6 +223,8 @@ message DeviceCertificate {
   // "vocal-device-certificate-v1" || user_id (u64 big-endian) || device_key.
   bytes signature = 3;
 }
+// Sent after each sign-in: binds the device to the connection. A known certificate gives
+// back its existing id; a revoked one is refused.
 message RegisterDevice { bytes certificate = 1; string name = 2; }   // encoded DeviceCertificate
 message DeviceRegistered { uint64 device_id = 1; }
 message ListDevices {}
@@ -250,8 +252,9 @@ message GroupInfo { uint64 channel_id = 1; uint64 epoch = 2; bytes group_info = 
 // pending proposal; the accepted commit becomes an MlsHandshake event.
 message Commit { uint64 channel_id = 1; uint64 epoch = 2; bytes commit = 3; bytes group_info = 4; }
 
-// Key backups: content keys sealed with the account's backup key (AES-256-GCM, the message
-// id as associated data). Replaced on each upload for the same message id.
+// Key backups: a KeyBackupPayload sealed with the account's backup key (AES-256-GCM, the
+// message id and channel id as associated data, layout in 06-security.md). Replaced on each
+// upload for the same message id.
 message KeyBackup { uint64 message_id = 1; bytes encrypted_key = 2; }
 message PutKeyBackups { repeated KeyBackup backups = 1; }
 
@@ -270,6 +273,9 @@ message UploadRequest {
   uint64 size = 3;
   bytes blake3 = 4;          // of the encrypted bytes
 }
+// A file (or thumbnail) is one AES-256-GCM ciphertext under its own key, laid out like a
+// message ciphertext (06-security.md); the receiver decrypts it in memory and shows or writes
+// nothing before the tag is checked.
 message UploadAccepted {}
 message UploadDone { uint64 file_id = 1; }
 message DownloadRequest {
@@ -290,6 +296,15 @@ message DownloadHeader {
 message SealedContentKey {
   bytes content_key = 1;     // 32 bytes, AES-256-GCM key of ChatMessage.ciphertext
   bytes body_hash = 2;       // BLAKE3 of ChatMessage.ciphertext
+}
+// Plaintext of a KeyBackup: what the device learnt from the MLS application message, so a
+// device reading history from backups checks the author and the ciphertext without trusting
+// the server's clear metadata.
+message KeyBackupPayload {
+  bytes content_key = 1;
+  bytes body_hash = 2;
+  uint64 author_id = 3;      // user id of the MLS sender's certificate
+  bytes author_device_key = 4;    // device key of the MLS sender's certificate
 }
 // Plaintext of ChatMessage.ciphertext.
 message MessageContent {

@@ -128,7 +128,7 @@ apart under the old value (decision D12 of the phase 3 plan).
 | --- | --- |
 | `RegisterIdentity { public_key }` | `Ok`; same key again: `Ok`; another key: `CONFLICT` |
 | `ResetIdentity { public_key }` | `Ok`; the account's other devices are revoked, an `IdentityChange` event is added |
-| `RegisterDevice { certificate, name }` | `DeviceRegistered`; certificate not signed by the account's identity key: `FORBIDDEN` |
+| `RegisterDevice { certificate, name }` | `DeviceRegistered`; certificate not signed by the account's identity key, or revoked: `FORBIDDEN` |
 | `ListDevices` / `RevokeDevice { device_id }` | `DeviceList` / `Ok` (own devices only) |
 | `GetIdentities { user_ids }` | `Identities` |
 | `CreateGroup { channel_id, group_info }` | `Ok` at epoch 0; the group exists: `CONFLICT` |
@@ -137,7 +137,18 @@ apart under the old value (decision D12 of the phase 3 plan).
 | `PutKeyBackups { backups }` | `Ok`; a backup replaces the user's previous one for that message |
 
 Every MLS request needs `VIEW_CHANNEL` in the channel and a registered, non-revoked device on
-the session. Handshakes are MLS public messages and the server tracks each group with an
+the session: after each sign-in the client sends `RegisterDevice` with its certificate, which
+binds the device to that connection (a known certificate gives back its existing id; a
+revoked one is refused). `PublicGroup` knows nothing
+of accounts, so the server also checks credentials itself:
+
+- `RegisterDevice`: the certificate's `user_id` is the session's account and its signature
+  verifies with that account's identity key; otherwise `FORBIDDEN`.
+- External commit (join): the new leaf's credential is the certificate of the session's own
+  device, registered and not revoked, so a revoked device key cannot come back.
+- Other commits: the sender's leaf is the session's device.
+- `CreateGroup`: the group's only leaf is the session's device and the group carries the
+  server's external sender. Handshakes are MLS public messages and the server tracks each group with an
 `openmls` `PublicGroup`; it checks that a commit applies to the current epoch, includes every
 pending proposal, and that the group info sent with it matches the epoch and tree it creates.
 Two commits on one epoch: the first wins, the second gets `CONFLICT`, applies the winner's
