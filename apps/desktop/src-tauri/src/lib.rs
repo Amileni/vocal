@@ -5,6 +5,7 @@
 
 mod about;
 mod commands;
+pub mod links;
 pub mod ptt;
 pub mod settings;
 mod tokens;
@@ -129,6 +130,34 @@ async fn install_update(
     updates::install(&app, &pending).await
 }
 
+/// The `vocal://` link the application was opened with, once.
+#[tauri::command]
+fn take_open_link(pending: State<'_, links::Pending>) -> Option<links::OpenLink> {
+    pending
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+/// Hands the first valid `vocal://connect` link of `urls` to the sign-in form.
+fn open_links<'a>(app: &AppHandle, urls: impl IntoIterator<Item = &'a str>) {
+    let Some(link) = urls.into_iter().find_map(links::parse) else {
+        return;
+    };
+    if let Some(pending) = app.try_state::<links::Pending>() {
+        *pending
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link.clone());
+    }
+    let _ = app.emit(links::EVENT, link);
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 fn about() -> About {
     about_info()
@@ -187,10 +216,29 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
 /// Starts the application; returns when its window is closed.
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
+        // First: a second start (a `vocal://` link while running) goes to this instance.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            open_links(app, args.iter().map(String::as_str));
+        }))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Pending::default())
+        .manage(links::Pending::default())
         .setup(|app| {
+            use tauri_plugin_deep_link::DeepLinkExt;
+            // Installed builds register the scheme in the installer; `tauri dev` does it here.
+            #[cfg(all(debug_assertions, windows))]
+            if let Err(error) = app.deep_link().register_all() {
+                tracing::warn!(%error, "cannot register the vocal:// links");
+            }
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                open_links(&handle, event.urls().iter().map(url::Url::as_str));
+            });
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                open_links(app.handle(), urls.iter().map(url::Url::as_str));
+            }
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event| {
                 let _ = handle.emit(EVENT, event);
@@ -224,6 +272,7 @@ pub fn run() -> tauri::Result<()> {
             check_update,
             install_update,
             about,
+            take_open_link,
             get_settings,
             update_settings,
             set_volume,

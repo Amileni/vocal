@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, errorText } from "../api";
 
 type Props = { notice: string | null; onConnected: () => void };
@@ -10,6 +10,8 @@ export function Login({ notice, onConnected }: Props) {
   const [fingerprint, setFingerprint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fromLink, setFromLink] = useState(false);
+  const passwordInput = useRef<HTMLInputElement>(null);
 
   // The last sign-in fills the form; the password is never saved.
   useEffect(() => {
@@ -21,6 +23,29 @@ export function Login({ notice, onConnected }: Props) {
       },
       () => {},
     );
+  }, []);
+
+  // A link from the invitation page replaces the form, except the password.
+  useEffect(() => {
+    const take = () =>
+      api.takeOpenLink().then(
+        (link) => {
+          if (!link) return;
+          setServer(link.server);
+          setUsername(link.username);
+          setFingerprint(link.fingerprint);
+          setPassword("");
+          setError(null);
+          setFromLink(true);
+          passwordInput.current?.focus();
+        },
+        () => {},
+      );
+    void take();
+    const unlisten = api.onOpenLink(() => void take());
+    return () => {
+      void unlisten.then((f) => f());
+    };
   }, []);
 
   const submit = async (event: FormEvent) => {
@@ -58,6 +83,7 @@ export function Login({ notice, onConnected }: Props) {
       <label>
         Password
         <input
+          ref={passwordInput}
           type="password"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -76,6 +102,9 @@ export function Login({ notice, onConnected }: Props) {
           />
         </label>
       </details>
+      {fromLink && !error && (
+        <p className="notice">Filled in from your invitation: type your password.</p>
+      )}
       {(error ?? notice) && <p className="notice">{error ?? notice}</p>}
       <button type="submit" disabled={busy}>
         {busy ? "Connecting…" : "Connect"}

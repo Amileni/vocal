@@ -37,6 +37,9 @@ export type UiEvent =
   | { type: "disconnected"; reason: string }
   | { type: "audioUnavailable"; reason: string };
 
+/// A `vocal://connect` link from the invitation page: fills in the sign-in form.
+export type OpenLink = { server: string; username: string; fingerprint: string };
+
 export type ConnectRequest = {
   server: string;
   username: string;
@@ -124,6 +127,10 @@ export const api = {
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),
   capturePttKey: () => invoke<string | null>("capture_ptt_key"),
+  takeOpenLink: () => invoke<OpenLink | null>("take_open_link"),
+  /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.
+  onOpenLink: (handler: () => void): Promise<UnlistenFn> =>
+    listen("vocal:open-link", () => handler()),
   onEvent: (handler: (event: UiEvent) => void): Promise<UnlistenFn> =>
     listen<UiEvent>(EVENT, (e) => handler(e.payload)),
 };

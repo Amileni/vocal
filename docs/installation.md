@@ -71,8 +71,10 @@ the same link, rewritten with the current `public_url`; an unused link expires a
 **Inviting a friend:** an administrator (or anyone with the *Manage users* permission) clicks
 **Invite** in the application, next to the server name, then **Copy** and sends the link. Each
 link creates one Member account and expires after 7 days. The friend opens it, chooses a
-username and a password, downloads the application and types the server address shown on the
-page; with a self-signed certificate the page also shows the fingerprint to compare.
+username and a password, installs the application, then clicks **Open in vocal**: the
+application opens with the server address, the fingerprint (self-signed certificate) and the
+username filled in, and only the password is left to type. The page also lists these values for
+typing by hand.
 
 ## Installing the application (Windows)
 
