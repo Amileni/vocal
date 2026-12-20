@@ -459,12 +459,18 @@ notifications go on (decision D19).
 - [ ] Closing the window hides it; setting "Close button: keep running in the background
       (default) / quit". The first time it hides, a notification says vocal is still running.
 - [ ] Quit (tray menu, or the setting) leaves voice, disconnects cleanly and exits.
-- [ ] Setting "Start with Windows" (off by default) with `tauri-plugin-autostart`, starting
-      hidden in the notification area and signing in with the saved token.
+- [ ] Everything that must work while hidden runs in Rust, not in the webview (WebView2
+      slows down or suspends the scripts of a hidden window): receiving chat events,
+      deciding that a message mentions the user, showing the notification and the tray dot.
+- [ ] Setting "Start with Windows" (off by default) with `tauri-plugin-autostart`; the
+      entry passes `--hidden`, so only that start stays in the notification area (a normal
+      launch shows the window), and it signs in with the saved token. The NSIS uninstaller
+      removes the `HKCU\...\Run` entry.
 - [ ] A second launch shows the running window (single instance, already in place since the
       `vocal://` links).
-- [ ] Rust tests of the close and quit logic without a window (hide versus exit by setting);
-      settings load and save of the new keys.
+- [ ] Rust tests without a webview: close and quit logic (hide versus exit by setting); a
+      mention event produces a notification request and the tray dot; `--hidden` keeps the
+      window hidden; settings load and save of the new keys.
 
 ## T3.14 Phase report
 
