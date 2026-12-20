@@ -3,7 +3,7 @@
 **Goal:** the friends switch over. Every channel has a text chat, readable without joining
 voice, end-to-end encrypted: messages, edits, deletions, replies, mentions, unread counts,
 images (animated GIFs included) and files, typing indicator, drafts, mention
-notifications and themes. A member who was away gets everything back; a new device gets the history
+notifications and themes; the application keeps running in the background. A member who was away gets everything back; a new device gets the history
 back with the recovery phrase; the database alone reveals no message; a backup restores.
 
 **Architecture:** the server is the MLS delivery service. It stores ciphertext, orders
@@ -30,7 +30,7 @@ approved.
   `openmls_traits` 0.6 (MIT); `ed25519-dalek` 2 (BSD-3-Clause); `bip39` 3 (CC0-1.0); `hkdf`
   0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1 (MIT OR Apache-2.0); `infer` 0.22
   (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14 (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG,
-  GIF and WebP features only); `tauri-plugin-notification` 2 (MIT OR Apache-2.0); npm
+  GIF and WebP features only); `tauri-plugin-notification` 2 and `tauri-plugin-autostart` 2 (MIT OR Apache-2.0); npm
 `react-markdown` (MIT). Each is justified again in the PR
   that adds it.
 - `openmls_sqlite_storage` is not used: it pins `rusqlite` 0.37, and two bundled SQLite
@@ -440,9 +440,30 @@ Every color of the interface becomes a CSS variable with a documented name (deci
       an unknown key is refused; a missing color takes the base theme's value; a hand-edited
       `settings.json` with a bad color falls back to the base theme.
 
-## T3.13 Phase report
+## T3.13 Desktop: running in the background
 
-**Depends on:** T3.10, T3.11, T3.12. **Files:** `docs/phase-3-report.md`.
+**Depends on:** phase 2 (the notification click needs T3.9). **Files:**
+`apps/desktop/src-tauri/src/{tray,autostart}.rs`, `apps/desktop/src/settings/`.
+
+Like Discord, closing the window keeps vocal running: voice, push-to-talk, chat and
+notifications go on (decision D19).
+
+- [ ] An icon in the Windows notification area (Tauri's `tray-icon`): a click shows the
+      window; its menu has Open, Mute, Deafen and Quit; the icon shows a dot while a mention
+      is unread.
+- [ ] Closing the window hides it; setting "Close button: keep running in the background
+      (default) / quit". The first time it hides, a notification says vocal is still running.
+- [ ] Quit (tray menu, or the setting) leaves voice, disconnects cleanly and exits.
+- [ ] Setting "Start with Windows" (off by default) with `tauri-plugin-autostart`, starting
+      hidden in the notification area and signing in with the saved token.
+- [ ] A second launch shows the running window (single instance, already in place since the
+      `vocal://` links).
+- [ ] Rust tests of the close and quit logic without a window (hide versus exit by setting);
+      settings load and save of the new keys.
+
+## T3.14 Phase report
+
+**Depends on:** T3.10, T3.11, T3.12, T3.13. **Files:** `docs/phase-3-report.md`.
 
 - [ ] Relay p99 with 10 clients, 3 speaking, while one uploads 25 MiB, compared with phase 2.
 - [ ] Results of M-11 to M-17 and P-02 as reported; anything not run stays "to do".
@@ -457,8 +478,9 @@ Every color of the interface becomes a CSS variable with a documented name (deci
 - M-15: a member offline for a day reconnects and gets everything back.
 - M-16: an animated GIF plays in the chat on both PCs; a theme exported on one PC and
   imported on the other looks the same; a hand-broken theme file is refused.
-- M-17: a mention from another PC shows a Windows notification while vocal is in the
-  background, and its click opens the channel; the typing indicator appears and goes away.
+- M-17: with the window closed (vocal in the notification area), voice and push-to-talk
+  keep working; a mention from another PC shows a Windows notification and its click opens
+  the channel; "Start with Windows" starts it hidden and signed in; the typing indicator appears and goes away.
 - P-02: P-01 again with a real 25 MiB upload over Wi-Fi, pacing at its default, then off.
 
 ## Decisions
@@ -483,6 +505,7 @@ Every color of the interface becomes a CSS variable with a documented name (deci
 | D16 | Themes | built-in Dark, Light and High contrast; one or two accent colors; a full page for every color; JSON import and export with strict validation before applying; themes hold colors only (no fonts, images or CSS), so a shared theme file cannot run or load anything |
 | D17 | Typing indicator | an ephemeral control message relayed to the channel's online viewers, never stored; the server learns who types where and when, the same kind of metadata as message times |
 | D18 | Mention notifications | `tauri-plugin-notification` 2 (MIT OR Apache-2.0); the text stays out of notifications by default, because Windows keeps notifications in its notification center outside the encrypted store |
+| D19 | Running in the background | closing the window hides it to the notification area by default, as Discord does; quitting is in the tray menu or chosen as the close button's action; "Start with Windows" is opt-in |
 
 **End of phase:** the four checks of the roadmap pass (absent member, new device with the
 phrase, database alone, restore), M-11 to M-17 and P-02 reported, and the friends use vocal
