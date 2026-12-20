@@ -72,7 +72,7 @@ Two shorter runs of 60 s (10 clients, 3 speakers) gave the same picture: no loss
 
 ## First real use (owner, December 20, 2026)
 
-The owner updated the Docker server on his home network to phase 2, created the administrator
+The owner updated the Docker server on the owner's home network to phase 2, created the administrator
 account from the first administrator link, installed the application from the CI installer of
 T2.10 on Windows and talked with a second account in "Low latency". Two problems came up and
 were fixed the same day:
