@@ -133,6 +133,24 @@ impl Attention {
     }
 }
 
+/// What to change at start when the "Start with Windows" setting and the entry differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartFix {
+    None,
+    /// The entry was turned off outside vocal: the setting follows.
+    SettingOff,
+    /// The setting is off but an entry is left: remove it.
+    RemoveEntry,
+}
+
+pub fn reconcile_autostart(setting: bool, entry_enabled: bool) -> AutostartFix {
+    match (setting, entry_enabled) {
+        (true, false) => AutostartFix::SettingOff,
+        (false, true) => AutostartFix::RemoveEntry,
+        _ => AutostartFix::None,
+    }
+}
+
 /// Items of the notification area menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
@@ -291,6 +309,14 @@ mod tests {
         );
         assert!(hooks.contains(r#"StartupApproved\Run" "vocal""#), "{hooks}");
         assert_eq!(AUTOSTART_NAME, "vocal");
+    }
+
+    #[test]
+    fn windows_turning_the_entry_off_wins() {
+        assert_eq!(reconcile_autostart(true, true), AutostartFix::None);
+        assert_eq!(reconcile_autostart(false, false), AutostartFix::None);
+        assert_eq!(reconcile_autostart(true, false), AutostartFix::SettingOff);
+        assert_eq!(reconcile_autostart(false, true), AutostartFix::RemoveEntry);
     }
 
     #[test]

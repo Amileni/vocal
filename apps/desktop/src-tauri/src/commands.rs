@@ -295,6 +295,13 @@ impl Core {
         self.save(&settings);
     }
 
+    /// Sets "Start with Windows" without touching the entry (it was changed outside vocal).
+    pub fn set_start_with_windows(&self, on: bool) {
+        let mut settings = lock(&self.settings);
+        settings.start_with_windows = on;
+        self.save(&settings);
+    }
+
     pub fn attention(&self) -> &Attention {
         &self.attention
     }

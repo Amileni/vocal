@@ -214,17 +214,26 @@ fn set_autostart(app: &AppHandle, enabled: bool) -> Result<(), CommandError> {
     result.map_err(|e| CommandError::Failed(format!("cannot change the start with Windows: {e}")))
 }
 
-/// Makes the "Start with Windows" entry match the setting, which is the reference: an
-/// earlier failure, a cleaner or the Startup tab of the Task Manager may have changed it.
-fn sync_autostart(app: &AppHandle, wanted: bool) {
-    match app.autolaunch().is_enabled() {
-        Ok(enabled) if enabled == wanted => {}
-        Ok(_) => {
-            if let Err(error) = set_autostart(app, wanted) {
-                tracing::warn!(%error, "cannot match the start with Windows to the setting");
+/// Matches the setting and the "Start with Windows" entry at start. Windows is followed when
+/// it turned the entry off (the Startup tab of the Task Manager, a cleaner): the setting goes
+/// off too. An entry left on while the setting is off is removed.
+fn sync_autostart(app: &AppHandle, core: &Core) {
+    let wanted = core.settings().start_with_windows;
+    let enabled = match app.autolaunch().is_enabled() {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            tracing::info!(%error, "cannot read the start with Windows entry");
+            return;
+        }
+    };
+    match background::reconcile_autostart(wanted, enabled) {
+        background::AutostartFix::None => {}
+        background::AutostartFix::SettingOff => core.set_start_with_windows(false),
+        background::AutostartFix::RemoveEntry => {
+            if let Err(error) = set_autostart(app, false) {
+                tracing::warn!(%error, "cannot remove the start with Windows entry");
             }
         }
-        Err(error) => tracing::info!(%error, "cannot read the start with Windows entry"),
     }
 }
 
@@ -351,7 +360,7 @@ pub fn run() -> tauri::Result<()> {
             app.manage(watcher);
             app.manage(core.clone());
             tray::create(app.handle())?;
-            sync_autostart(app.handle(), core.settings().start_with_windows);
+            sync_autostart(app.handle(), &core);
             let launch = Launch::from_args(std::env::args());
             if launch.shows_window() {
                 tray::show_main(app.handle());
