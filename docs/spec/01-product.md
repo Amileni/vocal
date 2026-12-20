@@ -21,6 +21,7 @@ Priorities, in order: ease of use for the friends, audio quality, low latency.
 | F3 | Text chat per channel, readable without joining voice | 3 |
 | F4 | Pasted or dropped images, shown in the chat | 3 |
 | F5 | Messages kept on the server; catch-up on reconnection | 3 |
+| F11 | Chat end-to-end encrypted: the server and its administrator cannot read messages or files | 3 |
 | F6 | One account per user (username, password), created by invitation | 2 |
 | F7 | Cumulative groups shown as badges, configurable | 4 |
 | F8 | Server administration from the application | 4 |
@@ -42,12 +43,13 @@ standard output, clean shutdown on SIGTERM, runs without root privileges, no wri
 
 ## Out of scope
 
-Video, screen sharing, federation, end-to-end encryption, Linux and macOS clients, iPhone,
+Video, screen sharing, federation, end-to-end encryption of voice, Linux and macOS clients, iPhone,
 voice on mobile or in the browser, private messages and history search (later), plugins
 running inside the server (later).
 
 ## Settled decisions
 
-- The administrator can read the chat.
+- The administrator cannot read the chat: messages and files are end-to-end encrypted
+  (`06-security.md`). The server only sees metadata (author, channel, times, sizes).
 - Audio is processed outside the webview, in Rust.
 - The server never decodes voice.
