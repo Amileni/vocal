@@ -322,8 +322,10 @@ and decrypts, then checks the type again.
 - [ ] `gif_stays_animated` (decision D15): a GIF is rewritten frame by frame with the `gif`
       crate (lossless, loop count kept, comments and other application extensions dropped);
       its thumbnail is the first frame; frames, delays and pixels are unchanged.
-- [ ] `gif_limits_hold` on the receiver: 8000 × 8000 at most and frames × width × height × 4
-      under 256 MiB, otherwise only the first-frame thumbnail is shown.
+- [ ] `gif_limits_hold` on the receiver: the frame headers are read with the `gif` crate
+      without decoding pixels, and the walk stops as soon as a limit is passed: 8000 × 8000,
+      5000 frames, frames × width × height × 4 under 256 MiB; past a limit only the
+      first-frame thumbnail is shown (a file of thousands of tiny frames is in the test).
 - [ ] `decoding_limits_hold`: a 10000 × 10000 PNG header is refused without allocating it.
 - [ ] `svg_and_html_are_never_previewable`; a JPEG renamed `.png` is shown by content.
 - [ ] `upload_is_paced` by the client setting, one bucket for all uploads of the client;
@@ -344,9 +346,13 @@ and decrypts, then checks the type again.
 - [ ] Unread counts and mention counts in the channel tree; read when the chat is visible.
 - [ ] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
       thumbnail shows while the file loads); larger ones show the thumbnail and play when
-      clicked (decision D15).
+      clicked (decision D15). GIFs play only while visible (paused out of view); a setting
+      "Play GIFs: always / on hover" defaults to always, and to on hover when the system asks
+      for reduced motion.
 - [ ] Paste or drop images and files, with progress and cancel; thumbnails served by a
       `vocal-media` protocol from Rust (decision D11); CSP gains only `img-src vocal-media:`.
+- [ ] Every new color is a theme variable of T3.12's list (`chat` group), so
+      `no_raw_colors_outside_theme` stays green.
 - [ ] Vitest: message list from events, unread counters, markdown refuses HTML.
 - [ ] Rust tests of the new commands against a real server.
 
@@ -403,10 +409,16 @@ Every color of the interface becomes a CSS variable with a documented name (deci
       on any error nothing changes and the message names the first faulty key.
 - [ ] Values are applied with `style.setProperty` only after validation, never as CSS text,
       so an imported file cannot inject CSS.
-- [ ] A warning (not a refusal) when text and background contrast is under 4.5:1.
-- [ ] The chosen theme and the custom colors are saved in `settings.json`.
+- [ ] A warning (not a refusal) when a checked pair is under 4.5:1: main text on each
+      background, text on accent, status colors on the chat background. The derived
+      text-on-accent color is black or white, whichever contrasts more.
+- [ ] The chosen theme and the custom colors are saved in `settings.json` and go through the
+      same validation when loaded; on error the base theme applies and a notice says so.
+- [ ] `no_raw_colors_outside_theme`: a test fails on any hex, `rgb()` or `hsl()` color outside
+      `src/theme/`, so every later interface task keeps the themes complete.
 - [ ] Vitest: export then import gives the same theme; each validation rule refuses its case;
-      an unknown key is refused; a missing color takes the base theme's value.
+      an unknown key is refused; a missing color takes the base theme's value; a hand-edited
+      `settings.json` with a bad color falls back to the base theme.
 
 ## T3.13 Phase report
 
