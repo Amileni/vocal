@@ -77,27 +77,17 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - name: Build vocal-cli
         run: cargo build --release --locked -p vocal-cli
+      # No package needs an install script.
       - name: Install the application's packages
         working-directory: apps/desktop
-        run: npm ci
-      # With the owner's key (secrets), the installer is signed for the updater and a `.sig`
-      # file is written next to it. Without it (a fork), the installer is built without
-      # update files, and no `latest.json` is published.
+        run: npm ci --ignore-scripts
+      # Built without the signing key, so no npm package run by the build (Vite and its
+      # plugins) can read it; the next step signs the installer.
       - name: Build the installer
-        shell: bash
         working-directory: apps/desktop
         env:
           VOCAL_SOURCE_REF: ${{ github.ref_name }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            npx tauri build --ci --bundles nsis
-          else
-            echo "::warning::No updater signing key: building the installer without update files."
-            npx tauri build --ci --bundles nsis --config src-tauri/unsigned.conf.json
-          fi
+        run: npx tauri build --ci --bundles nsis
       - name: Collect
         shell: bash
         run: |
@@ -111,10 +101,28 @@ jobs:
             exit 1
           fi
           cp "${setup[0]}" dist/vocal-setup-x86_64-windows.exe
-          if [ -f "${setup[0]}.sig" ]; then
-            cp "${setup[0]}.sig" dist/vocal-setup-x86_64-windows.exe.sig
-          fi
           ls -l dist
+      # Signature for the updater (`.sig`, read by `publish` for latest.json). On the
+      # owner's repository a missing key fails the release: installed copies would
+      # otherwise never see it. A fork publishes the installer without update files.
+      - name: Sign the installer for the updater
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ "$GITHUB_REPOSITORY" = "Amileni/vocal" ]; then
+              echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing." >&2
+              exit 1
+            fi
+            echo "::warning::No updater signing key: no update files in this release."
+            exit 0
+          fi
+          npx tauri signer sign ../../dist/vocal-setup-x86_64-windows.exe
+          test -s ../../dist/vocal-setup-x86_64-windows.exe.sig
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows

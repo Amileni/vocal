@@ -96,22 +96,12 @@ mod tests {
         let config = config();
         let bundle = &config["bundle"];
         assert_eq!(bundle["targets"], serde_json::json!(["nsis"]));
-        assert_eq!(bundle["createUpdaterArtifacts"], true);
+        // Signed in a separate release step (`tauri signer sign`), away from the npm build.
+        assert_eq!(bundle["createUpdaterArtifacts"], false);
         assert_eq!(bundle["windows"]["nsis"]["installMode"], "currentUser");
         assert_eq!(
             bundle["windows"]["webviewInstallMode"]["type"],
             "downloadBootstrapper"
-        );
-    }
-
-    /// Builds without the signing key (forks, CI) merge this file to skip the update files.
-    #[test]
-    fn unsigned_config_only_drops_the_update_files() {
-        let unsigned: serde_json::Value =
-            serde_json::from_str(include_str!("../unsigned.conf.json")).unwrap();
-        assert_eq!(
-            unsigned,
-            serde_json::json!({ "bundle": { "createUpdaterArtifacts": false } })
         );
     }
 

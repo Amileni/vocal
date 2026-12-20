@@ -29,9 +29,9 @@
     "targets": [
       "nsis"
     ],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "publisher": "vocal contributors",
-    "copyright": "AGPL-3.0-only",
+    "copyright": "Copyright (C) vocal contributors, AGPL-3.0-only",
     "shortDescription": "Self-hosted voice chat",
     "icon": [
       "icons/32x32.png",

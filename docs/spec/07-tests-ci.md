@@ -78,9 +78,10 @@ Trigger: `v*` tag, pushed by the owner. A single version for the whole repositor
 1. `server`: static Linux binary (`x86_64-unknown-linux-musl`), artifact.
 2. `windows`: `vocal-cli.exe` and the application installer (Tauri, NSIS, per user, without
    administrator rights, WebView2 bootstrapper), renamed `vocal-setup-x86_64-windows.exe`.
-   With the `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets
-   (provided by the owner), the installer is signed for the updater (`.sig` file); without
-   them (a fork) it is built with `src-tauri/unsigned.conf.json` and has no update files.
+   The build never sees the signing key; a separate step signs the installer for the
+   updater (`tauri signer sign`, `.sig` file) with the `TAURI_SIGNING_PRIVATE_KEY` and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets (provided by the owner). A missing key fails
+   the release on the owner's repository; a fork publishes the installer without update files.
 3. `image` (`packages: write`): image published to `ghcr.io/<owner>/<repository>` with
    `GITHUB_TOKEN`.
 4. `publish` (`contents: write`, after 1 to 3): `latest.json` for the updater when the
