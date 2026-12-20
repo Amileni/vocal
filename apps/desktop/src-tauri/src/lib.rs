@@ -132,7 +132,7 @@ async fn install_update(
 
 /// The `vocal://` link the application was opened with, once.
 #[tauri::command]
-fn take_open_link(pending: State<'_, links::Pending>) -> Option<links::OpenLink> {
+fn take_open_link(pending: State<'_, links::Pending>) -> Option<links::LinkOutcome> {
     pending
         .0
         .lock()
@@ -145,13 +145,26 @@ fn open_links<'a>(app: &AppHandle, urls: impl IntoIterator<Item = &'a str>) {
     let Some(link) = urls.into_iter().find_map(links::parse) else {
         return;
     };
-    if let Some(pending) = app.try_state::<links::Pending>() {
-        *pending
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link.clone());
+    match (
+        app.try_state::<Arc<Core>>(),
+        app.try_state::<links::Pending>(),
+    ) {
+        // Signed in: the sign-in form is not shown, and a link kept for later would fill it
+        // hours later without context.
+        (Some(core), _) if core.is_connected() => {
+            tracing::info!("vocal:// link ignored: already signed in");
+        }
+        (core, Some(pending)) => {
+            let saved = core.map(|core| core.settings()).unwrap_or_default();
+            let outcome = links::check(link, &saved.server, &saved.fingerprint);
+            *pending
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(outcome);
+            let _ = app.emit(links::EVENT, ());
+        }
+        (_, None) => {}
     }
-    let _ = app.emit(links::EVENT, link);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.set_focus();

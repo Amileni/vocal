@@ -48,3 +48,4 @@ select { max-width: 100%; min-width: 0; font: inherit; padding: 0.3rem; border-r
 .settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
 .invite-url { width: 100%; box-sizing: border-box; }
 .update { display: flex; align-items: center; gap: 0.6rem; background: #eef2ff; border: 1px solid #c7d2fe; border-radius: 8px; padding: 0.5rem 0.8rem; }
+.notice.warning { border-left: 4px solid #b45309; padding-left: 0.5rem; }

@@ -10,7 +10,9 @@ export function Login({ notice, onConnected }: Props) {
   const [fingerprint, setFingerprint] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fromLink, setFromLink] = useState(false);
+  const [linkNotice, setLinkNotice] = useState<{ server: string; newServer: boolean } | null>(
+    null,
+  );
   const passwordInput = useRef<HTMLInputElement>(null);
 
   // The last sign-in fills the form; the password is never saved.
@@ -25,18 +27,27 @@ export function Login({ notice, onConnected }: Props) {
     );
   }, []);
 
-  // A link from the invitation page replaces the form, except the password.
+  // A `vocal://` link replaces the form, except the password. Any page can open one, so the
+  // notice names the server and the Rust side refuses a changed fingerprint.
   useEffect(() => {
     const take = () =>
       api.takeOpenLink().then(
-        (link) => {
-          if (!link) return;
+        (outcome) => {
+          if (!outcome) return;
+          if (outcome.type === "refused") {
+            setLinkNotice(null);
+            setError(
+              `A link tried to change the certificate of ${outcome.server}. It was ignored and the saved fingerprint is kept.`,
+            );
+            return;
+          }
+          const { link, newServer } = outcome;
           setServer(link.server);
           setUsername(link.username);
           setFingerprint(link.fingerprint);
           setPassword("");
           setError(null);
-          setFromLink(true);
+          setLinkNotice({ server: link.server, newServer });
           passwordInput.current?.focus();
         },
         () => {},
@@ -102,8 +113,11 @@ export function Login({ notice, onConnected }: Props) {
           />
         </label>
       </details>
-      {fromLink && !error && (
-        <p className="notice">Filled in from your invitation: type your password.</p>
+      {linkNotice && !error && (
+        <p className={linkNotice.newServer ? "notice warning" : "notice"}>
+          Filled in from a link: server <strong>{linkNotice.server}</strong>. Only type your
+          password if you just created your account on this server.
+        </p>
       )}
       {(error ?? notice) && <p className="notice">{error ?? notice}</p>}
       <button type="submit" disabled={busy}>

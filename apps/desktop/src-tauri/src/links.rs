@@ -21,9 +21,41 @@ pub struct OpenLink {
     pub fingerprint: String,
 }
 
+/// What the sign-in form does with a link. Any page can open `vocal://`, so a link is
+/// compared with what the user already trusts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum LinkOutcome {
+    /// Fill in the form. `new_server`: not the server of the last sign-in.
+    #[serde(rename_all = "camelCase")]
+    Fill { link: OpenLink, new_server: bool },
+    /// Same server as the last sign-in, another certificate fingerprint: ignored, as a swapped
+    /// certificate would be.
+    Refused { server: String },
+}
+
+/// Compares `link` with the last sign-in (`settings.json`: server and fingerprint).
+pub fn check(link: OpenLink, saved_server: &str, saved_fingerprint: &str) -> LinkOutcome {
+    let same_server = !saved_server.is_empty() && link.server.eq_ignore_ascii_case(saved_server);
+    if same_server
+        && !saved_fingerprint.is_empty()
+        && !link
+            .fingerprint
+            .eq_ignore_ascii_case(saved_fingerprint.trim())
+    {
+        return LinkOutcome::Refused {
+            server: link.server,
+        };
+    }
+    LinkOutcome::Fill {
+        new_server: !same_server,
+        link,
+    }
+}
+
 /// The link the application was opened with, until the sign-in form takes it.
 #[derive(Default)]
-pub struct Pending(pub Mutex<Option<OpenLink>>);
+pub struct Pending(pub Mutex<Option<LinkOutcome>>);
 
 /// Reads a `vocal://connect` link; `None` for anything else or any malformed value.
 pub fn parse(link: &str) -> Option<OpenLink> {
@@ -125,6 +157,74 @@ mod tests {
         ] {
             assert_eq!(parse(link), None, "{link}");
         }
+    }
+
+    fn link(server: &str, fingerprint: &str) -> OpenLink {
+        OpenLink {
+            server: server.to_owned(),
+            username: "alice".to_owned(),
+            fingerprint: fingerprint.to_owned(),
+        }
+    }
+
+    #[test]
+    fn another_fingerprint_for_the_saved_server_is_refused() {
+        let other = "ab".repeat(32);
+        assert_eq!(
+            check(
+                link("vocal.example.org:4433", &other),
+                "vocal.example.org:4433",
+                FP
+            ),
+            LinkOutcome::Refused {
+                server: "vocal.example.org:4433".to_owned()
+            }
+        );
+        // No fingerprint would switch to public certificate checks: refused too.
+        assert!(matches!(
+            check(
+                link("VOCAL.example.org:4433", ""),
+                "vocal.example.org:4433",
+                FP
+            ),
+            LinkOutcome::Refused { .. }
+        ));
+    }
+
+    #[test]
+    fn same_fingerprint_or_other_server_fills_the_form() {
+        let upper = FP.to_ascii_uppercase();
+        assert_eq!(
+            check(
+                link("vocal.example.org:4433", FP),
+                "vocal.example.org:4433",
+                &upper
+            ),
+            LinkOutcome::Fill {
+                link: link("vocal.example.org:4433", FP),
+                new_server: false
+            }
+        );
+        let other = "ab".repeat(32);
+        assert!(matches!(
+            check(
+                link("other.example.org:4433", &other),
+                "vocal.example.org:4433",
+                FP
+            ),
+            LinkOutcome::Fill {
+                new_server: true,
+                ..
+            }
+        ));
+        // First start: nothing saved yet.
+        assert!(matches!(
+            check(link("vocal.example.org:4433", FP), "", ""),
+            LinkOutcome::Fill {
+                new_server: true,
+                ..
+            }
+        ));
     }
 
     #[test]

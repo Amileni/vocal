@@ -39,6 +39,10 @@ export type UiEvent =
 
 /// A `vocal://connect` link from the invitation page: fills in the sign-in form.
 export type OpenLink = { server: string; username: string; fingerprint: string };
+/// What the sign-in form does with a link, decided on the Rust side.
+export type LinkOutcome =
+  | { type: "fill"; link: OpenLink; newServer: boolean }
+  | { type: "refused"; server: string };
 
 export type ConnectRequest = {
   server: string;
@@ -127,7 +131,7 @@ export const api = {
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),
   capturePttKey: () => invoke<string | null>("capture_ptt_key"),
-  takeOpenLink: () => invoke<OpenLink | null>("take_open_link"),
+  takeOpenLink: () => invoke<LinkOutcome | null>("take_open_link"),
   /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.
   onOpenLink: (handler: () => void): Promise<UnlistenFn> =>
     listen("vocal:open-link", () => handler()),

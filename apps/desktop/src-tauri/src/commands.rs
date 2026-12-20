@@ -461,6 +461,11 @@ impl Core {
     }
 
     /// Closes the connection, if any.
+    /// Signed in, or signing in (the session is busy).
+    pub fn is_connected(&self) -> bool {
+        self.live.try_lock().map_or(true, |live| live.is_some())
+    }
+
     pub async fn disconnect(&self) {
         let Some(live) = self.live.lock().await.take() else {
             return;

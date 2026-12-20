@@ -152,11 +152,14 @@ fn tone(path: &Path, seconds: f32) {
 async fn password_login_saves_a_token_used_next_time() {
     let server = Server::start().await;
     let mut alice = app(Files::default());
+    assert!(!alice.core.is_connected());
     let session = alice
         .core
         .connect(server.request("alice", PASSWORD))
         .await
         .unwrap();
+    // `vocal://` links are ignored while signed in.
+    assert!(alice.core.is_connected());
     let UiEvent::State {
         session_id,
         channels,
@@ -186,6 +189,7 @@ async fn password_login_saves_a_token_used_next_time() {
     .expect("no token saved");
 
     alice.core.disconnect().await;
+    assert!(!alice.core.is_connected());
     // No password: the saved token is used.
     alice
         .core
