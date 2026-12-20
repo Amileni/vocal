@@ -71,20 +71,25 @@ A change under `.github/` reruns everything. Filtering is done with `if:` on the
 Clippy also runs on Windows, otherwise `cfg(windows)` code is never analyzed. From T1.8 on, the
 Windows job publishes `vocal-cli.exe` as an artifact (7 days) for manual tests.
 
-### `release.yml` (T1.10)
+### `release.yml` (T1.10, T2.10)
 
 Trigger: `v*` tag, pushed by the owner. A single version for the whole repository.
 
 1. `server`: static Linux binary (`x86_64-unknown-linux-musl`), artifact.
-2. `windows`: `cargo build --release --locked -p vocal-cli`, artifact.
+2. `windows`: `vocal-cli.exe` and the application installer (Tauri, NSIS, per user, without
+   administrator rights, WebView2 bootstrapper), renamed `vocal-setup-x86_64-windows.exe`.
+   The build never sees the signing key; a separate step signs the installer for the
+   updater (`tauri signer sign`, `.sig` file) with the `TAURI_SIGNING_PRIVATE_KEY` and
+   `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets (provided by the owner). A missing key fails
+   the release on the owner's repository; a fork publishes the installer without update files.
 3. `image` (`packages: write`): image published to `ghcr.io/<owner>/<repository>` with
    `GITHUB_TOKEN`.
-4. `publish` (`contents: write`, after 1 to 3): files and `SHA256SUMS`, then
-   `gh release create` with generated notes; `v0.*` versions are pre-releases.
+4. `publish` (`contents: write`, after 1 to 3): `latest.json` for the updater when the
+   installer was signed, files and `SHA256SUMS`, then `gh release create` with generated
+   notes. Releases are not pre-releases (D10): the updater reads
+   `releases/latest/download/latest.json`, which skips pre-releases.
 
-In phase 2: Tauri installer (NSIS, without administrator rights) and update signing with the
-`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets, provided by the
-owner.
+The CI `desktop` job also builds the installer on Windows, unsigned, as a 7-day artifact.
 
 ### `dependabot.yml` and PR template
 

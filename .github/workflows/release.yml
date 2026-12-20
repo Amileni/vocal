@@ -60,9 +60,9 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: vocal-cli (Windows)
+    name: Windows (installer and vocal-cli)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,17 +70,63 @@ jobs:
       - name: Install Rust (rust-toolchain.toml)
         shell: bash
         run: rustup toolchain install
-      - name: Build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build vocal-cli
         run: cargo build --release --locked -p vocal-cli
-      - name: Rename
+      # No package needs an install script.
+      - name: Install the application's packages
+        working-directory: apps/desktop
+        run: npm ci --ignore-scripts
+      # Built without the signing key, so no npm package run by the build (Vite and its
+      # plugins) can read it; the next step signs the installer.
+      - name: Build the installer
+        working-directory: apps/desktop
+        env:
+          VOCAL_SOURCE_REF: ${{ github.ref_name }}
+        run: npx tauri build --ci --bundles nsis
+      - name: Collect
         shell: bash
         run: |
+          set -euo pipefail
           mkdir dist
           cp target/release/vocal-cli.exe dist/vocal-cli-x86_64-windows.exe
+          shopt -s nullglob
+          setup=(target/release/bundle/nsis/*-setup.exe)
+          if [ "${#setup[@]}" -ne 1 ]; then
+            echo "expected one installer, found ${#setup[@]}" >&2
+            exit 1
+          fi
+          cp "${setup[0]}" dist/vocal-setup-x86_64-windows.exe
+          ls -l dist
+      # Signature for the updater (`.sig`, read by `publish` for latest.json). On the
+      # owner's repository a missing key fails the release: installed copies would
+      # otherwise never see it. A fork publishes the installer without update files.
+      - name: Sign the installer for the updater
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            if [ "$GITHUB_REPOSITORY" = "Amileni/vocal" ]; then
+              echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is missing." >&2
+              exit 1
+            fi
+            echo "::warning::No updater signing key: no update files in this release."
+            exit 0
+          fi
+          npx tauri signer sign ../../dist/vocal-setup-x86_64-windows.exe
+          test -s ../../dist/vocal-setup-x86_64-windows.exe.sig
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
-          path: dist/vocal-cli-x86_64-windows.exe
+          path: dist/
           if-no-files-found: error
 
   image:
@@ -135,12 +181,38 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+      # The updater reads `latest.json` from the latest release (tauri.conf.json): only
+      # written when the installer was signed for the updater.
+      - name: Write latest.json
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          sig=dist/vocal-setup-x86_64-windows.exe.sig
+          if [ ! -f "$sig" ]; then
+            echo "::warning::No updater signature: latest.json is not published."
+            exit 0
+          fi
+          base="https://github.com/$GITHUB_REPOSITORY/releases"
+          jq -n \
+            --arg version "${TAG#v}" \
+            --arg notes "$base/tag/$TAG" \
+            --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --arg signature "$(cat "$sig")" \
+            --arg url "$base/download/$TAG/vocal-setup-x86_64-windows.exe" \
+            '{version: $version, notes: $notes, pub_date: $date,
+              platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' \
+            > dist/latest.json
+          cat dist/latest.json
       - name: Add the files for an installation without Docker
         run: |
           cp config.example.toml contrib/vocal-server.service dist/
           cd dist
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+      # Not a pre-release (D10): the updater and the installation guide use the latest
+      # release, which skips pre-releases.
       - name: Create the release
         shell: bash
         env:
@@ -148,12 +220,8 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          prerelease=()
-          # v0.* versions are pre-releases.
-          if [[ "$TAG" == v0.* ]]; then prerelease=(--prerelease); fi
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --title "$TAG" \
             --generate-notes \
-            --verify-tag \
-            "${prerelease[@]}"
+            --verify-tag

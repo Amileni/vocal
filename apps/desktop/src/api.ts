@@ -53,6 +53,8 @@ export type CommandError = {
 
 export type Invite = { url: string; expiresAtMs: number };
 
+export type UpdateInfo = { version: string; notes: string | null };
+
 export type About = { version: string; license: string; sourceUrl: string };
 
 export type Transmit = "pushToTalk" | "voiceActivity" | "continuous";
@@ -113,6 +115,8 @@ export const api = {
   setVoiceState: (muted: boolean, deafened: boolean) =>
     invoke<void>("set_voice_state", { muted, deafened }),
   about: () => invoke<About>("about"),
+  checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
   createInvite: () => invoke<Invite>("create_invite"),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),

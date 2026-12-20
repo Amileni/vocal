@@ -8,10 +8,11 @@ mod commands;
 pub mod ptt;
 pub mod settings;
 mod tokens;
+mod updates;
 
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use settings::{AudioSettings, PersonVolume, Settings};
 
@@ -113,6 +114,22 @@ async fn create_invite(core: State<'_, Arc<Core>>) -> Result<Invite, CommandErro
 }
 
 #[tauri::command]
+async fn check_update(
+    app: AppHandle,
+    pending: State<'_, updates::Pending>,
+) -> Result<Option<updates::UpdateInfo>, CommandError> {
+    updates::check(&app, &pending).await
+}
+
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    pending: State<'_, updates::Pending>,
+) -> Result<(), CommandError> {
+    updates::install(&app, &pending).await
+}
+
+#[tauri::command]
 fn about() -> About {
     about_info()
 }
@@ -171,6 +188,8 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Pending::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let emit: Emit = Arc::new(move |event| {
@@ -202,6 +221,8 @@ pub fn run() -> tauri::Result<()> {
             leave,
             set_voice_state,
             create_invite,
+            check_update,
+            install_update,
             about,
             get_settings,
             update_settings,
