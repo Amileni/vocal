@@ -2,7 +2,7 @@
 
 **Goal:** the friends switch over. Every channel has a text chat, readable without joining
 voice, end-to-end encrypted: messages, edits, deletions, replies, mentions, unread counts,
-images and files. A member who was away gets everything back; a new device gets the history
+images (animated GIFs included) and files, with themes. A member who was away gets everything back; a new device gets the history
 back with the recovery phrase; the database alone reveals no message; a backup restores.
 
 **Architecture:** the server is the MLS delivery service. It stores ciphertext, orders
@@ -28,7 +28,7 @@ approved.
   0.9 (stable line, not the 0.10 release candidates), `openmls_rust_crypto` 0.6,
   `openmls_traits` 0.6 (MIT); `ed25519-dalek` 2 (BSD-3-Clause); `bip39` 3 (CC0-1.0); `hkdf`
   0.13, `aes-gcm` 0.11 (MIT OR Apache-2.0); `blake3` 1 (CC0-1.0 OR Apache-2.0); `zeroize` 1 (MIT OR Apache-2.0); `infer` 0.22
-  (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG,
+  (MIT); `img-parts` 0.4 (MIT OR Apache-2.0); `gif` 0.14 (MIT OR Apache-2.0); `image` 0.25 (MIT OR Apache-2.0, PNG, JPEG,
   GIF and WebP features only); npm `react-markdown` (MIT). Each is justified again in the PR
   that adds it.
 - `openmls_sqlite_storage` is not used: it pins `rusqlite` 0.37, and two bundled SQLite
@@ -319,6 +319,11 @@ and decrypts, then checks the type again.
 - [ ] `jpeg_exif_is_removed` (a fixture with GPS tags, written by the test) and the pixels are
       unchanged.
 - [ ] `thumbnail_is_webp_800px` and keeps the aspect ratio.
+- [ ] `gif_stays_animated` (decision D15): a GIF is rewritten frame by frame with the `gif`
+      crate (lossless, loop count kept, comments and other application extensions dropped);
+      its thumbnail is the first frame; frames, delays and pixels are unchanged.
+- [ ] `gif_limits_hold` on the receiver: 8000 × 8000 at most and frames × width × height × 4
+      under 256 MiB, otherwise only the first-frame thumbnail is shown.
 - [ ] `decoding_limits_hold`: a 10000 × 10000 PNG header is refused without allocating it.
 - [ ] `svg_and_html_are_never_previewable`; a JPEG renamed `.png` is shown by content.
 - [ ] `upload_is_paced` by the client setting, one bucket for all uploads of the client;
@@ -337,6 +342,9 @@ and decrypts, then checks the type again.
       links open in the system browser after a confirmation.
 - [ ] Edit and delete own messages; delete others' with `MANAGE_MESSAGES`.
 - [ ] Unread counts and mention counts in the channel tree; read when the chat is visible.
+- [ ] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
+      thumbnail shows while the file loads); larger ones show the thumbnail and play when
+      clicked (decision D15).
 - [ ] Paste or drop images and files, with progress and cancel; thumbnails served by a
       `vocal-media` protocol from Rust (decision D11); CSP gains only `img-src vocal-media:`.
 - [ ] Vitest: message list from events, unread counters, markdown refuses HTML.
@@ -355,7 +363,7 @@ and decrypts, then checks the type again.
       channel with an unaccepted identity change until it is accepted.
 - [ ] Local store key in the Credential Manager (`keyring`), never in a
       file; memory only on other systems, as for tokens.
-- [ ] `docs/manual-tests.md`: M-11 to M-15 and P-02 (below) with status "to do".
+- [ ] `docs/manual-tests.md`: M-11 to M-16 and P-02 (below) with status "to do".
 
 ## T3.11 Backup and restore
 
@@ -377,12 +385,35 @@ and decrypts, then checks the type again.
 - [ ] `docs/installation.md`: backup, restore, what a backup holds and that it reveals no
       message.
 
-## T3.12 Phase report
+## T3.12 Desktop: themes
 
-**Depends on:** T3.10, T3.11. **Files:** `docs/phase-3-report.md`.
+**Depends on:** phase 2 (independent of the chat tasks). **Files:** `apps/desktop/src/theme/`,
+`apps/desktop/src/styles.css`, `apps/desktop/src-tauri/src/settings.rs`.
+
+Every color of the interface becomes a CSS variable with a documented name (decision D16).
+
+- [ ] Built-in themes: Dark (default), Light and High contrast.
+- [ ] Simple customization: one or two accent colors on top of a built-in theme; hover,
+      pressed and text-on-accent shades are derived from them.
+- [ ] Full customization page: every variable with a color picker and a live preview,
+      grouped (background, text, accent, status, chat), reset per color and for the whole theme.
+- [ ] Export as formatted JSON (`format`, `version`, `name`, `base`, `colors`), and import
+      that is checked before anything is applied: JSON of 64 KiB at most, known format and
+      version, known base, known color names only, every value `#rrggbb` or `#rrggbbaa`;
+      on any error nothing changes and the message names the first faulty key.
+- [ ] Values are applied with `style.setProperty` only after validation, never as CSS text,
+      so an imported file cannot inject CSS.
+- [ ] A warning (not a refusal) when text and background contrast is under 4.5:1.
+- [ ] The chosen theme and the custom colors are saved in `settings.json`.
+- [ ] Vitest: export then import gives the same theme; each validation rule refuses its case;
+      an unknown key is refused; a missing color takes the base theme's value.
+
+## T3.13 Phase report
+
+**Depends on:** T3.10, T3.11, T3.12. **Files:** `docs/phase-3-report.md`.
 
 - [ ] Relay p99 with 10 clients, 3 speaking, while one uploads 25 MiB, compared with phase 2.
-- [ ] Results of M-11 to M-15 and P-02 as reported; anything not run stays "to do".
+- [ ] Results of M-11 to M-16 and P-02 as reported; anything not run stays "to do".
 - [ ] The friends' switch-over: what was missing, what they asked for.
 
 ## Manual tests added in this phase
@@ -392,6 +423,8 @@ and decrypts, then checks the type again.
 - M-13: safety codes compared between two people; an identity reset shows the warning.
 - M-14: backup on the real server, restore on a test machine, the application reconnects.
 - M-15: a member offline for a day reconnects and gets everything back.
+- M-16: an animated GIF plays in the chat on both PCs; a theme exported on one PC and
+  imported on the other looks the same; a hand-broken theme file is refused.
 - P-02: P-01 again with a real 25 MiB upload over Wi-Fi, pacing at its default, then off.
 
 ## Decisions
@@ -412,7 +445,9 @@ and decrypts, then checks the type again.
 | D12 | Restoring a backup while clients are ahead | the database holds a random `history_id`, sent in `HelloOk`; `restore` writes a new one and erases the MLS group state; a client that sees a change resets `after_seq` to 0, forgets its groups and keeps its old cache apart under the old `history_id` (ids and `seq` are reused after a restore); the first client creates a new group per channel (create once), the others join it; old messages stay readable through the key backups, which do not depend on the groups; messages newer than the backup stay readable in the old cache only |
 | D13 | Unread counts across devices | `read_state(user_id, channel_id, last_read_seq)` on the server, set by `MarkRead`, pushed to the user's other sessions; mention counts from the clear `mentions` ids |
 | D14 | Local message cache | a `rusqlite` 0.44 file in the application data folder; each value encrypted with AES-256-GCM under a 32-byte key kept in the Credential Manager |
+| D15 | Animated GIFs | shown animated in the chat without opening them; GIFs are not re-encoded to WebP (`image` cannot write animated WebP), they are rewritten losslessly to drop metadata, with a first-frame WebP thumbnail for loading and for GIFs over 8 MiB |
+| D16 | Themes | built-in Dark, Light and High contrast; one or two accent colors; a full page for every color; JSON import and export with strict validation before applying; themes hold colors only (no fonts, images or CSS), so a shared theme file cannot run or load anything |
 
 **End of phase:** the four checks of the roadmap pass (absent member, new device with the
-phrase, database alone, restore), M-11 to M-15 and P-02 reported, and the friends use vocal
+phrase, database alone, restore), M-11 to M-16 and P-02 reported, and the friends use vocal
 instead of TeamSpeak.
