@@ -357,7 +357,10 @@ fn removed_device_cannot_decrypt_after_commit() {
     let commit = alice.device.commit_pending(CHANNEL).unwrap().unwrap();
     ds.commit(&commit).unwrap();
     let changes = alice.catch_up(&ds, &book);
-    assert!(changes.is_empty(), "own commit: {changes:?}");
+    assert!(
+        matches!(changes[..], [MembershipChange::Removed(s)] if s.user_id == 3),
+        "own commit: {changes:?}"
+    );
     let seen_by_bob = bob.catch_up(&ds, &book);
     assert!(matches!(seen_by_bob[..], [MembershipChange::Removed(s)] if s.user_id == 3));
     carol.catch_up(&ds, &book);
@@ -633,4 +636,66 @@ fn external_commit_may_remove_the_joiners_former_leaf() {
     assert_eq!(alice.device.members(CHANNEL).unwrap().len(), 2);
     let sent = bob.send(b"back");
     assert_receives(&mut alice, &bob, &sent);
+}
+
+#[test]
+fn new_signing_key_replaces_the_device_identity() {
+    let (_ds, mut alice, _bob, _book) = alice_and_bob();
+    let old_key = alice.device_key();
+    assert!(alice.device.certificate().is_some());
+    alice.device.new_signing_key().unwrap();
+    assert_ne!(alice.device.public_key(), old_key);
+    assert!(alice.device.certificate().is_none());
+    assert!(!alice.device.has_group(CHANNEL));
+    let certificate = alice
+        .identity
+        .certify(&alice.device.public_key(), alice.user_id);
+    alice.device.set_certificate(certificate.clone()).unwrap();
+    assert_eq!(alice.device.certificate(), Some(&certificate));
+}
+
+#[test]
+fn new_signing_key_is_kept_in_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let mut device = Device::open(LocalStore::open(&path, &[1; 32]).unwrap()).unwrap();
+    device.new_signing_key().unwrap();
+    let key = device.public_key();
+    drop(device);
+    let device = Device::open(LocalStore::open(&path, &[1; 32]).unwrap()).unwrap();
+    assert_eq!(device.public_key(), key);
+}
+
+#[test]
+fn group_channels_lists_the_groups_held() {
+    let (_ds, mut alice, _bob, _book) = alice_and_bob();
+    assert_eq!(alice.device.group_channels(), vec![CHANNEL]);
+    alice.device.forget_group(CHANNEL).unwrap();
+    assert!(alice.device.group_channels().is_empty());
+}
+
+#[test]
+fn confirmed_commit_reports_its_removals() {
+    let (mut ds, mut alice, mut bob, book) = alice_and_bob();
+    let bob_leaf = alice
+        .device
+        .members(CHANNEL)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.device.user_id == bob.user_id)
+        .unwrap()
+        .leaf_index;
+    let group_id = alice.device.group_id(CHANNEL).unwrap();
+    ds.propose_remove(&group_id, bob_leaf);
+    alice.catch_up(&ds, &book);
+    let commit = alice.device.commit_pending(CHANNEL).unwrap().unwrap();
+    ds.commit(&commit).unwrap();
+    let changes = alice.device.confirm_commit(CHANNEL).unwrap();
+    assert!(
+        matches!(changes[..], [MembershipChange::Removed(s)] if s.user_id == 2),
+        "{changes:?}"
+    );
+    // The commit, read back from the log, is not reported twice.
+    assert!(alice.catch_up(&ds, &book).is_empty());
+    bob.catch_up(&ds, &book);
 }

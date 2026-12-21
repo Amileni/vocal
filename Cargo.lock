@@ -7155,6 +7155,7 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "hound",
+ "prost",
  "quinn",
  "rtrb",
  "rustls",
@@ -7164,8 +7165,10 @@ dependencies = [
  "tokio",
  "tracing",
  "vocal-audio",
+ "vocal-e2e",
  "vocal-protocol",
  "vocal-server",
+ "zeroize",
 ]
 
 [[package]]
