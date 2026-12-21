@@ -431,6 +431,63 @@ async fn unreferenced_file_is_erased() {
     assert!(matches!(&reply, S::Error(e) if e.code() == pb::ErrorCode::BadRequest));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_uploads_of_the_same_bytes_keep_the_file() {
+    let (dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
+    let body = bytes(64 * 1024, 12);
+    for _ in 0..5 {
+        let mut uploads = tokio::task::JoinSet::new();
+        // At most 4 file streams per session.
+        for _ in 0..4 {
+            let (conn, body) = (alice.conn.clone(), body.clone());
+            uploads.spawn(async move { upload(&conn, Upload::of(&body)).await });
+        }
+        let ids = uploads.join_all().await;
+        let first = *ids[0].as_ref().unwrap();
+        assert!(ids.iter().all(|id| id == &Ok(first)), "{ids:?}");
+        assert_eq!(stored(&files_dir(&dir)).len(), 1);
+        let message = message_id(&alice.send_files(LOBBY, b"c", &[first]).await);
+        assert_eq!(download(&alice.conn, first).await.unwrap(), body);
+        alice
+            .request(C::DeleteMessage(pb::DeleteMessage {
+                message_id: message,
+            }))
+            .await;
+        assert!(stored(&files_dir(&dir)).is_empty());
+    }
+}
+
+/// The sweep never takes a file whose upload is being stored.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sweep_during_uploads_keeps_their_files() {
+    let (dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let alice = Client::login(&endpoint, &server, "alice").await;
+    let now = vocal_server::accounts::now_ms();
+    let sweeping = async {
+        for _ in 0..200 {
+            server.sweep_files(now).await;
+            tokio::task::yield_now().await;
+        }
+    };
+    let uploading = async {
+        let mut ids = Vec::new();
+        for seed in 0..40 {
+            ids.push(
+                upload(&alice.conn, Upload::of(&bytes(4096, seed)))
+                    .await
+                    .unwrap(),
+            );
+        }
+        ids
+    };
+    let ((), ids) = tokio::join!(sweeping, uploading);
+    server.sweep_files(now).await;
+    assert_eq!(stored(&files_dir(&dir)).len(), ids.len());
+}
+
 #[tokio::test]
 async fn client_file_name_never_reaches_the_disk() {
     let (dir, server) = start_server().await;

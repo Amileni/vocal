@@ -86,6 +86,9 @@ pub struct FileStore {
     reserved: Mutex<u64>,
     /// Shared by every download.
     pub pacer: Pacer,
+    /// Held while a file moves into `files/` or out of it, so that its row and its bytes
+    /// change together: two uploads of the same bytes, an erase and the sweep never interleave.
+    disk: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for FileStore {
@@ -120,6 +123,7 @@ impl FileStore {
             quota: quota_gib.saturating_mul(GIB),
             reserved: Mutex::new(0),
             pacer: Pacer::mib_per_second(transfer_mib_per_s),
+            disk: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -186,6 +190,7 @@ impl FileStore {
             upload.channel_id,
             upload.user_id,
         );
+        let _disk = self.disk.lock().await;
         let existing = self
             .db
             .call(move |conn| {
@@ -227,6 +232,7 @@ impl FileStore {
         match inserted {
             Ok(id) => Ok(id),
             Err(error) => {
+                // No row has these bytes: the lock kept every other upload out.
                 remove_quietly(&final_path);
                 Err(error.into())
             }
@@ -268,8 +274,33 @@ impl FileStore {
         })
     }
 
-    /// Erases the files of these hashes from the disk (their rows are already gone).
+    /// Erases the files of these hashes from the disk (their rows are already gone). A hash
+    /// uploaded again since its row went keeps its file.
     pub async fn erase(&self, hashes: Vec<Vec<u8>>) {
+        if hashes.is_empty() {
+            return;
+        }
+        let _disk = self.disk.lock().await;
+        let hashes = match self
+            .db
+            .call(move |conn| {
+                let mut known = conn.prepare("SELECT 1 FROM files WHERE blake3 = ?1")?;
+                let mut gone = Vec::with_capacity(hashes.len());
+                for blake3 in hashes {
+                    if !known.exists([blake3.as_slice()])? {
+                        gone.push(blake3);
+                    }
+                }
+                Ok(gone)
+            })
+            .await
+        {
+            Ok(gone) => gone,
+            Err(error) => {
+                warn!(%error, "cannot check files before erasing them");
+                return;
+            }
+        };
         for blake3 in hashes {
             let path = self.path_of(&blake3);
             if let Err(error) = tokio::fs::remove_file(&path).await
@@ -284,22 +315,29 @@ impl FileStore {
     /// and files on disk that have no row. Returns how many files went.
     pub async fn sweep(&self, now_ms: i64) -> Result<usize, FileError> {
         let cutoff = now_ms - UNREFERENCED_TTL_MS;
-        let (expired, known) = self
+        let expired = self
             .db
             .call(move |conn| {
                 let tx = conn.transaction()?;
                 let expired = take_unreferenced(&tx, "AND created_at < ?1", [cutoff])?;
-                let known: Vec<Vec<u8>> = tx
-                    .prepare("SELECT blake3 FROM files")?
-                    .query_map([], |r| r.get(0))?
-                    .collect::<Result<_, _>>()?;
                 tx.commit()?;
-                Ok((expired, known))
+                Ok(expired)
             })
             .await?;
         let count = expired.len();
         self.erase(expired).await;
-        // Files left behind by a crash between the rename and the insert, or the reverse.
+        // Files left behind by a crash between the rename and the insert, or the reverse. The
+        // lock keeps uploads from storing a file between the listing of rows and of the disk.
+        let _disk = self.disk.lock().await;
+        let known: Vec<Vec<u8>> = self
+            .db
+            .call(|conn| {
+                Ok(conn
+                    .prepare("SELECT blake3 FROM files")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<_, _>>()?)
+            })
+            .await?;
         let known: std::collections::HashSet<String> = known.iter().map(|b| hex(b)).collect();
         let mut stray = 0;
         let mut entries = tokio::fs::read_dir(&self.dir).await?;
