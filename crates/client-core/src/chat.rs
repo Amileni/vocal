@@ -1168,6 +1168,8 @@ impl Client {
     /// Uploads bytes into `channel_id` as they are, paced by `pacer`, and returns the file id.
     /// For measurements (`vocal-cli bench`): the bytes must already be encrypted, no message
     /// refers to the file and the server deletes it after a while. Needs no chat session.
+    /// Hidden from the documentation: application code must go through `send_message`.
+    #[doc(hidden)]
     pub async fn upload_blob(
         &self,
         channel_id: u64,
