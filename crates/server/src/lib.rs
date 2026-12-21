@@ -2,14 +2,17 @@
 
 pub mod accounts;
 pub mod auth;
+mod backups;
 pub mod channels;
 pub mod chat;
 mod config;
 pub mod db;
+mod devices;
 mod events;
 mod http;
 pub mod invites;
 pub mod limits;
+mod mls;
 mod net;
 pub mod perm;
 mod rate;
@@ -112,6 +115,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         "vocal-server listening"
     );
 
+    let sender = Arc::new(mls::ServerSender::load_or_create(&config.data_dir)?);
     let channel_list = db.call(|conn| channels::list(conn)).await?;
     let history_id = db.call(|conn| events::history_id(conn)).await?;
     let shared = Arc::new(session::Shared::new(
@@ -119,8 +123,11 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         base_url,
         channel_list,
         history_id,
+        sender,
         options,
     ));
+    // Permissions may have changed while the server was stopped (`vocal-server channel`).
+    shared.propose_removals().await?;
 
     let http_listener = tokio::net::TcpListener::bind(config.http_listen)
         .await

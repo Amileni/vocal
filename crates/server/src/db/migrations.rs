@@ -8,6 +8,7 @@ use super::DbError;
 const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_initial.sql"),
     include_str!("../../migrations/0002_chat.sql"),
+    include_str!("../../migrations/0003_e2e.sql"),
 ];
 
 /// Schema version of a fully migrated database: the number of migrations.

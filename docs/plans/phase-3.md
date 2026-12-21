@@ -222,25 +222,33 @@ external sender key pair is created at first start in `data_dir` (mode 0600) and
 backups. `openmls::PublicGroup` runs over its own `PublicStorageProvider` on
 `mls_public_state` (decision D4).
 
-- [ ] `register_identity_once`: a second, different identity key needs `ResetIdentity`
+- [x] `register_identity_once`: a second, different identity key needs `ResetIdentity`
       (the account's other devices are revoked and every channel is told).
-- [ ] `register_device_checks_certificate` against the account's identity key.
-- [ ] `create_group_only_once` per channel (compare-and-set at epoch 0).
-- [ ] `commit_with_stale_epoch_gets_conflict`; the accepted commit becomes a `seq` event and
+- [x] `register_device_checks_certificate` against the account's identity key.
+- [x] `create_group_only_once` per channel (compare-and-set at epoch 0).
+- [x] `commit_with_stale_epoch_gets_conflict`; the accepted commit becomes a `seq` event and
       its group info is kept.
-- [ ] `external_join_requires_view_channel`, and its credential must be a registered,
+- [x] `external_join_requires_view_channel`, and its credential must be a registered,
       non-revoked device of the joining account.
-- [ ] `commit_carries_its_group_info`: every commit is sent with the group info of the epoch
+- [x] `commit_carries_its_group_info`: every commit is sent with the group info of the epoch
       it creates, in the same message; the server checks its epoch and tree hash against its
       `PublicGroup` before accepting the commit, so the stored group info is never stale.
-- [ ] `commit_must_include_pending_proposals`: a commit (an empty one or an update included)
+- [x] `commit_must_include_pending_proposals`: a commit (an empty one or an update included)
       that leaves out a pending removal proposal is refused.
-- [ ] `losing_view_channel_proposes_removal` as external sender, for every device of the
+- [x] `losing_view_channel_proposes_removal` as external sender, for every device of the
       account; same for a disabled account and a revoked device.
-- [ ] `application_message_needs_current_epoch_and_no_pending_proposal` → `CONFLICT`.
-- [ ] `key_backups_are_per_user`: upload, fetch with `GetHistory`, replaced on edit, never
+- [x] `application_message_needs_current_epoch_and_no_pending_proposal` → `CONFLICT`.
+- [x] `key_backups_are_per_user`: upload, fetch with `GetHistory`, replaced on edit, never
       readable by another account.
-- [ ] `group_removed_with_channel`.
+- [x] `group_removed_with_channel`.
+- [x] `member_cannot_remove_another_member` (review of T3.4): the server accepts a removal
+      only as its own proposal, or a joiner's own former leaf in an external commit.
+- [x] Group infos (`CreateGroup`, `Commit`) with another ciphersuite are refused, so the
+      ignore of RUSTSEC-2026-0387 holds on the server too.
+- [x] Review: an external commit is accepted while a removal is pending and the removal is
+      proposed again; `device_rejoins_in_place_of_its_former_leaf`; an external commit that
+      removes another leaf is `FORBIDDEN` (unit test: `openmls` builds no such commit);
+      `group_info_must_allow_external_joins`.
 
 ## T3.6 Client: chat session and catch-up
 

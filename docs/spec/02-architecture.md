@@ -22,7 +22,7 @@ config.example.toml
 Dependency direction: `protocol` ← `audio` ← `client-core` ← (`cli`, `apps/desktop`), and
 `protocol` ← `e2e` ← `client-core`. `server` depends on `protocol` and, for the public MLS
 group state of the delivery service, on `openmls` (phase 3); never on `e2e`, which holds
-client secrets.
+client secrets (its integration tests use `e2e` as a dev-dependency, to act as clients).
 
 ## Required libraries
 

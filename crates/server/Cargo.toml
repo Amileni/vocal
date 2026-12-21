@@ -15,11 +15,15 @@ bytes.workspace = true
 aws-lc-rs.workspace = true
 axum.workspace = true
 prost.workspace = true
+openmls.workspace = true
+openmls_rust_crypto.workspace = true
+openmls_traits.workspace = true
 quinn.workspace = true
 rcgen.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
@@ -29,6 +33,7 @@ vocal-protocol.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+vocal-e2e.workspace = true
 tokio = { workspace = true, features = ["io-util", "net"] }
 
 [lints]
