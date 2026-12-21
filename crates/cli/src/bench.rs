@@ -6,6 +6,10 @@
 //! share one clock, which makes this one-way time exact. All clients log in with the same
 //! account: the first one with the given credentials, the others with the session token it
 //! received.
+//!
+//! With an upload, the last client sends that many random bytes as one file into the channel
+//! from a quarter of the run on, paced like the application (decision D9), and the voice
+//! packets sent while it lasts are counted apart.
 
 use std::fmt;
 use std::sync::Arc;
@@ -15,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, ensure};
 use tokio::sync::mpsc;
 use tokio::time::{Instant, MissedTickBehavior};
-use vocal_client_core::{Client, ClientEvent, ConnectOptions, Credentials, VoiceSender};
+use vocal_client_core::{Client, ClientEvent, ConnectOptions, Credentials, Pacer, VoiceSender};
 use vocal_protocol::VoiceHeader;
 
 /// One packet per 20 ms, as the `Voice` profile sends.
@@ -35,6 +39,26 @@ pub struct BenchOptions {
     pub speakers: usize,
     pub duration: Duration,
     pub channel: u64,
+    pub upload: Option<UploadOptions>,
+}
+
+/// A file uploaded by the last client during the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadOptions {
+    pub bytes: usize,
+    /// Upload limit in MiB/s; 0 = none.
+    pub pace_mib_per_s: u64,
+}
+
+/// What the upload took and the voice packets sent during it and outside it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UploadReport {
+    pub bytes: usize,
+    pub pace_mib_per_s: u64,
+    pub started: Duration,
+    pub took: Duration,
+    pub during: VoiceStats,
+    pub quiet: VoiceStats,
 }
 
 /// Voice packets over a period.
@@ -70,6 +94,7 @@ pub struct BenchReport {
     pub speakers: usize,
     pub duration: Duration,
     pub voice: VoiceStats,
+    pub upload: Option<UploadReport>,
     /// Session token received by the first client after a password login.
     pub issued_token: Option<Vec<u8>>,
 }
@@ -107,8 +132,43 @@ impl fmt::Display for BenchReport {
             self.duration.as_secs_f64()
         )?;
         write_voice(f, "voice", &self.voice)?;
+        if let Some(upload) = &self.upload {
+            let pace = match upload.pace_mib_per_s {
+                0 => "no limit".to_owned(),
+                mib => format!("limit {mib} MiB/s"),
+            };
+            let secs = upload.took.as_secs_f64();
+            let rate = if secs > 0.0 {
+                upload.bytes as f64 / (1024.0 * 1024.0) / secs
+            } else {
+                0.0
+            };
+            writeln!(
+                f,
+                "upload: {:.1} MiB ({pace}) from {:.1} s, took {:.2} s ({rate:.2} MiB/s)",
+                upload.bytes as f64 / (1024.0 * 1024.0),
+                upload.started.as_secs_f64(),
+                secs
+            )?;
+            write_voice(f, "voice during upload", &upload.during)?;
+            write_voice(f, "voice outside upload", &upload.quiet)?;
+        }
         Ok(())
     }
+}
+
+/// Bytes without visible structure, standing in for an encrypted file (xorshift64).
+fn noise(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut bytes = Vec::with_capacity(len + 8);
+    while bytes.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        bytes.extend_from_slice(&state.to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
 }
 
 /// Microseconds since `epoch`.
@@ -255,6 +315,20 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
         })
         .collect();
 
+    let uploader = match (options.upload, clients.last()) {
+        (Some(upload), Some(client)) => {
+            let blob = noise(upload.bytes);
+            let pacer = Pacer::mib_per_second(upload.pace_mib_per_s);
+            let start = epoch + options.duration / 4;
+            tokio::time::sleep_until(start).await;
+            let file = client.upload_blob(options.channel, &blob, &pacer).await;
+            let done = Instant::now();
+            file.context("the upload failed")?;
+            Some((upload, micros(epoch, start), micros(epoch, done)))
+        }
+        _ => None,
+    };
+
     tokio::time::sleep_until(end).await;
 
     let mut sent = Vec::new();
@@ -275,11 +349,40 @@ pub async fn run(options: BenchOptions) -> anyhow::Result<BenchReport> {
         samples.extend(receiver.await?);
     }
 
+    let upload = uploader.map(|(upload, from, to)| {
+        let during = voice_stats(&sent, &samples, receivers_per_packet, from, to);
+        let outside: Vec<u64> = sent
+            .iter()
+            .copied()
+            .filter(|t| !(from..=to).contains(t))
+            .collect();
+        let outside_samples: Vec<(u64, u64)> = samples
+            .iter()
+            .copied()
+            .filter(|(t, _)| !(from..=to).contains(t))
+            .collect();
+        UploadReport {
+            bytes: upload.bytes,
+            pace_mib_per_s: upload.pace_mib_per_s,
+            started: Duration::from_micros(from),
+            took: Duration::from_micros(to.saturating_sub(from)),
+            during,
+            quiet: voice_stats(
+                &outside,
+                &outside_samples,
+                receivers_per_packet,
+                0,
+                u64::MAX,
+            ),
+        }
+    });
+
     Ok(BenchReport {
         clients: options.clients,
         speakers: options.speakers,
         duration: options.duration,
         voice: voice_stats(&sent, &samples, receivers_per_packet, 0, u64::MAX),
+        upload,
         issued_token,
     })
 }
@@ -330,7 +433,36 @@ mod tests {
             speakers: 3,
             duration: Duration::from_secs_f64(seconds),
             channel: 1,
+            upload: None,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn bench_measures_voice_during_an_upload() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = server(dir.path()).await;
+        let mut options = options(&server, 4.0);
+        options.clients = 4;
+        options.speakers = 2;
+        // 2 MiB at 2 MiB/s: about one second inside the four.
+        options.upload = Some(UploadOptions {
+            bytes: 2 * 1024 * 1024,
+            pace_mib_per_s: 2,
+        });
+        let report = run(options).await.unwrap();
+        println!("{report}");
+        let upload = report.upload.as_ref().expect("upload report");
+        assert_eq!(upload.bytes, 2 * 1024 * 1024);
+        assert!(upload.took >= Duration::from_millis(500), "{report}");
+        assert!(upload.during.sent > 0 && upload.quiet.sent > 0, "{report}");
+        assert_eq!(
+            upload.during.sent + upload.quiet.sent,
+            report.voice.sent,
+            "{report}"
+        );
+        assert_eq!(report.voice.lost(), 0, "{report}");
+        assert!(report.to_string().contains("during upload"), "{report}");
+        server.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -9,7 +9,7 @@
 //! On Windows, the microphone and speakers replace the files that are not given
 //! (`--input-device`, `--output-device`, `--exclusive`, `--backend`; `--list-devices`).
 //!
-//! `vocal-cli ... bench [--clients 10] [--speakers 3] [--seconds 60]`
+//! `vocal-cli ... bench [--clients 10] [--speakers 3] [--seconds 60] [--upload-mib 25 [--upload-pace 1]]`
 
 mod bench;
 mod known_servers;
@@ -113,6 +113,13 @@ enum Command {
         /// Channel id.
         #[arg(long, default_value_t = 1)]
         channel: u64,
+        /// The last client uploads a file of this many MiB from a quarter of the run on
+        /// (0 = no upload); the voice sent during the upload is reported apart.
+        #[arg(long, default_value_t = 0)]
+        upload_mib: u64,
+        /// Upload limit in MiB/s, as the application's setting (0 = no limit).
+        #[arg(long, default_value_t = 1)]
+        upload_pace: u64,
     },
 }
 
@@ -243,8 +250,27 @@ async fn main() -> anyhow::Result<()> {
             speakers,
             seconds,
             channel,
+            upload_mib,
+            upload_pace,
         }) => {
-            return run_bench(&args.connection()?, *clients, *speakers, *seconds, *channel).await;
+            let upload = (*upload_mib > 0)
+                .then(|| {
+                    let bytes = usize::try_from(upload_mib.saturating_mul(1024 * 1024))
+                        .context("--upload-mib: too large")?;
+                    anyhow::Ok(bench::UploadOptions {
+                        bytes,
+                        pace_mib_per_s: *upload_pace,
+                    })
+                })
+                .transpose()?;
+            let bench = BenchArgs {
+                clients: *clients,
+                speakers: *speakers,
+                seconds: *seconds,
+                channel: *channel,
+                upload,
+            };
+            return run_bench(&args.connection()?, bench).await;
         }
         None => bail!("missing command: join or bench (see --help)"),
     };
@@ -264,14 +290,24 @@ async fn main() -> anyhow::Result<()> {
     .await
 }
 
-/// `vocal-cli bench`: prints the report on standard output.
-async fn run_bench(
-    connection: &Connection<'_>,
+/// The options of `vocal-cli bench`.
+struct BenchArgs {
     clients: usize,
     speakers: usize,
     seconds: f64,
     channel: u64,
-) -> anyhow::Result<()> {
+    upload: Option<bench::UploadOptions>,
+}
+
+/// `vocal-cli bench`: prints the report on standard output.
+async fn run_bench(connection: &Connection<'_>, bench: BenchArgs) -> anyhow::Result<()> {
+    let BenchArgs {
+        clients,
+        speakers,
+        seconds,
+        channel,
+        upload,
+    } = bench;
     let duration = Duration::try_from_secs_f64(seconds)
         .ok()
         .filter(|d| !d.is_zero())
@@ -288,6 +324,7 @@ async fn run_bench(
         speakers,
         duration,
         channel,
+        upload,
     };
     let (credentials, saved) = saved_or_password(connection)?;
     let report = match bench::run(options(credentials)).await {
@@ -700,6 +737,8 @@ mod tests {
             "bench",
             "--channel",
             "2",
+            "--upload-mib",
+            "25",
         ])
         .unwrap();
         let Some(Command::Bench {
@@ -707,12 +746,15 @@ mod tests {
             speakers,
             seconds,
             channel,
+            upload_mib,
+            upload_pace,
         }) = args.command
         else {
             panic!("expected bench");
         };
         assert_eq!((clients, speakers, seconds), (10, 3, 60.0));
         assert_eq!(channel, 2);
+        assert_eq!((upload_mib, upload_pace), (25, 1));
     }
 
     #[test]

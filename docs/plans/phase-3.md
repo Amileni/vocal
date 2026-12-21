@@ -484,8 +484,8 @@ notifications go on (decision D19).
 
 **Depends on:** T3.10, T3.11, T3.12, T3.13. **Files:** `docs/phase-3-report.md`.
 
-- [ ] Relay p99 with 10 clients, 3 speaking, while one uploads 25 MiB, compared with phase 2.
-- [ ] Results of M-11 to M-17 and P-02 as reported; anything not run stays "to do".
+- [x] Relay p99 with 10 clients, 3 speaking, while one uploads 25 MiB, compared with phase 2.
+- [x] Results of M-11 to M-17 and P-02 as reported; anything not run stays "to do".
 - [ ] The friends' switch-over: what was missing, what they asked for.
 
 ## Manual tests added in this phase
