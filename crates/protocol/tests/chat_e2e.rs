@@ -300,3 +300,24 @@ fn file_stream_messages_carry_no_name_or_type() {
         header
     );
 }
+
+#[test]
+fn file_stream_frames_round_trip() {
+    round_trip_client(pb::client_message::Body::UploadRequest(pb::UploadRequest {
+        channel_id: 1,
+        size: 1024,
+        blake3: vec![7; 32],
+    }));
+    round_trip_client(pb::client_message::Body::DownloadRequest(
+        pb::DownloadRequest { file_id: 9 },
+    ));
+    round_trip_server(pb::server_message::Body::UploadAccepted(
+        pb::UploadAccepted {},
+    ));
+    round_trip_server(pb::server_message::Body::UploadDone(pb::UploadDone {
+        file_id: 9,
+    }));
+    round_trip_server(pb::server_message::Body::DownloadHeader(
+        pb::DownloadHeader { size: 1024 },
+    ));
+}

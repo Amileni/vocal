@@ -55,7 +55,7 @@ async fn migrations_apply_on_empty_database() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
 
     let groups = db
         .call(|conn| {
@@ -141,10 +141,12 @@ async fn migrations_apply_on_empty_database() {
             "channels",
             "devices",
             "events",
+            "files",
             "groups",
             "identity_keys",
             "invites",
             "key_backups",
+            "message_files",
             "messages",
             "mls_groups",
             "mls_handshakes",

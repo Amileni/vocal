@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tracing::warn;
 use vocal_protocol::pb::{self, client_message::Body as In, server_message::Body as Out};
-use vocal_protocol::perm::SEND_MESSAGES;
+use vocal_protocol::perm::{ATTACH_FILES, SEND_MESSAGES};
 
 use super::{Shared, error_body, send_event};
 use crate::chat::{ChatError, Check, NewMessage, Payload};
@@ -68,11 +68,8 @@ pub(super) async fn respond(
             let channel = send.channel_id;
             if !access.can_see(channel) {
                 Err(ChatError::NotFound)
-            } else if access.in_channel(channel) & SEND_MESSAGES == 0 {
+            } else if !may_send(access.in_channel(channel), !send.file_ids.is_empty()) {
                 Err(ChatError::Forbidden)
-            } else if !send.file_ids.is_empty() {
-                // Files come with the transfers (T3.7).
-                Err(ChatError::BadRequest("files are not supported yet"))
             } else if let Some(device) = device {
                 let check = mls_check(device, send.mls_message.clone());
                 let message = NewMessage {
@@ -82,6 +79,7 @@ pub(super) async fn respond(
                     mentions: send.mentions,
                     mls_message: send.mls_message,
                     ciphertext: send.ciphertext,
+                    file_ids: send.file_ids,
                 };
                 let _order = shared.chat_order.lock().await;
                 shared
@@ -281,4 +279,9 @@ impl Shared {
             }
         }
     }
+}
+
+/// Sending needs SEND_MESSAGES, and ATTACH_FILES as well when the message refers to files.
+fn may_send(bits: u32, with_files: bool) -> bool {
+    bits & SEND_MESSAGES != 0 && (!with_files || bits & ATTACH_FILES != 0)
 }

@@ -35,5 +35,9 @@ max_upload_mib = 25
 # Storage quota for files, in GiB (phase 3).
 storage_quota_gib = 10
 
+# Speed limit shared by every file download, in MiB/s (phase 3). It keeps file transfers from
+# filling the server's upload link and delaying voice. 0 = no limit.
+max_transfer_mib_per_s = 1
+
 # Files of the Android web app (phase 5).
 web_dir = ""

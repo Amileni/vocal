@@ -7240,6 +7240,7 @@ dependencies = [
  "argon2",
  "aws-lc-rs",
  "axum",
+ "blake3",
  "bytes",
  "openmls",
  "openmls_rust_crypto",

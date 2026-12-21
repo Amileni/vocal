@@ -3,6 +3,7 @@
 
 mod chat;
 mod e2e;
+mod files;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -25,6 +26,7 @@ use crate::chat::ChatStore;
 use crate::db::{Db, DbError};
 use crate::devices::BoundDevice;
 use crate::events;
+use crate::files::FileStore;
 use crate::invites;
 use crate::limits::LoginLimiter;
 use crate::mls::ServerSender;
@@ -77,6 +79,8 @@ pub(crate) struct Shared {
     chat_order: tokio::sync::Mutex<()>,
     /// The MLS external sender of every group.
     sender: Arc<ServerSender>,
+    /// Encrypted files and the download pacing.
+    pub(crate) files: Arc<FileStore>,
 }
 
 #[derive(Default)]
@@ -215,11 +219,13 @@ impl Shared {
         channels: Vec<Channel>,
         history_id: Vec<u8>,
         sender: Arc<ServerSender>,
+        files: Arc<FileStore>,
         options: ServerOptions,
     ) -> Self {
         Self {
             sender,
-            chat: ChatStore::new(db.clone()),
+            chat: ChatStore::with_files(db.clone(), files.clone()),
+            files,
             history_id,
             chat_order: tokio::sync::Mutex::new(()),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
@@ -809,18 +815,26 @@ async fn serve(
     conn: &Connection,
     control: &mut Control,
     session: u32,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     outbound: &mut mpsc::Receiver<pb::ServerMessage>,
 ) -> Result<(), Fail> {
     let mut rate = RateWindow::with_max(MAX_CONTROL_PER_SECOND);
     let mut typing = chat::TypingLimit::default();
+    // Ended with the session: dropping the set aborts them.
+    let mut file_streams = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
             stream = conn.accept_bi() => {
                 let (send, recv) = stream.map_err(|_| Fail::Lost)?;
-                // File streams come in phase 3; nothing else is accepted after the control
-                // stream.
-                reject_stream(send, recv);
+                while file_streams.try_join_next().is_some() {}
+                if file_streams.len() >= files::MAX_FILE_STREAMS {
+                    reject_stream(send, recv);
+                    continue;
+                }
+                let shared = shared.clone();
+                file_streams.spawn(async move {
+                    files::serve_stream(send, recv, session, &shared).await;
+                });
             }
             Some(event) = outbound.recv() => control.send_message(&event).await?,
             msg = control.next() => {

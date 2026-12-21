@@ -60,13 +60,23 @@ Datagram send buffer: 16 KiB, oldest dropped first. Voice is never retransmitted
 Files are encrypted by the sending client (`06-security.md`): the server receives neither
 their name nor their type, only encrypted bytes. A thumbnail is a file of its own.
 
+Frames on a file stream are `ClientMessage` and `ServerMessage` frames, as on the control
+stream, with `request_id` 0. At most 4 file streams are open at once on a connection; more
+are reset.
+
 - Upload: type `0x02`, one `UploadRequest { channel_id, size, blake3 }` frame (needs
   `ATTACH_FILES` in the channel; size and quota checked before any byte is read), reply
-  `UploadAccepted` or `Error`, then exactly `size` bytes; the server checks size and BLAKE3 of
-  the encrypted bytes and replies `UploadDone { file_id }`.
+  `UploadAccepted` or `Error`, then exactly `size` bytes and the end of the stream; the
+  server checks size and BLAKE3 of the encrypted bytes and replies `UploadDone { file_id }`.
+  `size` is at most `max_upload_mib` MiB plus 28 bytes (nonce and tag), else `TOO_LARGE`;
+  uploads in progress count against the quota. Fewer or more bytes than `size`, or another
+  hash: `BAD_REQUEST`, and nothing is kept. The same bytes again in the same channel give the
+  same `file_id`; in another channel, `CONFLICT`.
 - Download: type `0x03`, one `DownloadRequest { file_id }` frame, reply
   `DownloadHeader { size }` then the bytes. Needs `VIEW_CHANNEL` in the channel of a message
-  that refers to the file, checked on every request.
+  that refers to the file, checked on every request; otherwise `NOT_FOUND`.
+- `SendMessage.file_ids` (20 at most) must be files uploaded in the message's channel, else
+  `BAD_REQUEST`.
 - Transfers are below the control stream in priority and paced (decision D9 of the phase 3
   plan): one token bucket per server for all downloads, one per client for all uploads.
 - An uploaded file that no message refers to after 24 hours is erased, and so is a file whose
