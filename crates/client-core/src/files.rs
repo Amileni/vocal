@@ -25,6 +25,8 @@ const CHUNK: usize = 16 * 1024;
 const MAX_REPLY: usize = 64 * 1024;
 /// A file stream with no progress for this long is given up.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Most bytes reserved before a download's bytes arrive.
+const MAX_RESERVE: usize = 8 * 1024 * 1024;
 /// Encryption adds a nonce and a tag to every file.
 const OVERHEAD: u64 = (NONCE_LEN + TAG_LEN) as u64;
 /// Code a stream is reset with when its transfer is cancelled.
@@ -202,7 +204,8 @@ pub(crate) async fn download(
         return Err(E2eError::Decrypt.into());
     }
     let size = usize::try_from(size).map_err(|_| E2eError::TooLarge)?;
-    let mut ciphertext = Vec::with_capacity(size);
+    // Both sizes come from outside this device: the buffer grows as bytes arrive.
+    let mut ciphertext = Vec::with_capacity(size.min(MAX_RESERVE));
     let mut buf = vec![0u8; CHUNK];
     while ciphertext.len() < size {
         let want = CHUNK.min(size - ciphertext.len());

@@ -105,7 +105,8 @@ pub enum Preview {
     },
     /// An animated GIF within the limits: shown animated (decision D15).
     Animated { width: u32, height: u32 },
-    /// An image past a decoding limit: only its thumbnail is shown.
+    /// An image past a decoding limit, or an animated WebP or PNG (only GIFs are shown
+    /// animated): only its thumbnail is shown.
     ThumbnailOnly,
 }
 
@@ -155,6 +156,11 @@ pub fn inspect(bytes: &[u8]) -> Preview {
     if mime == GIF {
         return inspect_gif(bytes);
     }
+    // Only GIFs are shown animated (decision D15): an animated WebP or PNG would be animated
+    // by the webview with no frame limit, so only its thumbnail is shown.
+    if is_animated_webp_or_png(mime, bytes) {
+        return Preview::ThumbnailOnly;
+    }
     match dimensions(bytes) {
         Ok((width, height)) if within_limits(width, height, 1) => Preview::Still {
             mime,
@@ -173,6 +179,17 @@ pub fn is_valid_thumbnail(bytes: &[u8]) -> bool {
         Preview::Still { mime: WEBP, width, height }
             if width <= THUMBNAIL_SIDE && height <= THUMBNAIL_SIDE
     )
+}
+
+fn is_animated_webp_or_png(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        WEBP => WebP::from_bytes(Bytes::copy_from_slice(bytes)).map_or(true, |webp| {
+            webp.has_chunk(*b"ANIM") || webp.has_chunk(*b"ANMF")
+        }),
+        PNG => Png::from_bytes(Bytes::copy_from_slice(bytes))
+            .map_or(true, |png| png.chunk_by_type(*b"acTL").is_some()),
+        _ => false,
+    }
 }
 
 fn within_limits(width: u32, height: u32, frames: u64) -> bool {
@@ -319,23 +336,16 @@ const COM: u8 = 0xFE;
 const SOS: u8 = 0xDA;
 const EOI: u8 = 0xD9;
 
-/// Keeps the JFIF header (APP0), the ICC colour profile (APP2 `ICC_PROFILE`) and the Adobe
-/// colour transform (APP14), which the decoder needs; drops every other APP segment
-/// (EXIF, XMP, MPF, makers' notes), comments, and anything after the end of the image
-/// (the extra pictures of an MPF file carry their own EXIF).
+/// Keeps what the decoder needs ([`keep_jpeg_segment`]), before and between scans; drops
+/// every other APP segment (EXIF, XMP, MPF, makers' notes), comments, and anything after the
+/// end of the image (the extra pictures of an MPF file carry their own EXIF).
 fn strip_jpeg(bytes: Vec<u8>) -> Result<Vec<u8>, E2eError> {
     let mut jpeg = Jpeg::from_bytes(Bytes::from(bytes)).map_err(|_| E2eError::Malformed)?;
     let orientation = jpeg.exif().and_then(|exif| exif_orientation(&exif));
     let segments = std::mem::take(jpeg.segments_mut());
     for segment in segments {
         let marker = segment.marker();
-        let keep = match marker {
-            APP0 | APP14 => true,
-            APP2 => segment.contents().starts_with(b"ICC_PROFILE\0"),
-            0xE1..=0xEF | COM => false,
-            _ => true,
-        };
-        if !keep {
+        if !keep_jpeg_segment(marker, segment.contents()) {
             continue;
         }
         let segment = if marker == SOS && segment.has_entropy() {
@@ -343,8 +353,8 @@ fn strip_jpeg(bytes: Vec<u8>) -> Result<Vec<u8>, E2eError> {
             let entropy_len = segment.len_with_entropy() - segment.len();
             let encoded = segment.encoder().bytes();
             let entropy = encoded.slice(encoded.len() - entropy_len..);
-            let end = end_of_scans(&entropy).ok_or(E2eError::Malformed)?;
-            img_parts::jpeg::JpegSegment::new_with_entropy(marker, contents, entropy.slice(..end))
+            let entropy = clean_scans(&entropy).ok_or(E2eError::Malformed)?;
+            img_parts::jpeg::JpegSegment::new_with_entropy(marker, contents, Bytes::from(entropy))
         } else {
             segment
         };
@@ -356,24 +366,61 @@ fn strip_jpeg(bytes: Vec<u8>) -> Result<Vec<u8>, E2eError> {
     Ok(jpeg.encoder().bytes().to_vec())
 }
 
-/// Where the image ends in the bytes after the first scan header: just after its EOI marker.
-/// Later scans and the segments between them (progressive JPEG) are kept.
-fn end_of_scans(entropy: &[u8]) -> Option<usize> {
+/// Whether a JPEG segment is kept: the JFIF header (APP0), the ICC colour profile (APP2
+/// `ICC_PROFILE`) and the Adobe colour transform (APP14) are, other APP segments and comments
+/// are not, nor is anything else that is not image data.
+fn keep_jpeg_segment(marker: u8, contents: &[u8]) -> bool {
+    match marker {
+        APP0 | APP14 => true,
+        APP2 => contents.starts_with(b"ICC_PROFILE\0"),
+        0xE1..=0xEF | COM => false,
+        _ => true,
+    }
+}
+
+/// The bytes after the first scan header, up to the end of the image: the entropy-coded data
+/// of every scan, and the segments between scans (progressive JPEG) that
+/// [`keep_jpeg_segment`] keeps. Anything after the end of the image goes. `None` if the end
+/// is missing.
+fn clean_scans(entropy: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(entropy.len());
     let mut i = 0;
-    while i + 1 < entropy.len() {
+    while i < entropy.len() {
         if entropy[i] != 0xFF {
-            i += 1;
+            let next = entropy[i..]
+                .iter()
+                .position(|&b| b == 0xFF)
+                .map_or(entropy.len(), |at| i + at);
+            out.extend_from_slice(&entropy[i..next]);
+            i = next;
             continue;
         }
-        match entropy[i + 1] {
-            // Stuffed byte, restart markers, fill bytes: still entropy-coded data.
-            0x00 | 0xD0..=0xD7 => i += 2,
-            0xFF => i += 1,
-            EOI => return Some(i + 2),
+        let marker = *entropy.get(i + 1)?;
+        match marker {
+            // Stuffed byte and restart markers: still entropy-coded data.
+            0x00 | 0xD0..=0xD7 => {
+                out.extend_from_slice(&entropy[i..i + 2]);
+                i += 2;
+            }
+            // Fill byte.
+            0xFF => {
+                out.push(0xFF);
+                i += 1;
+            }
+            EOI => {
+                out.extend_from_slice(&[0xFF, EOI]);
+                return Some(out);
+            }
             _ => {
-                // A segment between scans: skip its header.
+                // A segment between scans (DHT, DQT, DRI, SOS, APPn, COM...).
                 let length = entropy.get(i + 2..i + 4)?;
-                i += 2 + usize::from(u16::from_be_bytes([length[0], length[1]]));
+                let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+                let end = i + 2 + length;
+                let contents = entropy.get(i + 4..end)?;
+                if keep_jpeg_segment(marker, contents) {
+                    out.extend_from_slice(&entropy[i..end]);
+                }
+                i = end;
             }
         }
     }

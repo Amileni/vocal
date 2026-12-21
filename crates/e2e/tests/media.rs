@@ -160,6 +160,62 @@ fn jpeg_exif_is_removed() {
 }
 
 #[test]
+fn jpeg_metadata_between_scans_is_removed() {
+    // Segments after the first scan, as progressive encoders and editors may write them.
+    let mut bytes = jpeg(&gradient(32, 32));
+    let original = bytes.clone();
+    let end = bytes.len() - 2;
+    assert_eq!(&bytes[end..], &[0xFF, 0xD9]);
+    let mut between = Vec::new();
+    between.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x0E]);
+    between.extend_from_slice(b"SCAN-SECRET\0");
+    let xmp = [b"http://ns.adobe.com/xap/1.0/\0".as_slice(), b"XMP2-SECRET"].concat();
+    between.extend_from_slice(&[0xFF, 0xE1]);
+    between.extend_from_slice(&u16::try_from(xmp.len() + 2).unwrap().to_be_bytes());
+    between.extend_from_slice(&xmp);
+    // A restart interval, which decoding needs: kept.
+    between.extend_from_slice(&[0xFF, 0xDD, 0x00, 0x04, 0x00, 0x00]);
+    bytes.splice(end..end, between);
+
+    let prepared = media::prepare(bytes).unwrap();
+
+    assert!(!contains(&prepared.bytes, b"SCAN-SECRET"));
+    assert!(!contains(&prepared.bytes, b"XMP2-SECRET"));
+    assert!(contains(&prepared.bytes, &[0xFF, 0xDD, 0x00, 0x04]));
+    assert_eq!(decode(&prepared.bytes), decode(&original));
+}
+
+#[test]
+fn animated_webp_and_png_show_their_thumbnail_only() {
+    // Only GIFs are shown animated (decision D15).
+    let image = gradient(16, 16);
+    let mut webp = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+        .encode(image.as_raw(), 16, 16, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    assert!(media::is_valid_thumbnail(&webp));
+    let mut animated = img_parts::webp::WebP::from_bytes(Bytes::from(webp)).unwrap();
+    animated.chunks_mut().insert(
+        0,
+        img_parts::riff::RiffChunk::new(
+            *b"ANIM",
+            img_parts::riff::RiffContent::Data(Bytes::from_static(&[0, 0, 0, 0, 0, 0])),
+        ),
+    );
+    let animated = animated.encoder().bytes().to_vec();
+    assert_eq!(media::inspect(&animated), Preview::ThumbnailOnly);
+    assert!(!media::is_valid_thumbnail(&animated));
+
+    let mut apng = img_parts::png::Png::from_bytes(Bytes::from(png_rgb(&image))).unwrap();
+    apng.chunks_mut().insert(
+        1,
+        PngChunk::new(*b"acTL", Bytes::from_static(&[0, 0, 0, 2, 0, 0, 0, 0])),
+    );
+    let apng = apng.encoder().bytes().to_vec();
+    assert_eq!(media::inspect(&apng), Preview::ThumbnailOnly);
+}
+
+#[test]
 fn png_and_webp_metadata_is_removed() {
     let image = gradient(40, 30);
     let mut png = img_parts::png::Png::from_bytes(Bytes::from(png_rgb(&image))).unwrap();
