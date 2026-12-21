@@ -1165,6 +1165,19 @@ impl Client {
         Ok(id)
     }
 
+    /// Uploads bytes into `channel_id` as they are, paced by `pacer`, and returns the file id.
+    /// For measurements (`vocal-cli bench`): the bytes must already be encrypted, no message
+    /// refers to the file and the server deletes it after a while. Needs no chat session.
+    pub async fn upload_blob(
+        &self,
+        channel_id: u64,
+        blob: &[u8],
+        pacer: &Pacer,
+    ) -> Result<u64, ClientError> {
+        let session = self.live()?;
+        files::upload(session.connection(), pacer, channel_id, blob, |_| {}).await
+    }
+
     /// Downloads and decrypts a file of a message, then checks its type from its bytes.
     /// Nothing is returned before the whole file is decrypted and its tag checked.
     pub async fn download_file(

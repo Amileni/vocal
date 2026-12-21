@@ -181,7 +181,7 @@ impl Drop for Sending {
 }
 
 /// Uploads encrypted bytes; returns the file id.
-async fn upload(
+pub(crate) async fn upload(
     conn: &Connection,
     pacer: &Pacer,
     channel_id: u64,
