@@ -91,6 +91,9 @@ pub fn backup(data_dir: &Path, dir: &Path) -> Result<Manifest, BackupError> {
         return Err(BackupError::NotEmpty(dir.to_owned()));
     }
     fs::create_dir_all(dir.join(FILES_DIR)).map_err(io(dir))?;
+    // Password hashes and the sender key are in it: readable by this account only.
+    private(dir, true)?;
+    private(&dir.join(FILES_DIR), true)?;
 
     // The online backup copies a consistent snapshot while the server keeps writing. Opened
     // for writing, as WAL readers need to, but nothing is written.
@@ -98,6 +101,7 @@ pub fn backup(data_dir: &Path, dir: &Path) -> Result<Manifest, BackupError> {
     source.busy_timeout(Duration::from_secs(5))?;
     let copy_path = dir.join(db::FILE_NAME);
     let mut copy = Connection::open(&copy_path)?;
+    private(&copy_path, false)?;
     {
         let backup = rusqlite::backup::Backup::new(&source, &mut copy)?;
         backup.run_to_completion(PAGES_PER_STEP, STEP_PAUSE, None)?;
@@ -128,7 +132,9 @@ pub fn backup(data_dir: &Path, dir: &Path) -> Result<Manifest, BackupError> {
 
     let key = data_dir.join(SENDER_KEY_FILE);
     if key.exists() {
-        fs::copy(&key, dir.join(SENDER_KEY_FILE)).map_err(io(&key))?;
+        let copied = dir.join(SENDER_KEY_FILE);
+        fs::copy(&key, &copied).map_err(io(&key))?;
+        private(&copied, false)?;
     }
     let manifest = Manifest {
         format: FORMAT,
@@ -241,6 +247,19 @@ fn forget_groups(conn: &mut Connection) -> Result<(), BackupError> {
          DELETE FROM events WHERE kind = 'handshake';",
     )?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Unix: mode 0700 for a directory, 0600 for a file. Elsewhere the folder's permissions apply.
+#[cfg(unix)]
+fn private(path: &Path, directory: bool) -> Result<(), BackupError> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if directory { 0o700 } else { 0o600 };
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(io(path))
+}
+
+#[cfg(not(unix))]
+fn private(_path: &Path, _directory: bool) -> Result<(), BackupError> {
     Ok(())
 }
 

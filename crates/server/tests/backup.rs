@@ -136,6 +136,16 @@ async fn backup_while_running_holds_database_files_and_sender_key_only() {
             "{name}"
         );
     }
+    // Password hashes and the sender key are in it: private to the server's account.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&out), 0o700);
+        assert_eq!(mode(&out.join("files")), 0o700);
+        assert_eq!(mode(&out.join("vocal.db")), 0o600);
+        assert_eq!(mode(&out.join("mls-external-sender.key")), 0o600);
+    }
     // The server went on running.
     let endpoint = client_endpoint(&server);
     let mut bob = E2e::login(&endpoint, &server, "bob").await;

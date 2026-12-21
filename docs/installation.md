@@ -210,7 +210,8 @@ sudo -u vocal vocal-server --config /etc/vocal/config.toml backup /var/backups/v
 sudo docker compose exec vocal-server vocal-server --config /data/config.toml backup /data/backups/2026-12-21
 ```
 
-The directory must be new or empty. It holds:
+The directory must be new or empty; on Linux it is made readable by the server's account only
+(mode 0700, the database and the key 0600). It holds:
 
 - `vocal.db`: the database (an SQLite online backup): accounts, channels, permissions, devices,
   and the chat as the server stores it;
@@ -246,6 +247,12 @@ the external sender key, and starts a new chat history: clients that reconnect f
 encryption groups they had, create new ones, and read the messages of the backup again through
 their key backups. Messages sent after the backup are not on the server any more; each device
 keeps the ones it had in its old local cache, apart from the new history.
+
+**A restore undoes every change made after the backup**, security changes included: a device
+revoked since then is active again, an account that reset its identity is back on its old
+recovery phrase and identity key, a disabled account or a revoked session works again. After
+a restore, revoke those devices and sessions again, and ask the people concerned to reset
+their identity again if they had to.
 
 A plain copy of the whole `data_dir` with the server stopped (for example
 `sudo tar -czf vocal-data.tar.gz -C /var/lib vocal`, or `-C /opt/vocal data` with Docker) is
