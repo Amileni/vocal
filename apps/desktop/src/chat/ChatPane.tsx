@@ -9,6 +9,7 @@ import {
   mentionCandidates,
   mentionQuery,
   mentionedIds,
+  timeline,
   typingNames,
   typingText,
   type ChannelChat,
@@ -28,6 +29,8 @@ type Props = {
   gifMode: GifMode;
   onLoadOlder: () => void;
   onLink: (href: string) => void;
+  /** Accepts an account's new identity key. */
+  onAccept: (userId: number) => void;
 };
 
 type Pending = { key: number; name: string; size: number; id: number | null; error?: string };
@@ -332,12 +335,23 @@ export function ChatPane(props: Props) {
         {chat.loaded && chat.messages.length === 0 && (
           <p className="chat-placeholder">No messages yet.</p>
         )}
-        {chat.messages.map(renderMessage)}
+        {timeline(chat, state.notices.get(channel.id)).map((item) =>
+          item.kind === "message" ? (
+            renderMessage(item.message)
+          ) : (
+            <p key={`n${item.notice.key}`} className="chat-placeholder chat-notice">
+              {item.notice.text}
+            </p>
+          ),
+        )}
       </div>
       <p className="chat-typing" aria-live="polite">
         {typing}
       </p>
       {error && <p className="notice">{error}</p>}
+      {[...state.identityChanges].map(([userId, name]) => (
+        <IdentityWarning key={userId} userId={userId} name={name} onAccept={props.onAccept} />
+      ))}
       {replyTarget && (
         <p className="chat-replying">
           Replying to {replyTarget.authorName}{" "}
@@ -454,6 +468,33 @@ export function LinkDialog({ href, onClose }: { href: string; onClose: () => voi
         </button>{" "}
         <button onClick={onClose}>Cancel</button>
       </div>
+    </div>
+  );
+}
+
+/** An account's identity changed: its new safety code, and sending waits for "Accept". */
+function IdentityWarning({
+  userId,
+  name,
+  onAccept,
+}: {
+  userId: number;
+  name: string;
+  onAccept: (userId: number) => void;
+}) {
+  const [code, setCode] = useState<string | null>(null);
+  return (
+    <div className="notice warning identity-change">
+      {name}&apos;s identity changed (new device setup or a reset). Messages to channels where{" "}
+      {name} is wait until you accept it. If you can, compare the safety code with {name} first.{" "}
+      {code ? (
+        <span className="safety-code">{code}</span>
+      ) : (
+        <button className="link" onClick={() => api.safetyCode(userId).then(setCode, () => {})}>
+          Show the safety code
+        </button>
+      )}{" "}
+      <button onClick={() => onAccept(userId)}>Accept</button>
     </div>
   );
 }

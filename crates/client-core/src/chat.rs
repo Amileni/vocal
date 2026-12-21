@@ -1360,6 +1360,28 @@ impl Client {
         state.reset_identity().await
     }
 
+    /// The safety code of an account's identity key, to compare with that person
+    /// (12 groups of 5 digits): this account's own, the new key of a change not accepted
+    /// yet, or the pinned key; `None` for an account not met in the chat.
+    pub async fn safety_code(&self, user_id: u64) -> Result<Option<String>, ClientError> {
+        let state = self.chat()?.state.lock().await;
+        let own = state
+            .own
+            .as_ref()
+            .filter(|own| own.user_id == user_id)
+            .map(|own| own.public_key);
+        let key = own
+            .or_else(|| state.pending.get(&user_id).copied())
+            .or_else(|| state.book.get(&user_id).copied());
+        Ok(key.map(|k| vocal_e2e::safety_code(&k)))
+    }
+
+    /// Accounts whose identity changed and that the user has not accepted yet.
+    pub async fn pending_identity_changes(&self) -> Result<Vec<u64>, ClientError> {
+        let state = self.chat()?.state.lock().await;
+        Ok(state.pending.keys().copied().collect())
+    }
+
     /// Accepts the new identity key of `user_id` ([`ClientEvent::IdentityChanged`]): sending
     /// in channels where that account is resumes.
     pub async fn accept_identity_change(&self, user_id: u64) -> Result<(), ClientError> {

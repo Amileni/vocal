@@ -487,3 +487,179 @@ async fn chat_state_is_given_to_a_window_that_loads_later() {
     assert_eq!(summary.unread[0].channel_id, LOBBY);
     assert_eq!(summary.unread[0].count, 1);
 }
+
+/// Signs in without answering the identity question; returns the status the chat asks for.
+async fn sign_in_waiting(app: &mut App, server: &Server, name: &str) -> ChatStatus {
+    app.core
+        .connect(server.request(name, PASSWORD))
+        .await
+        .unwrap();
+    loop {
+        if let UiEvent::Chat { status } = wait(app, |e| matches!(e, UiEvent::Chat { .. })).await
+            && status != ChatStatus::Waiting
+        {
+            return status;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_recovers_with_the_phrase_and_old_devices_can_be_revoked() {
+    let server = Server::start().await;
+    let mut first = app(0);
+    assert_eq!(
+        sign_in_waiting(&mut first, &server, "alice").await,
+        ChatStatus::NeedsSetup
+    );
+    let phrase = first.core.create_identity().await.unwrap();
+    wait(&mut first, |e| {
+        matches!(
+            e,
+            UiEvent::Chat {
+                status: ChatStatus::Ready
+            }
+        )
+    })
+    .await;
+    let id = first
+        .core
+        .send_message(text(LOBBY, "before"))
+        .await
+        .unwrap();
+
+    let mut second = app(0);
+    assert_eq!(
+        sign_in_waiting(&mut second, &server, "alice").await,
+        ChatStatus::NeedsRecovery
+    );
+    // A wrong phrase is refused and changes nothing.
+    let wrong = "abandon ".repeat(23) + "art";
+    assert!(matches!(
+        second.core.recover_identity(&wrong).await,
+        Err(CommandError::Invalid(_))
+    ));
+    assert!(matches!(
+        second.core.recover_identity("not words").await,
+        Err(CommandError::Invalid(_))
+    ));
+    second.core.recover_identity(&phrase).await.unwrap();
+    wait(&mut second, |e| {
+        matches!(
+            e,
+            UiEvent::Chat {
+                status: ChatStatus::Ready
+            }
+        )
+    })
+    .await;
+    let history = second.core.history(LOBBY, 0).await.unwrap();
+    assert_eq!(
+        history.items.last().map(|m| (m.id, m.text.as_str())),
+        Some((id, "before"))
+    );
+
+    let devices = second.core.account_devices().await.unwrap();
+    assert_eq!(devices.len(), 2);
+    let old = devices.iter().find(|d| !d.current).unwrap();
+    assert!(devices.iter().any(|d| d.current));
+    second.core.revoke_device(old.device_id).await.unwrap();
+    let devices = second.core.account_devices().await.unwrap();
+    assert!(
+        devices
+            .iter()
+            .find(|d| d.device_id == old.device_id)
+            .unwrap()
+            .revoked_at_ms
+            > 0
+    );
+    // The own safety code is the same on both devices.
+    let me = second.user_id;
+    assert_eq!(
+        second.core.safety_code(me).await.unwrap(),
+        first.core.safety_code(me).await.unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_reset_blocks_sending_until_accepted() {
+    let (_server, mut alice, mut bob) = two().await;
+    let hello = bob.core.send_message(text(LOBBY, "hello")).await.unwrap();
+    message(&mut alice, hello, false).await;
+    let old_code = alice.core.safety_code(bob.user_id).await.unwrap().unwrap();
+
+    // Bob lost his phrase.
+    let phrase = bob.core.reset_identity().await.unwrap();
+    assert_eq!(phrase.split(' ').count(), 24);
+    let changed = wait(&mut alice, |e| matches!(e, UiEvent::IdentityChanged { .. })).await;
+    assert_eq!(
+        changed,
+        UiEvent::IdentityChanged {
+            user_id: bob.user_id,
+            name: "bob".to_owned()
+        }
+    );
+    assert_eq!(
+        alice.core.pending_identity_changes().await.unwrap().len(),
+        1
+    );
+    assert_eq!(
+        alice.core.send_message(text(LOBBY, "still there?")).await,
+        Err(CommandError::IdentityChangePending)
+    );
+    let new_code = alice.core.safety_code(bob.user_id).await.unwrap().unwrap();
+    assert_ne!(new_code, old_code);
+    alice
+        .core
+        .accept_identity_change(bob.user_id)
+        .await
+        .unwrap();
+    assert!(
+        alice
+            .core
+            .pending_identity_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let again = alice
+        .core
+        .send_message(text(LOBBY, "still there?"))
+        .await
+        .unwrap();
+    message(&mut bob, again, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joins_and_removals_reach_the_chat() {
+    let server = Server::start().await;
+    let mut alice = app(0);
+    sign_in(&mut alice, &server, "alice", PASSWORD).await;
+    let mut bob = app(0);
+    sign_in(&mut bob, &server, "bob", PASSWORD).await;
+    let joined = wait(
+        &mut alice,
+        |e| matches!(e, UiEvent::Membership { joined: true, name, .. } if name == "bob"),
+    )
+    .await;
+    let UiEvent::Membership {
+        channel_id,
+        user_id,
+        ..
+    } = joined
+    else {
+        unreachable!()
+    };
+    assert_eq!((channel_id, user_id), (LOBBY, bob.user_id));
+    // Bob's only device is revoked from another session of his: it leaves the groups.
+    let devices = bob.core.account_devices().await.unwrap();
+    let mine = devices.iter().find(|d| d.current).unwrap().device_id;
+    bob.core.revoke_device(mine).await.unwrap();
+    // The server proposes the removal; the next sender commits it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    alice.core.send_message(text(LOBBY, "bye")).await.unwrap();
+    wait(
+        &mut alice,
+        |e| matches!(e, UiEvent::Membership { joined: false, name, .. } if name == "bob"),
+    )
+    .await;
+}

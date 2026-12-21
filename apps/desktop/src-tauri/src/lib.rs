@@ -306,6 +306,56 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
 }
 
 #[tauri::command]
+async fn identity_create(core: State<'_, Arc<Core>>) -> Result<String, CommandError> {
+    core.create_identity().await
+}
+
+#[tauri::command]
+async fn identity_recover(core: State<'_, Arc<Core>>, words: String) -> Result<(), CommandError> {
+    core.recover_identity(&words).await
+}
+
+#[tauri::command]
+async fn identity_reset(core: State<'_, Arc<Core>>) -> Result<String, CommandError> {
+    core.reset_identity().await
+}
+
+#[tauri::command]
+async fn account_devices(
+    core: State<'_, Arc<Core>>,
+) -> Result<Vec<commands::DeviceView>, CommandError> {
+    core.account_devices().await
+}
+
+#[tauri::command]
+async fn revoke_device(core: State<'_, Arc<Core>>, device_id: u64) -> Result<(), CommandError> {
+    core.revoke_device(device_id).await
+}
+
+#[tauri::command]
+async fn safety_code(
+    core: State<'_, Arc<Core>>,
+    user_id: u64,
+) -> Result<Option<String>, CommandError> {
+    core.safety_code(user_id).await
+}
+
+#[tauri::command]
+async fn identity_changes(
+    core: State<'_, Arc<Core>>,
+) -> Result<Vec<commands::IdentityChangeView>, CommandError> {
+    core.pending_identity_changes().await
+}
+
+#[tauri::command]
+async fn accept_identity_change(
+    core: State<'_, Arc<Core>>,
+    user_id: u64,
+) -> Result<(), CommandError> {
+    core.accept_identity_change(user_id).await
+}
+
+#[tauri::command]
 fn chat_summary(core: State<'_, Arc<Core>>) -> chat::ChatSummary {
     core.chat_summary()
 }
@@ -608,7 +658,15 @@ pub fn run() -> tauri::Result<()> {
             chat_save_draft,
             chat_open,
             chat_save_attachment,
-            open_link
+            open_link,
+            identity_create,
+            identity_recover,
+            identity_reset,
+            account_devices,
+            revoke_device,
+            safety_code,
+            identity_changes,
+            accept_identity_change
         ])
         .run(tauri::generate_context!())
 }

@@ -1,7 +1,18 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { api, errorText, type Draft, type Member, type UiEvent } from "./api";
 import { ChatPane, LinkDialog } from "./chat/ChatPane";
-import { addPage, channelChat, initialChat, reduceChat, switchDraft, type ChatState, type Drafts } from "./chat/model";
+import {
+  addPage,
+  channelChat,
+  initialChat,
+  reduceChat,
+  setIdentityChanges,
+  switchDraft,
+  type ChatState,
+  type Drafts,
+} from "./chat/model";
+import { DevicesDialog } from "./e2e/DevicesDialog";
+import { IdentityRecovery, IdentitySetup, PhraseReveal } from "./e2e/IdentityScreens";
 import type { GifMode } from "./chat/Picture";
 import { About } from "./components/About";
 import { ChannelTree } from "./components/ChannelTree";
@@ -16,13 +27,25 @@ import { loadSavedTheme } from "./theme/model";
 
 type ChatAction =
   | { kind: "event"; event: UiEvent }
-  | { kind: "page"; channelId: number; page: import("./api").HistoryPage; older: boolean };
+  | { kind: "page"; channelId: number; page: import("./api").HistoryPage; older: boolean }
+  | { kind: "changes"; changes: import("./api").IdentityChange[] };
 
 function chatReducer(state: ChatState, action: ChatAction): ChatState {
-  return action.kind === "event"
-    ? reduceChat(state, action.event, Date.now())
-    : addPage(state, action.channelId, action.page, action.older);
+  switch (action.kind) {
+    case "event":
+      return reduceChat(state, action.event, Date.now());
+    case "page":
+      return addPage(state, action.channelId, action.page, action.older);
+    case "changes":
+      return setIdentityChanges(state, action.changes);
+  }
 }
+
+const loadChanges = (dispatch: (a: ChatAction) => void) =>
+  api.identityChanges().then(
+    (changes) => dispatch({ kind: "changes", changes }),
+    () => {},
+  );
 
 function defaultGifMode(): GifMode {
   return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -38,6 +61,9 @@ export function App() {
   const drafts = useRef<Drafts>(new Map());
   const [link, setLink] = useState<string | null>(null);
   const [gifMode, setGifMode] = useState<GifMode>(defaultGifMode);
+  /** A new recovery phrase, shown once until two of its words are typed back. */
+  const [phrase, setPhrase] = useState<string | null>(null);
+  const [showDevices, setShowDevices] = useState(false);
   const [connected, setConnected] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +92,9 @@ export function App() {
       dispatchChat({ kind: "event", event });
       if (event.type === "openChat") {
         setOpenChannel(event.channelId);
+      }
+      if (event.type === "identityChanged" || (event.type === "chat" && event.status === "ready")) {
+        void loadChanges(dispatchChat);
       }
       if (event.type === "disconnected") {
         setConnected(false);
@@ -242,6 +271,7 @@ export function App() {
           Sign out
         </button>
         {state.canInvite && <button onClick={() => setShowInvite(true)}>Invite</button>}
+        {chat.status === "ready" && <button onClick={() => setShowDevices(true)}>Devices</button>}
         <button onClick={() => setShowSettings(true)}>Settings</button>
         <button className="link" onClick={() => setShowAbout(true)}>
           About
@@ -258,7 +288,15 @@ export function App() {
           onJoin={(id) => run(api.join(id))}
           onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
         />
-        {openChannel !== null && current && (() => {
+        {phrase !== null && <PhraseReveal phrase={phrase} onDone={() => setPhrase(null)} />}
+        {phrase === null && chat.status === "needsSetup" && <IdentitySetup onPhrase={setPhrase} />}
+        {phrase === null && chat.status === "needsRecovery" && <IdentityRecovery onPhrase={setPhrase} />}
+        {phrase === null &&
+          chat.status !== "needsSetup" &&
+          chat.status !== "needsRecovery" &&
+          openChannel !== null &&
+          current &&
+          (() => {
           const channel = state.channels.find((c) => c.id === openChannel);
           if (!channel) {
             return null;
@@ -268,11 +306,7 @@ export function App() {
               <section className="chat">
                 <h2 className="chat-title">#{channel.name}</h2>
                 <p className="chat-placeholder">
-                  {chat.status === "needsSetup" || chat.status === "needsRecovery"
-                    ? "The chat's encryption is not set up on this device yet."
-                    : chat.status === "off"
-                      ? "The chat is not available."
-                      : "Loading the chat…"}
+                  {chat.status === "off" ? "The chat is not available." : "Loading the chat…"}
                 </p>
               </section>
             );
@@ -288,6 +322,12 @@ export function App() {
               onComposer={changeComposer}
               gifMode={gifMode}
               onLink={setLink}
+              onAccept={(userId) =>
+                api.acceptIdentityChange(userId).then(
+                  () => loadChanges(dispatchChat),
+                  (e: unknown) => setError(errorText(e)),
+                )
+              }
               onLoadOlder={() => {
                 const first = current.messages[0]?.id ?? 0;
                 api.history(openChannel, first).then(
@@ -300,7 +340,8 @@ export function App() {
         })()}
       </div>
       {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
-      {menu && <MemberMenu {...menu} onClose={() => setMenu(null)} />}
+      {showDevices && <DevicesDialog userId={me?.userId} onClose={() => setShowDevices(false)} />}
+      {menu && <MemberMenu {...menu} chatReady={chat.status === "ready"} onClose={() => setMenu(null)} />}
       {showSettings && (
         <SettingsDialog
           levelDb={state.levelDb}

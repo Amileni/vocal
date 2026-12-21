@@ -14,8 +14,19 @@ export interface ChannelChat {
   loaded: boolean;
 }
 
+/** A line of the chat that is not a message: a device joined or left. */
+export interface Notice {
+  key: number;
+  atMs: number;
+  text: string;
+}
+
 export interface ChatState {
   status: ChatStatus;
+  /** Per channel. */
+  notices: Map<number, Notice[]>;
+  /** Accounts whose identity changed, not accepted yet: id to name. */
+  identityChanges: Map<number, string>;
   channels: Map<number, ChannelChat>;
   unread: Map<number, { count: number; mentions: number }>;
   /** Per channel, per user: the name and until when it shows. */
@@ -24,6 +35,8 @@ export interface ChatState {
 
 export const initialChat: ChatState = {
   status: "off",
+  notices: new Map(),
+  identityChanges: new Map(),
   channels: new Map(),
   unread: new Map(),
   typing: new Map(),
@@ -98,6 +111,20 @@ export function reduceChat(state: ChatState, event: UiEvent, now: number): ChatS
       }
       return { ...state, unread };
     }
+    case "membership": {
+      const notices = new Map(state.notices);
+      const list = state.notices.get(event.channelId) ?? [];
+      const text = event.joined
+        ? `${event.name} joined the encrypted chat with a device`
+        : `A device of ${event.name} left the encrypted chat`;
+      notices.set(event.channelId, [...list, { key: list.length + 1, atMs: now, text }]);
+      return { ...state, notices };
+    }
+    case "identityChanged": {
+      const identityChanges = new Map(state.identityChanges);
+      identityChanges.set(event.userId, event.name);
+      return { ...state, identityChanges };
+    }
     case "typing": {
       const typing = new Map(state.typing);
       const users = new Map(state.typing.get(event.channelId));
@@ -108,6 +135,26 @@ export function reduceChat(state: ChatState, event: UiEvent, now: number): ChatS
     default:
       return state;
   }
+}
+
+/** The identity changes waiting for the user, as the client reports them. */
+export function setIdentityChanges(state: ChatState, changes: { userId: number; name: string }[]) {
+  return { ...state, identityChanges: new Map(changes.map((c) => [c.userId, c.name])) };
+}
+
+/** Messages and notices of a channel in time order. */
+export function timeline(chat: ChannelChat, notices: Notice[] = []) {
+  const items: ({ kind: "message"; message: Message } | { kind: "notice"; notice: Notice })[] = [
+    ...chat.messages.map((message) => ({ kind: "message" as const, message })),
+    ...notices.map((notice) => ({ kind: "notice" as const, notice })),
+  ];
+  const at = (i: (typeof items)[number]) =>
+    i.kind === "message" ? i.message.createdAtMs : i.notice.atMs;
+  // Stable: messages keep their id order, notices their arrival order.
+  return items
+    .map((item, index) => ({ item, index }))
+    .sort((a, b) => at(a.item) - at(b.item) || a.index - b.index)
+    .map((x) => x.item);
 }
 
 /** Adds a history page: older messages go before what is there. */

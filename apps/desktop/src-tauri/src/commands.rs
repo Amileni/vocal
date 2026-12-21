@@ -10,8 +10,8 @@ use tracing::{info, warn};
 use vocal_audio::{AudioProfile, CaptureBackend, PlaybackBackend};
 use vocal_client_core::{
     ChatOptions, Client, ClientError, ClientEvent, ConnectOptions, Credentials, Draft,
-    IdentityStatus, Pacer, Pipeline, PipelineOptions, Progress, ServerTrust, VoiceInput,
-    parse_fingerprint, server_host,
+    IdentityStatus, MembershipChange, Pacer, Pipeline, PipelineOptions, Progress, RecoveryPhrase,
+    ServerTrust, VoiceInput, parse_fingerprint, server_host,
 };
 use vocal_protocol::{pb, perm};
 
@@ -60,6 +60,11 @@ pub enum CommandError {
     /// The user cancelled the operation (a send with attachments).
     #[error("cancelled")]
     Cancelled,
+    /// Someone in the channel has a new identity key the user has not accepted yet.
+    #[error(
+        "someone in this channel has a new identity: compare their safety code and accept it first"
+    )]
+    IdentityChangePending,
     #[error("{0}")]
     Failed(String),
 }
@@ -71,6 +76,15 @@ impl From<ClientError> for CommandError {
             ClientError::NotConnected => CommandError::NotConnected,
             ClientError::ChatDisabled => {
                 CommandError::Failed("the chat is not available".to_owned())
+            }
+            ClientError::E2e(vocal_client_core::E2eError::IdentityChangePending) => {
+                CommandError::IdentityChangePending
+            }
+            ClientError::E2e(vocal_client_core::E2eError::BadPhrase) => {
+                CommandError::Invalid("not a valid 24-word recovery phrase".to_owned())
+            }
+            ClientError::WrongPhrase => {
+                CommandError::Invalid("this recovery phrase is not the account's".to_owned())
             }
             other => CommandError::Failed(other.to_string()),
         }
@@ -223,6 +237,20 @@ pub enum UiEvent {
         send_id: u64,
         sent: u64,
         total: u64,
+    },
+    /// A device joined or left the channel's encrypted group: shown in the channel.
+    #[serde(rename_all = "camelCase")]
+    Membership {
+        channel_id: u64,
+        user_id: u64,
+        name: String,
+        joined: bool,
+    },
+    /// An account's identity key changed: sending where it is waits until the user accepts.
+    #[serde(rename_all = "camelCase")]
+    IdentityChanged {
+        user_id: u64,
+        name: String,
     },
     /// Open this channel's chat: the window gained the focus just after its notification.
     #[serde(rename_all = "camelCase")]
@@ -742,6 +770,27 @@ impl Core {
     }
 }
 
+/// One of the account's devices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub device_id: u64,
+    pub name: String,
+    pub created_at_ms: i64,
+    /// 0 = active.
+    pub revoked_at_ms: i64,
+    /// This device.
+    pub current: bool,
+}
+
+/// An identity change waiting for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdentityChangeView {
+    pub user_id: u64,
+    pub name: String,
+}
+
 /// Name of the store key of an account in the token store.
 fn store_key_name(account: &str) -> String {
     format!("store-key/{account}")
@@ -806,6 +855,62 @@ impl Core {
     pub async fn create_identity(&self) -> Result<String, CommandError> {
         let phrase = self.client().await?.create_identity().await?;
         Ok(phrase.words().to_owned())
+    }
+
+    /// Restores the account's identity on this device from its recovery phrase.
+    pub async fn recover_identity(&self, words: &str) -> Result<(), CommandError> {
+        let phrase = RecoveryPhrase::parse(words.trim())
+            .map_err(|_| CommandError::Invalid("not a valid 24-word recovery phrase".to_owned()))?;
+        Ok(self.client().await?.recover_identity(&phrase).await?)
+    }
+
+    /// Replaces a lost identity: the account's other devices are revoked, the history sealed
+    /// for the old identity is lost, and the others see a warning. Returns the new phrase.
+    pub async fn reset_identity(&self) -> Result<String, CommandError> {
+        let phrase = self.client().await?.reset_identity().await?;
+        Ok(phrase.words().to_owned())
+    }
+
+    /// The account's devices.
+    pub async fn account_devices(&self) -> Result<Vec<DeviceView>, CommandError> {
+        let devices = self.client().await?.devices().await?;
+        Ok(devices
+            .into_iter()
+            .map(|d| DeviceView {
+                device_id: d.device_id,
+                name: d.name,
+                created_at_ms: d.created_at_ms,
+                revoked_at_ms: d.revoked_at_ms,
+                current: d.current,
+            })
+            .collect())
+    }
+
+    /// Revokes one of the account's devices: it leaves every channel's group.
+    pub async fn revoke_device(&self, device_id: u64) -> Result<(), CommandError> {
+        Ok(self.client().await?.revoke_device(device_id).await?)
+    }
+
+    /// The safety code of an account, to compare with that person.
+    pub async fn safety_code(&self, user_id: u64) -> Result<Option<String>, CommandError> {
+        Ok(self.client().await?.safety_code(user_id).await?)
+    }
+
+    /// Identity changes the user has not accepted yet.
+    pub async fn pending_identity_changes(&self) -> Result<Vec<IdentityChangeView>, CommandError> {
+        let pending = self.client().await?.pending_identity_changes().await?;
+        Ok(pending
+            .into_iter()
+            .map(|user_id| IdentityChangeView {
+                user_id,
+                name: self.chat.name_of(user_id),
+            })
+            .collect())
+    }
+
+    /// Accepts an account's new identity key: sending resumes where it is.
+    pub async fn accept_identity_change(&self, user_id: u64) -> Result<(), CommandError> {
+        Ok(self.client().await?.accept_identity_change(user_id).await?)
     }
 
     /// Keeps a file to attach to the next message; returns its id.
@@ -1191,8 +1296,22 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                     status: ChatStatus::Ready,
                 }
             }
-            // Shown in the chat with the encryption screens (T3.10).
-            ClientEvent::Membership { .. } | ClientEvent::IdentityChanged { .. } => continue,
+            ClientEvent::Membership { channel_id, change } => {
+                let (sender, joined) = match change {
+                    MembershipChange::Joined(sender) => (sender, true),
+                    MembershipChange::Removed(sender) => (sender, false),
+                };
+                UiEvent::Membership {
+                    channel_id,
+                    user_id: sender.user_id,
+                    name: f.chat.name_of(sender.user_id),
+                    joined,
+                }
+            }
+            ClientEvent::IdentityChanged { user_id } => UiEvent::IdentityChanged {
+                user_id,
+                name: f.chat.name_of(user_id),
+            },
         };
         (f.emit)(ui);
     }
