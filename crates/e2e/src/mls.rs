@@ -216,6 +216,36 @@ impl Device {
     }
 
     /// Sets the certificate the account's identity key made for this device.
+    /// The certificate given with [`Device::set_certificate`], if any.
+    pub fn certificate(&self) -> Option<&pb::DeviceCertificate> {
+        self.certificate.as_ref()
+    }
+
+    /// Replaces the signature key with a new random one, after the server revoked this device
+    /// (its account's identity was reset elsewhere): the certificate and every group go, since
+    /// they belong to the old key.
+    pub fn new_signing_key(&mut self) -> Result<(), E2eError> {
+        self.forget_groups()?;
+        let mut seed = Zeroizing::new([0u8; 32]);
+        random::fill(seed.as_mut())?;
+        self.provider.store.begin()?;
+        let saved = self
+            .provider
+            .store
+            .put(SIGNING_SEED, seed.as_slice())
+            .and_then(|()| self.provider.store.delete(CERTIFICATE));
+        match saved {
+            Ok(()) => self.provider.store.commit()?,
+            Err(error) => {
+                self.provider.store.rollback();
+                return Err(error);
+            }
+        }
+        self.signer = Ed25519Signer(SigningKey::from_bytes(&seed));
+        self.certificate = None;
+        Ok(())
+    }
+
     pub fn set_certificate(&mut self, certificate: pb::DeviceCertificate) -> Result<(), E2eError> {
         if certificate.device_key != self.public_key() {
             return Err(E2eError::BadCertificate);
@@ -246,6 +276,11 @@ impl Device {
     }
 
     /// Whether the device holds a group for the channel.
+    /// The channels this device holds a group for.
+    pub fn group_channels(&self) -> Vec<u64> {
+        self.channels.keys().copied().collect()
+    }
+
     pub fn has_group(&self, channel_id: u64) -> bool {
         self.channels.contains_key(&channel_id)
     }
@@ -456,14 +491,18 @@ impl Device {
     }
 
     /// Applies this device's pending commit, once the server accepted it.
-    pub fn confirm_commit(&mut self, channel_id: u64) -> Result<(), E2eError> {
+    /// Applies this device's commit once the server accepted it; returns the removals it
+    /// made, to show in the channel.
+    pub fn confirm_commit(&mut self, channel_id: u64) -> Result<Vec<MembershipChange>, E2eError> {
         self.group(channel_id)?;
         self.atomically(channel_id, |this| {
             let Device {
                 provider, groups, ..
             } = this;
             let group = groups.get_mut(&channel_id).ok_or(E2eError::UnknownGroup)?;
-            group.merge_pending_commit(provider).map_err(mls_error)
+            let changes = own_commit_changes(group)?;
+            group.merge_pending_commit(provider).map_err(mls_error)?;
+            Ok(changes)
         })
     }
 
@@ -526,8 +565,9 @@ impl Device {
                     Ok(changes)
                 }
                 ProcessedMessageContent::OwnPendingCommit => {
+                    let changes = own_commit_changes(group)?;
                     group.merge_pending_commit(provider).map_err(mls_error)?;
-                    Ok(Vec::new())
+                    Ok(changes)
                 }
                 _ => Err(E2eError::Mls("unexpected handshake".to_owned())),
             }
@@ -690,6 +730,26 @@ fn certified_sender(
         .ok_or(E2eError::UncertifiedMember)?;
     verify_certificate(&certificate, &identity).map_err(|_| E2eError::UncertifiedMember)?;
     Ok(sender)
+}
+
+/// The removals of this device's pending commit (its member commits only commit the
+/// server's removals).
+fn own_commit_changes(group: &MlsGroup) -> Result<Vec<MembershipChange>, E2eError> {
+    let Some(staged) = group.pending_commit() else {
+        return Ok(Vec::new());
+    };
+    staged
+        .remove_proposals()
+        .map(|remove| {
+            let member = group
+                .member_at(remove.remove_proposal().removed())
+                .ok_or_else(|| E2eError::Mls("removal of an empty leaf".to_owned()))?;
+            Ok(MembershipChange::Removed(unchecked_sender(
+                &member.credential,
+                &member.signature_key,
+            )?))
+        })
+        .collect()
 }
 
 /// Proposals a member keeps for the next commit: removals proposed by the server, the

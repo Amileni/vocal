@@ -144,3 +144,12 @@ fn content_key_from_bytes_checks_length() {
         Err(E2eError::BadKey)
     ));
 }
+
+#[test]
+fn backup_key_survives_a_round_trip_through_bytes() {
+    let key = BackupKey::generate().unwrap();
+    let again = BackupKey::from_bytes(*key.to_bytes());
+    assert_eq!(again.fingerprint(), key.fingerprint());
+    let sealed = seal_backup(&key, 10, 2, &payload()).unwrap();
+    assert_eq!(open_backup(&again, 10, 2, &sealed).unwrap(), payload());
+}
