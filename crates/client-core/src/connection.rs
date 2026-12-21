@@ -465,6 +465,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     fn start(
         conn: Connection,
         control: Control,
@@ -736,7 +740,7 @@ impl Client {
         }
     }
 
-    fn live(&self) -> Result<Arc<Session>, ClientError> {
+    pub(crate) fn live(&self) -> Result<Arc<Session>, ClientError> {
         lock(&self.shared.live)
             .clone()
             .ok_or(ClientError::NotConnected)

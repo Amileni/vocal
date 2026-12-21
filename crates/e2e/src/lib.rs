@@ -1,6 +1,6 @@
 //! End-to-end encryption of vocal's chat (`docs/spec/06-security.md`): the account identity
 //! and its recovery phrase, device certificates, message and file encryption, key backups and
-//! safety codes; each device's MLS groups (one per text channel) over the encrypted local
+//! safety codes; attachment images (`media`); each device's MLS groups (one per text channel) over the encrypted local
 //! store. No I/O besides the local store file.
 //!
 //! Every secret is zeroized when dropped and prints as `redacted`.
@@ -10,6 +10,7 @@ mod cert;
 mod content;
 mod error;
 mod identity;
+pub mod media;
 mod mls;
 mod phrase;
 mod random;

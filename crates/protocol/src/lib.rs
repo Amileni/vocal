@@ -2,6 +2,8 @@
 
 mod error;
 mod frame;
+#[cfg(feature = "pacing")]
+pub mod pacing;
 pub mod perm;
 mod voice;
 

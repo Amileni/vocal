@@ -15,7 +15,6 @@ pub mod invites;
 pub mod limits;
 mod mls;
 mod net;
-mod pacing;
 pub mod perm;
 mod rate;
 mod relay;

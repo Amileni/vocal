@@ -13,6 +13,8 @@ pub enum E2eError {
     Malformed,
     #[error("the message is too large")]
     TooLarge,
+    #[error("the image is past the decoding limits")]
+    ImageTooLarge,
     #[error("the operating system's random generator failed")]
     Random,
     #[error("key derivation failed")]

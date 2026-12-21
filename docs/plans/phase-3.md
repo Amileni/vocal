@@ -332,21 +332,21 @@ decision D8), encrypts file and thumbnail with fresh keys and uploads both; the 
 carries the keys, name, type, size and dimensions. The receiver downloads, checks the hash
 and decrypts, then checks the type again.
 
-- [ ] `jpeg_exif_is_removed` (a fixture with GPS tags, written by the test) and the pixels are
+- [x] `jpeg_exif_is_removed` (a fixture with GPS tags, written by the test) and the pixels are
       unchanged.
-- [ ] `thumbnail_is_webp_800px` and keeps the aspect ratio.
-- [ ] `gif_stays_animated` (decision D15): a GIF is rewritten frame by frame with the `gif`
+- [x] `thumbnail_is_webp_800px` and keeps the aspect ratio.
+- [x] `gif_stays_animated` (decision D15): a GIF is rewritten frame by frame with the `gif`
       crate (lossless, loop count kept, comments and other application extensions dropped);
       its thumbnail is the first frame; frames, delays and pixels are unchanged.
-- [ ] `gif_limits_hold` on the receiver: the frame headers are read with the `gif` crate
+- [x] `gif_limits_hold` on the receiver: the frame headers are read with the `gif` crate
       without decoding pixels, and the walk stops as soon as a limit is passed: 8000 × 8000,
       5000 frames, frames × width × height × 4 under 256 MiB; past a limit only the
       first-frame thumbnail is shown (a file of thousands of tiny frames is in the test).
-- [ ] `decoding_limits_hold`: a 10000 × 10000 PNG header is refused without allocating it.
-- [ ] `svg_and_html_are_never_previewable`; a JPEG renamed `.png` is shown by content.
-- [ ] `upload_is_paced` by the client setting, one bucket for all uploads of the client;
+- [x] `decoding_limits_hold`: a 10000 × 10000 PNG header is refused without allocating it.
+- [x] `svg_and_html_are_never_previewable`; a JPEG renamed `.png` is shown by content.
+- [x] `upload_is_paced` by the client setting, one bucket for all uploads of the client;
       cancelling stops the stream.
-- [ ] `received_file_with_wrong_key_or_hash_fails` cleanly.
+- [x] `received_file_with_wrong_key_or_hash_fails` cleanly.
 
 ## T3.9 Desktop: chat pane
 
