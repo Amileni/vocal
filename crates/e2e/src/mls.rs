@@ -512,7 +512,7 @@ impl Device {
                 .map_err(mls_error)?;
             match processed.into_content() {
                 ProcessedMessageContent::ProposalMessage(proposal) => {
-                    check_proposal(proposal.proposal())?;
+                    check_proposal(&proposal)?;
                     group
                         .store_pending_proposal(provider.storage(), *proposal)
                         .map_err(mls_error)?;
@@ -692,30 +692,54 @@ fn certified_sender(
     Ok(sender)
 }
 
-/// Proposals a member accepts on their own: removals only (the server proposes them).
-fn check_proposal(proposal: &Proposal) -> Result<(), E2eError> {
-    match proposal {
-        Proposal::Remove(_) => Ok(()),
-        _ => Err(E2eError::Mls("unexpected proposal".to_owned())),
+/// Proposals a member keeps for the next commit: removals proposed by the server, the
+/// group's only external sender.
+fn check_proposal(proposal: &QueuedProposal) -> Result<(), E2eError> {
+    match (proposal.proposal(), proposal.sender()) {
+        (Proposal::Remove(_), openmls::prelude::Sender::External(_)) => Ok(()),
+        _ => Err(E2eError::Mls(
+            "only the server may propose, and only removals".to_owned(),
+        )),
     }
 }
 
-/// Checks every leaf a commit brings in, and lists the joins and removals it makes.
+/// Checks every leaf a commit brings in, and lists the joins and removals it makes. A
+/// removal must come from the server (proposed, then committed by reference), except in an
+/// external commit that removes the joiner's own former leaf (same signature key).
 fn check_commit(
     group: &MlsGroup,
     staged: &StagedCommit,
     book: &dyn IdentityBook,
 ) -> Result<Vec<MembershipChange>, E2eError> {
+    let new_leaf_key = staged
+        .update_path_leaf_node()
+        .map(|leaf| leaf.signature_key().as_slice().to_vec());
+    let external = staged
+        .queued_proposals()
+        .any(|p| matches!(p.proposal(), Proposal::ExternalInit(_)));
     let mut changes = Vec::new();
     for proposal in staged.queued_proposals() {
         match proposal.proposal() {
             Proposal::Remove(remove) => {
-                if let Some(member) = group.member_at(remove.removed()) {
-                    changes.push(MembershipChange::Removed(unchecked_sender(
-                        &member.credential,
-                        &member.signature_key,
-                    )?));
+                let member = group
+                    .member_at(remove.removed())
+                    .ok_or_else(|| E2eError::Mls("removal of an empty leaf".to_owned()))?;
+                let allowed = match proposal.sender() {
+                    openmls::prelude::Sender::External(_) => true,
+                    openmls::prelude::Sender::NewMemberCommit => {
+                        external && new_leaf_key.as_deref() == Some(member.signature_key.as_slice())
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    return Err(E2eError::Mls(
+                        "removal not proposed by the server".to_owned(),
+                    ));
                 }
+                changes.push(MembershipChange::Removed(unchecked_sender(
+                    &member.credential,
+                    &member.signature_key,
+                )?));
             }
             Proposal::ExternalInit(_) => {}
             Proposal::Add(add) => {
@@ -733,9 +757,6 @@ fn check_commit(
     }
     if let Some(leaf) = staged.update_path_leaf_node() {
         let sender = certified_sender(leaf.credential(), leaf.signature_key().as_slice(), book)?;
-        let external = staged
-            .queued_proposals()
-            .any(|p| matches!(p.proposal(), Proposal::ExternalInit(_)));
         if external {
             changes.push(MembershipChange::Joined(sender));
         }

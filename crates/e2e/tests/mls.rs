@@ -8,13 +8,16 @@ use std::collections::BTreeMap;
 use ed25519_dalek::{Signer as _, SigningKey};
 use openmls::prelude::tls_codec::{Deserialize as _, Serialize as _};
 use openmls::prelude::{
-    BasicCredential, ExternalProposal, ExternalSender, GroupEpoch, GroupId, LeafNodeIndex,
+    BasicCredential, CredentialWithKey, ExternalProposal, ExternalSender, GroupEpoch, GroupId,
+    LeafNodeIndex, MIXED_PLAINTEXT_WIRE_FORMAT_POLICY, MlsGroup, MlsGroupJoinConfig,
     MlsMessageBodyIn, MlsMessageIn, ProposalStore, ProtocolMessage, PublicGroup,
     SenderExtensionIndex,
 };
 use openmls_rust_crypto::{OpenMlsRustCrypto, RustCrypto};
+use openmls_traits::OpenMlsProvider as _;
 use openmls_traits::signatures::{Signer, SignerError};
 use openmls_traits::types::SignatureScheme;
+use prost::Message as _;
 use vocal_e2e::{Commit, ContentKey, Device, E2eError, IdentityKey, LocalStore, MembershipChange};
 
 const CHANNEL: u64 = 7;
@@ -476,5 +479,158 @@ fn losing_a_commit_race_recovers() {
     assert_eq!(alice.device.epoch(CHANNEL).unwrap(), 3);
     assert_eq!(bob.device.epoch(CHANNEL).unwrap(), 3);
     let sent = bob.send(b"after the race");
+    assert_receives(&mut alice, &bob, &sent);
+}
+
+/// A certified member that drives `openmls` directly, to send what `Device` never sends.
+struct RawMember {
+    provider: OpenMlsRustCrypto,
+    signer: ServerSender,
+    group: MlsGroup,
+}
+
+impl RawMember {
+    /// Joins with an external commit, certified by `identity` for `user_id`.
+    fn join(ds: &mut Ds, identity: &IdentityKey, user_id: u64) -> Self {
+        let provider = OpenMlsRustCrypto::default();
+        let signer = ServerSender::generate();
+        let key = signer.0.verifying_key().to_bytes();
+        let certificate = identity.certify(&key, user_id);
+        let credential = CredentialWithKey {
+            credential: BasicCredential::new(certificate.encode_to_vec()).into(),
+            signature_key: key.to_vec().into(),
+        };
+        let info = MlsMessageIn::tls_deserialize_exact(ds.group_info.as_ref().unwrap()).unwrap();
+        let MlsMessageBodyIn::GroupInfo(info) = info.extract() else {
+            panic!("not a group info")
+        };
+        let config = MlsGroupJoinConfig::builder()
+            .wire_format_policy(MIXED_PLAINTEXT_WIRE_FORMAT_POLICY)
+            .use_ratchet_tree_extension(true)
+            .build();
+        let (group, bundle) = MlsGroup::external_commit_builder()
+            .with_config(config)
+            .build_group(&provider, info, credential)
+            .unwrap()
+            .load_psks(provider.storage())
+            .unwrap()
+            .build(provider.rand(), provider.crypto(), &signer, |_| true)
+            .unwrap()
+            .finalize(&provider)
+            .unwrap();
+        let group_info = bundle.group_info().cloned().unwrap();
+        ds.commit(&Commit {
+            epoch: group.epoch().as_u64() - 1,
+            commit: bundle.commit().tls_serialize_detached().unwrap(),
+            group_info: openmls::prelude::MlsMessageOut::from(group_info)
+                .tls_serialize_detached()
+                .unwrap(),
+        })
+        .unwrap();
+        Self {
+            provider,
+            signer,
+            group,
+        }
+    }
+}
+
+/// Alice, Bob and Carol in the group, Mallory (a certified member of account 4) joined last.
+fn with_mallory() -> (Ds, Member, Member, RawMember, Book) {
+    let mut ds = Ds::new();
+    let mut alice = Member::new(1);
+    let mut bob = Member::new(2);
+    let mallory_identity = IdentityKey::generate().unwrap();
+    let mut book = book(&[&alice, &bob]);
+    book.insert(4, mallory_identity.public_key());
+    alice.create(&mut ds);
+    bob.join(&mut ds, &book);
+    let mallory = RawMember::join(&mut ds, &mallory_identity, 4);
+    alice.catch_up(&ds, &book);
+    bob.catch_up(&ds, &book);
+    (ds, alice, bob, mallory, book)
+}
+
+#[test]
+fn removal_proposed_by_a_member_is_refused() {
+    let (ds, mut alice, bob, mut mallory, book) = with_mallory();
+    let bob_leaf = alice
+        .device
+        .members(CHANNEL)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.device.device_key == bob.device_key())
+        .unwrap()
+        .leaf_index;
+    let (proposal, _) = mallory
+        .group
+        .propose_remove_member(
+            &mallory.provider,
+            &mallory.signer,
+            LeafNodeIndex::new(bob_leaf),
+        )
+        .unwrap();
+    let refused = alice
+        .device
+        .apply_handshake(CHANNEL, &proposal.tls_serialize_detached().unwrap(), &book)
+        .unwrap_err();
+    assert!(matches!(refused, E2eError::Mls(_)), "{refused:?}");
+    // Nothing waits for a commit: Alice can still send.
+    alice.send(b"still fine");
+    drop(ds);
+}
+
+#[test]
+fn removal_inside_a_member_commit_is_refused() {
+    let (mut ds, mut alice, bob, mut mallory, book) = with_mallory();
+    let bob_leaf = alice
+        .device
+        .members(CHANNEL)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.device.device_key == bob.device_key())
+        .unwrap()
+        .leaf_index;
+    let bundle = mallory
+        .group
+        .commit_builder()
+        .propose_removals([LeafNodeIndex::new(bob_leaf)])
+        .load_psks(mallory.provider.storage())
+        .unwrap()
+        .build(
+            mallory.provider.rand(),
+            mallory.provider.crypto(),
+            &mallory.signer,
+            |_| true,
+        )
+        .unwrap()
+        .stage_commit(&mallory.provider)
+        .unwrap();
+    let commit = Commit {
+        epoch: mallory.group.epoch().as_u64(),
+        commit: bundle.commit().tls_serialize_detached().unwrap(),
+        group_info: Vec::new(),
+    };
+    ds.commit(&commit).unwrap();
+    let refused = alice
+        .device
+        .apply_handshake(CHANNEL, ds.log.last().unwrap(), &book)
+        .unwrap_err();
+    assert!(matches!(refused, E2eError::Mls(_)), "{refused:?}");
+    assert_eq!(alice.device.members(CHANNEL).unwrap().len(), 3);
+}
+
+#[test]
+fn external_commit_may_remove_the_joiners_former_leaf() {
+    let (mut ds, mut alice, mut bob, book) = alice_and_bob();
+    // Bob's device lost its state and joins again with the same signature key.
+    bob.device.forget_group(CHANNEL).unwrap();
+    bob.join(&mut ds, &book);
+    let changes = alice.catch_up(&ds, &book);
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert!(matches!(changes[0], MembershipChange::Removed(s) if s.user_id == 2));
+    assert!(matches!(changes[1], MembershipChange::Joined(s) if s.user_id == 2));
+    assert_eq!(alice.device.members(CHANNEL).unwrap().len(), 2);
+    let sent = bob.send(b"back");
     assert_receives(&mut alice, &bob, &sent);
 }
