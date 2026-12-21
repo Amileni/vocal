@@ -6,8 +6,10 @@
 //! hidden window.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use crate::settings::{CloseButton, Settings};
+use crate::settings::{CloseButton, NotifyOn, Settings};
 
 /// Argument given by the "Start with Windows" entry: start in the notification area only.
 pub const HIDDEN_ARG: &str = "--hidden";
@@ -66,17 +68,19 @@ pub fn on_close(settings: &Settings) -> CloseOutcome {
     }
 }
 
-/// A chat message as the background logic sees it (filled by the chat session, T3.9).
+/// A chat message as the background logic sees it (filled by the chat session).
 #[derive(Debug, Clone)]
 pub struct Incoming<'a> {
     pub channel_id: u64,
     pub channel_name: &'a str,
     pub author_name: &'a str,
+    /// Shown only with [`NotifyPrefs::show_text`].
+    pub text: &'a str,
     /// The message mentions the user.
     pub mentions_me: bool,
     /// Sent by the user (from this device or another).
     pub own: bool,
-    /// Received while catching up on old events, not live.
+    /// Received while catching up on old events, not live, or a new version of a message.
     pub catch_up: bool,
 }
 
@@ -88,8 +92,16 @@ pub struct Focus {
     pub open_channel: Option<u64>,
 }
 
+/// The notification settings (decision D18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct NotifyPrefs {
+    pub on: NotifyOn,
+    /// The message text goes into the notification (off by default).
+    pub show_text: bool,
+}
+
 /// A Windows notification to show. Never the message text unless the user asked for it
-/// (decision D18, setting added with the chat pane).
+/// (decision D18).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRequest {
     pub channel_id: u64,
@@ -97,29 +109,79 @@ pub struct NotificationRequest {
     pub body: String,
 }
 
-/// Unread mentions: drives the dot on the notification area icon.
+/// Characters of message text in a notification, at most.
+const NOTIFICATION_TEXT: usize = 120;
+
+/// How long after a notification gaining the focus opens its channel: the click on a
+/// Windows notification may only bring the window to the front.
+pub const OPEN_ON_FOCUS: Duration = Duration::from_secs(60);
+
+/// Unread mentions: drives the dot on the notification area icon; and the channel of the
+/// latest notification, opened when the window gains the focus soon after.
 #[derive(Debug, Default)]
 pub struct Attention {
     dot: AtomicBool,
+    last: Mutex<Option<(u64, Instant)>>,
 }
 
 impl Attention {
-    /// A live message arrived. Returns the notification to show, if any; a mention the user
-    /// is not looking at also sets the dot.
-    pub fn on_message(&self, message: &Incoming<'_>, focus: Focus) -> Option<NotificationRequest> {
-        if message.own || message.catch_up || !message.mentions_me {
+    /// A message arrived. Returns the notification to show, if any; a mention the user is
+    /// not looking at also sets the dot.
+    pub fn on_message(
+        &self,
+        message: &Incoming<'_>,
+        focus: Focus,
+        prefs: NotifyPrefs,
+        now: Instant,
+    ) -> Option<NotificationRequest> {
+        if message.own || message.catch_up {
             return None;
         }
         let seen = focus.window_focused && focus.open_channel == Some(message.channel_id);
         if seen {
             return None;
         }
-        self.dot.store(true, Ordering::Release);
+        if message.mentions_me {
+            self.dot.store(true, Ordering::Release);
+        }
+        let wanted = match prefs.on {
+            NotifyOn::Mentions => message.mentions_me,
+            NotifyOn::All => true,
+            NotifyOn::Nothing => false,
+        };
+        if !wanted {
+            return None;
+        }
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some((message.channel_id, now));
+        let title = if message.mentions_me {
+            format!("{} mentioned you", message.author_name)
+        } else {
+            message.author_name.to_owned()
+        };
+        let mut body = format!("in #{}", message.channel_name);
+        if prefs.show_text && !message.text.trim().is_empty() {
+            let mut text: String = message.text.chars().take(NOTIFICATION_TEXT).collect();
+            if message.text.chars().count() > NOTIFICATION_TEXT {
+                text.push('…');
+            }
+            body = format!("{body}: {text}");
+        }
         Some(NotificationRequest {
             channel_id: message.channel_id,
-            title: format!("{} mentioned you", message.author_name),
-            body: format!("in #{}", message.channel_name),
+            title,
+            body,
         })
+    }
+
+    /// The window gained the focus: the channel of a notification shown less than
+    /// [`OPEN_ON_FOCUS`] ago, once.
+    pub fn on_focus(&self, now: Instant) -> Option<u64> {
+        let last = self
+            .last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        (now.saturating_duration_since(last.1) <= OPEN_ON_FOCUS).then_some(last.0)
     }
 
     /// Whether the notification area icon shows the dot.
@@ -209,10 +271,19 @@ mod tests {
             channel_id: 4,
             channel_name: "general",
             author_name: "Alice",
+            text: "hello @me",
             mentions_me: true,
             own: false,
             catch_up: false,
         }
+    }
+
+    fn notify(
+        attention: &Attention,
+        message: &Incoming<'_>,
+        focus: Focus,
+    ) -> Option<NotificationRequest> {
+        attention.on_message(message, focus, NotifyPrefs::default(), Instant::now())
     }
 
     #[test]
@@ -237,9 +308,9 @@ mod tests {
     }
 
     #[test]
-    fn mention_while_hidden_notifies_and_sets_the_dot() {
+    fn mention_while_hidden_notifies_without_the_text_and_sets_the_dot() {
         let attention = Attention::default();
-        let request = attention.on_message(&mention(), Focus::default()).unwrap();
+        let request = notify(&attention, &mention(), Focus::default()).unwrap();
         assert_eq!(request.channel_id, 4);
         assert_eq!(request.title, "Alice mentioned you");
         assert_eq!(request.body, "in #general");
@@ -255,7 +326,7 @@ mod tests {
             window_focused: true,
             open_channel: Some(9),
         };
-        assert!(attention.on_message(&mention(), focus).is_some());
+        assert!(notify(&attention, &mention(), focus).is_some());
     }
 
     #[test]
@@ -265,23 +336,73 @@ mod tests {
             window_focused: true,
             open_channel: Some(4),
         };
-        assert!(attention.on_message(&mention(), seen).is_none());
+        assert!(notify(&attention, &mention(), seen).is_none());
         let own = Incoming {
             own: true,
             ..mention()
         };
-        assert!(attention.on_message(&own, Focus::default()).is_none());
+        assert!(notify(&attention, &own, Focus::default()).is_none());
         let old = Incoming {
             catch_up: true,
             ..mention()
         };
-        assert!(attention.on_message(&old, Focus::default()).is_none());
+        assert!(notify(&attention, &old, Focus::default()).is_none());
         let plain = Incoming {
             mentions_me: false,
             ..mention()
         };
-        assert!(attention.on_message(&plain, Focus::default()).is_none());
+        assert!(notify(&attention, &plain, Focus::default()).is_none());
         assert!(!attention.has_dot());
+    }
+
+    #[test]
+    fn settings_choose_what_notifies_and_whether_the_text_shows() {
+        let attention = Attention::default();
+        let plain = Incoming {
+            mentions_me: false,
+            text: "a long story ".repeat(20).leak(),
+            ..mention()
+        };
+        let now = Instant::now();
+        let all = NotifyPrefs {
+            on: NotifyOn::All,
+            show_text: true,
+        };
+        let request = attention
+            .on_message(&plain, Focus::default(), all, now)
+            .unwrap();
+        assert_eq!(request.title, "Alice");
+        assert!(request.body.starts_with("in #general: a long story"));
+        assert!(request.body.ends_with('…'));
+        assert_eq!(request.body.chars().count(), "in #general: ".len() + 121);
+        // A message that is not a mention never sets the dot.
+        assert!(!attention.has_dot());
+        let nothing = NotifyPrefs {
+            on: NotifyOn::Nothing,
+            show_text: true,
+        };
+        assert!(
+            attention
+                .on_message(&mention(), Focus::default(), nothing, now)
+                .is_none()
+        );
+        // The mention is still unread.
+        assert!(attention.has_dot());
+    }
+
+    #[test]
+    fn focus_soon_after_a_notification_opens_its_channel_once() {
+        let attention = Attention::default();
+        let start = Instant::now();
+        assert_eq!(attention.on_focus(start), None);
+        attention.on_message(&mention(), Focus::default(), NotifyPrefs::default(), start);
+        assert_eq!(attention.on_focus(start + Duration::from_secs(10)), Some(4));
+        assert_eq!(attention.on_focus(start + Duration::from_secs(11)), None);
+        attention.on_message(&mention(), Focus::default(), NotifyPrefs::default(), start);
+        assert_eq!(
+            attention.on_focus(start + OPEN_ON_FOCUS + Duration::from_secs(1)),
+            None
+        );
     }
 
     fn config() -> serde_json::Value {

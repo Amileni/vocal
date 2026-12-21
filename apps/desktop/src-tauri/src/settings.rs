@@ -36,6 +36,24 @@ pub enum CloseButton {
     Quit,
 }
 
+/// Which chat messages show a Windows notification (decision D18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NotifyOn {
+    #[default]
+    Mentions,
+    All,
+    Nothing,
+}
+
+/// When animated GIFs play in the chat (decision D15).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlayGifs {
+    Always,
+    OnHover,
+}
+
 impl From<Transmit> for TransmitMode {
     fn from(t: Transmit) -> Self {
         match t {
@@ -158,6 +176,14 @@ pub struct Settings {
     pub start_with_windows: bool,
     /// The notice "vocal is still running" was shown once already.
     pub background_notice_shown: bool,
+    pub notify_on: NotifyOn,
+    /// The message text goes into notifications (off by default, decision D18).
+    pub notification_text: bool,
+    /// `None`: always, or on hover when the system asks for reduced motion (the interface
+    /// decides, since only it knows that preference).
+    pub play_gifs: Option<PlayGifs>,
+    /// Pace of every upload, in MiB/s; 0 = no limit (decision D9).
+    pub max_upload_mib_per_s: u64,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -182,6 +208,10 @@ impl Default for Settings {
             close_button: CloseButton::default(),
             start_with_windows: false,
             background_notice_shown: false,
+            notify_on: NotifyOn::default(),
+            notification_text: false,
+            play_gifs: None,
+            max_upload_mib_per_s: 1,
             theme: Value::Null,
             unknown: Map::new(),
         }
@@ -314,6 +344,32 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"closeButton\": \"quit\""), "{text}");
         assert!(text.contains("\"startWithWindows\": true"), "{text}");
+    }
+
+    #[test]
+    fn chat_settings_default_and_round_trip() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.notify_on, NotifyOn::Mentions);
+        assert!(!defaults.notification_text);
+        assert_eq!(defaults.play_gifs, None);
+        assert_eq!(defaults.max_upload_mib_per_s, 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let settings = Settings {
+            notify_on: NotifyOn::Nothing,
+            notification_text: true,
+            play_gifs: Some(PlayGifs::OnHover),
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"notifyOn\": \"nothing\""), "{text}");
+        assert!(text.contains("\"playGifs\": \"onHover\""), "{text}");
+        // An older file without these keys gets the defaults.
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(Settings::load(&path).notify_on, NotifyOn::Mentions);
     }
 
     #[test]

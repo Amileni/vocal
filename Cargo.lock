@@ -7233,7 +7233,9 @@ name = "vocal-desktop"
 version = "0.2.0"
 dependencies = [
  "device_query",
+ "getrandom 0.4.4",
  "hound",
+ "image",
  "keyring",
  "serde",
  "serde_json",
@@ -7255,6 +7257,7 @@ dependencies = [
  "vocal-client-core",
  "vocal-protocol",
  "vocal-server",
+ "zeroize",
 ]
 
 [[package]]

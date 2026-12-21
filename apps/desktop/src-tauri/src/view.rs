@@ -52,7 +52,14 @@ impl View {
             UiEvent::Speaking { .. }
             | UiEvent::LocalActivity { .. }
             | UiEvent::Reconnecting
-            | UiEvent::AudioUnavailable { .. } => {}
+            | UiEvent::AudioUnavailable { .. }
+            | UiEvent::Chat { .. }
+            | UiEvent::Message { .. }
+            | UiEvent::MessageDeleted { .. }
+            | UiEvent::Unread { .. }
+            | UiEvent::Typing { .. }
+            | UiEvent::Upload { .. }
+            | UiEvent::OpenChat { .. } => {}
         }
     }
 
