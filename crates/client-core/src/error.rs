@@ -1,6 +1,8 @@
 use vocal_audio::AudioError;
+use vocal_e2e::E2eError;
 use vocal_protocol::{ProtocolError, pb};
 
+use crate::IdentityStatus;
 use crate::trust::fingerprint_hex;
 
 /// Errors of the client library.
@@ -53,6 +55,18 @@ pub enum ClientError {
     ConnectionLost,
     #[error("audio: {0}")]
     Audio(#[from] AudioError),
+    #[error("the chat is not enabled on this client")]
+    ChatDisabled,
+    #[error("the chat needs this device's identity first ({0:?})")]
+    IdentityNotReady(IdentityStatus),
+    #[error("this recovery phrase is not the account's")]
+    WrongPhrase,
+    #[error("the server kept refusing the change: other changes won the race")]
+    Conflict,
+    #[error("message {0} is unknown on this device, or not this account's")]
+    UnknownMessage(u64),
+    #[error("encryption: {0}")]
+    E2e(#[from] E2eError),
 }
 
 impl ClientError {

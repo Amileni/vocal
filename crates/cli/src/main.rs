@@ -193,6 +193,7 @@ async fn connect(
         server: args.server.to_owned(),
         trust: trust.clone(),
         credentials,
+        chat: None,
     };
     let (credentials, saved) = saved_or_password(args)?;
     match Client::connect(options(credentials)).await {
@@ -281,6 +282,7 @@ async fn run_bench(
             server: connection.server.to_owned(),
             trust: trust.clone(),
             credentials,
+            chat: None,
         },
         clients,
         speakers,
@@ -494,9 +496,8 @@ async fn join(
                     ClientEvent::Reconnecting => warn!("connection lost, reconnecting"),
                     ClientEvent::Reconnected => info!("reconnected"),
                     ClientEvent::Disconnected(error) => break Err(explain(error)),
-                    ClientEvent::Voice { .. }
-                    | ClientEvent::Speaking { .. }
-                    | ClientEvent::LocalActivity { .. } => {}
+                    // The command line client has no chat.
+                    _ => {}
                 }
             }
             () = &mut input_sent, if !sent => {

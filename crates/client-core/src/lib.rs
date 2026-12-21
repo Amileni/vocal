@@ -1,14 +1,19 @@
-//! QUIC connection, session and voice pipeline for vocal clients. No UI.
+//! QUIC connection, session, voice pipeline and end-to-end encrypted chat for vocal clients.
+//! No UI.
 
+mod chat;
 mod connection;
 mod error;
 mod events;
+mod identity;
 mod pipeline;
 mod sim;
+mod sync;
 mod transmit;
 mod trust;
 mod volume;
 
+pub use chat::{ChatBody, ChatItem, ChatOptions, ChatPage, Draft, IdentityStatus};
 pub use connection::{Client, ConnectOptions, Credentials, VoiceSender, backoff, server_host};
 pub use error::ClientError;
 pub use events::ClientEvent;
@@ -16,4 +21,5 @@ pub use pipeline::{Pipeline, PipelineOptions, VoiceInput};
 pub use sim::LossSim;
 pub use transmit::TransmitMode;
 pub use trust::{ServerTrust, fingerprint, fingerprint_hex, parse_fingerprint};
+pub use vocal_e2e::{MembershipChange, RecoveryPhrase, Sender};
 pub use volume::MAX_USER_VOLUME;

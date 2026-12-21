@@ -281,19 +281,19 @@ impl Client {
 
 Integration tests with a real server and three clients:
 
-- [ ] `absent_member_gets_everything_back`: B offline while A sends, edits, deletes, replies
+- [x] `absent_member_gets_everything_back`: B offline while A sends, edits, deletes, replies
       and mentions; B reconnects and ends with the same view as A.
-- [ ] `new_device_recovers_history_with_phrase`: a second device of A, recovered from the
+- [x] `new_device_recovers_history_with_phrase`: a second device of A, recovered from the
       phrase, reads every message A could read, through `GetHistory` and key backups.
-- [ ] `database_alone_reveals_no_message`: after the exchange, the server's database and
+- [x] `database_alone_reveals_no_message`: after the exchange, the server's database and
       files directory are scanned for the plaintexts, file names and file contents: none
       found.
-- [ ] `removed_member_reads_nothing_new`: after losing `VIEW_CHANNEL`, B's device gets no
+- [x] `removed_member_reads_nothing_new`: after losing `VIEW_CHANNEL`, B's device gets no
       new message and could not decrypt one sent at the old epoch.
-- [ ] `commit_race_between_two_clients` resolves without losing a message.
-- [ ] `unread_and_mentions_follow_read_state` across two sessions of one account.
-- [ ] `granted_access_joins_and_loads_history_from_arrival`.
-- [ ] Voice keeps working while a catch-up of 5,000 events runs (relay p99 of the test under
+- [x] `commit_race_between_two_clients` resolves without losing a message.
+- [x] `unread_and_mentions_follow_read_state` across two sessions of one account.
+- [x] `granted_access_joins_and_loads_history_from_arrival`.
+- [x] Voice keeps working while a catch-up of 5,000 events runs (relay p99 of the test under
       5 ms).
 
 ## T3.7 Server: file streams, quota and pacing

@@ -481,6 +481,7 @@ impl Core {
             server: server.clone(),
             trust,
             credentials,
+            chat: None,
         };
         let (client, events) = match Client::connect(options).await {
             Ok(connected) => connected,
@@ -713,6 +714,8 @@ async fn forward(
                     reason: error.to_string(),
                 }
             }
+            // The chat pane comes with T3.9; the chat is not enabled before.
+            _ => continue,
         };
         emit(ui);
     }

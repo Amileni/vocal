@@ -324,6 +324,7 @@ mod tests {
                     password: PASSWORD.to_owned(),
                     device_name: "bench".to_owned(),
                 },
+                chat: None,
             },
             clients: 10,
             speakers: 3,

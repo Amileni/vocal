@@ -9,10 +9,15 @@ use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::sync::mpsc;
-use vocal_client_core::{Client, ClientEvent, ConnectOptions, Credentials, ServerTrust};
+use vocal_client_core::{
+    ChatBody, ChatItem, ChatOptions, Client, ClientEvent, ConnectOptions, Credentials, Draft,
+    IdentityStatus, RecoveryPhrase, ServerTrust,
+};
+use vocal_protocol::perm::VIEW_CHANNEL;
 use vocal_server::accounts::AccountError;
 use vocal_server::perm::MEMBER;
 use vocal_server::{Config, ServerHandle, ServerOptions};
+use zeroize::Zeroizing;
 
 /// Upper bound for one wait. A reconnection normally needs about 0.5 s.
 pub const STEP: Duration = Duration::from_secs(20);
@@ -101,6 +106,7 @@ impl TestServer {
                 password: PASSWORD.to_owned(),
                 device_name: "test".to_owned(),
             },
+            chat: None,
         }
     }
 }
@@ -220,4 +226,171 @@ pub fn tone(freq: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
     (0..(RATE as f32 * seconds) as usize)
         .map(|i| amplitude * (2.0 * std::f32::consts::PI * freq * i as f32 / RATE as f32).sin())
         .collect()
+}
+
+// ---------------------------------------------------------------- chat
+
+pub const LOBBY: u64 = 1;
+
+/// A chat client: its own encrypted local store, events, and the recovery phrase if it
+/// created the identity.
+pub struct Chatter {
+    pub client: Client,
+    pub events: mpsc::Receiver<ClientEvent>,
+    pub user_id: u64,
+    pub options: ConnectOptions,
+    pub phrase: Option<RecoveryPhrase>,
+}
+
+impl TestServer {
+    /// Options with the chat enabled, its store in `store_dir`.
+    pub async fn chat_options(&self, username: &str, store_dir: &Path) -> ConnectOptions {
+        let mut options = self.options(username).await;
+        options.chat = Some(ChatOptions {
+            store_path: store_dir.join(format!("{username}.store")),
+            store_key: Zeroizing::new([5; 32]),
+            device_name: format!("{username}'s test device"),
+        });
+        options
+    }
+
+    /// Hides the lobby from `user_id` (a group with a `VIEW_CHANNEL` deny), then reloads
+    /// permissions. Returns the group.
+    pub async fn hide_lobby(&self, user_id: u64) -> u64 {
+        let db = self.handle().db();
+        let group = db
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO groups (name, position, permissions) VALUES (?1, 10, 0)",
+                    [format!("Hidden {user_id}")],
+                )?;
+                let group = conn.last_insert_rowid();
+                conn.execute(
+                    "INSERT INTO channel_overrides (channel_id, group_id, allow, deny)
+                     VALUES (?1, ?2, 0, ?3)",
+                    [
+                        i64::try_from(LOBBY).unwrap(),
+                        group,
+                        i64::from(VIEW_CHANNEL),
+                    ],
+                )?;
+                conn.execute(
+                    "INSERT INTO user_groups (user_id, group_id) VALUES (?1, ?2)",
+                    [i64::try_from(user_id).unwrap(), group],
+                )?;
+                Ok(u64::try_from(group).unwrap())
+            })
+            .await
+            .unwrap();
+        self.handle().reload_permissions().await.unwrap();
+        group
+    }
+
+    /// Takes `user_id` out of `group` again, then reloads permissions.
+    pub async fn leave_group(&self, user_id: u64, group: u64) {
+        self.handle()
+            .db()
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM user_groups WHERE user_id = ?1 AND group_id = ?2",
+                    [
+                        i64::try_from(user_id).unwrap(),
+                        i64::try_from(group).unwrap(),
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        self.handle().reload_permissions().await.unwrap();
+    }
+}
+
+impl Chatter {
+    /// Connects with the chat; a new account creates its identity. Returns once caught up.
+    pub async fn join(server: &TestServer, username: &str, store_dir: &Path) -> Chatter {
+        let options = server.chat_options(username, store_dir).await;
+        let mut chatter = Chatter::connect(options).await;
+        chatter.until_ready().await;
+        chatter
+    }
+
+    /// Connects without waiting for the chat.
+    pub async fn connect(options: ConnectOptions) -> Chatter {
+        let (client, events) = connect(options.clone()).await;
+        let user_id = client.user_id().unwrap();
+        Chatter {
+            client,
+            events,
+            user_id,
+            options,
+            phrase: None,
+        }
+    }
+
+    /// Waits for `ChatReady`, creating the identity if the account has none.
+    pub async fn until_ready(&mut self) {
+        loop {
+            match next_event(&mut self.events).await {
+                ClientEvent::ChatReady => return,
+                ClientEvent::IdentityNeeded(IdentityStatus::NeedsSetup) => {
+                    self.phrase = Some(self.client.create_identity().await.unwrap());
+                }
+                ClientEvent::IdentityNeeded(status) => panic!("identity needed: {status:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Sends a text message.
+    pub async fn say(&self, text: &str) -> u64 {
+        self.client
+            .send_message(
+                LOBBY,
+                Draft {
+                    text: text.to_owned(),
+                    ..Draft::default()
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Waits for the message `id` with this text.
+    pub async fn hears(&mut self, id: u64, text: &str) -> ChatItem {
+        let event = wait_event(&mut self.events, |e| {
+            matches!(e, ClientEvent::Chat(item) if item.id == id && body_text(item) == Some(text))
+        })
+        .await;
+        let ClientEvent::Chat(item) = event else {
+            unreachable!()
+        };
+        item
+    }
+
+    /// The whole lobby history, oldest first.
+    pub async fn lobby(&self) -> Vec<ChatItem> {
+        let mut items = Vec::new();
+        let mut before = 0;
+        loop {
+            let page = self.client.load_history(LOBBY, before).await.unwrap();
+            let first = page.items.first().map(|i| i.id);
+            items.splice(0..0, page.items);
+            match first {
+                Some(id) if page.has_more => before = id,
+                _ => return items,
+            }
+        }
+    }
+
+    pub async fn close(self) {
+        self.client.close().await;
+    }
+}
+
+pub fn body_text(item: &ChatItem) -> Option<&str> {
+    match &item.body {
+        ChatBody::Content(content) => Some(content.text.as_str()),
+        _ => None,
+    }
 }
