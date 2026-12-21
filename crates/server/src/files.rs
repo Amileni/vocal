@@ -12,7 +12,7 @@ use crate::accounts::now_ms;
 use crate::channels::Access;
 use crate::db::{Db, DbError};
 use crate::events::{from_sql, to_sql};
-use crate::pacing::Pacer;
+use vocal_protocol::pacing::Pacer;
 
 /// Nonce and tag of the AES-256-GCM layout: a file of `max_upload_mib` MiB still fits once
 /// encrypted.

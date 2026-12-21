@@ -1,6 +1,6 @@
 //! Pacing of file transfers (decision D9 of the phase 3 plan): one token bucket shared by
-//! every download of the server, so transfers never fill the server's upload link and delay
-//! voice.
+//! every download of the server, and one by every upload of a client, so transfers never fill
+//! an upload link and delay voice.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;

@@ -217,6 +217,7 @@ fn chat_types_never_print_text_or_keys() {
         store_path: "store.db".into(),
         store_key: zeroize::Zeroizing::new([0xAB; 32]),
         device_name: "desk".to_owned(),
+        upload_pacer: std::sync::Arc::new(vocal_client_core::Pacer::mib_per_second(1)),
     };
     let body = ChatBody::Content(vocal_protocol::pb::MessageContent {
         text: "a private text".to_owned(),

@@ -16,10 +16,12 @@ use vocal_e2e::{
     BackupKey, ContentKey, Device, E2eError, IdentityBook, LocalStore, RecoveryPhrase, body_hash,
     decrypt_content, encrypt_content, open_backup, seal_backup,
 };
+use vocal_protocol::pacing::Pacer;
 use vocal_protocol::pb::{self, client_message::Body as Out, server_message::Body as In};
 use zeroize::Zeroizing;
 
 use crate::connection::{Client, Session, expect_ok, lock, server_error};
+use crate::files::{self, Expected, OutgoingFile, ReceivedFile};
 use crate::{ClientError, ClientEvent};
 
 /// Attempts of an operation that the server can refuse with `CONFLICT` (another commit won the
@@ -38,6 +40,9 @@ pub struct ChatOptions {
     /// The store's key, kept by the application in the system's credential store.
     pub store_key: Zeroizing<[u8; 32]>,
     pub device_name: String,
+    /// Paces every upload (decision D9): share one between the connections of the
+    /// application so they keep to one limit together.
+    pub upload_pacer: Arc<Pacer>,
 }
 
 impl fmt::Debug for ChatOptions {
@@ -71,6 +76,8 @@ pub struct Draft {
     pub reply_to: u64,
     /// Mentioned user ids (visible to the server).
     pub mentions: Vec<u64>,
+    /// Attachments: each is encrypted and uploaded before the message is sent.
+    pub files: Vec<OutgoingFile>,
 }
 
 /// What a message says, once decrypted.
@@ -268,6 +275,7 @@ pub(crate) struct Chat {
     pub(crate) state: tokio::sync::Mutex<ChatState>,
     inbox: Arc<Inbox>,
     status: Arc<Mutex<IdentityStatus>>,
+    upload_pacer: Arc<Pacer>,
 }
 
 impl Chat {
@@ -279,6 +287,7 @@ impl Chat {
         let device = Device::open(store)?;
         let inbox = Arc::new(Inbox::default());
         let status = Arc::new(Mutex::new(IdentityStatus::Unknown));
+        let upload_pacer = options.upload_pacer;
         let mut state = ChatState {
             device,
             device_name: options.device_name,
@@ -305,6 +314,7 @@ impl Chat {
             state: tokio::sync::Mutex::new(state),
             inbox,
             status,
+            upload_pacer,
         })
     }
 
@@ -1084,12 +1094,39 @@ impl Client {
     }
 
     /// Sends a message; it is reported as [`ClientEvent::Chat`] too. Returns its id.
-    pub async fn send_message(&self, channel_id: u64, draft: Draft) -> Result<u64, ClientError> {
-        let mut state = self.chat()?.state.lock().await;
+    ///
+    /// Its files are prepared, encrypted and uploaded first, one after the other, paced by
+    /// [`ChatOptions::upload_pacer`]; dropping the future cancels the upload in progress.
+    pub async fn send_message(
+        &self,
+        channel_id: u64,
+        mut draft: Draft,
+    ) -> Result<u64, ClientError> {
+        let chat = self.chat()?;
+        let mut attachments = Vec::with_capacity(draft.files.len());
+        if !draft.files.is_empty() {
+            match self.identity_status() {
+                IdentityStatus::Ready => {}
+                status => return Err(ClientError::IdentityNotReady(status)),
+            }
+            let session = self.live()?;
+            for file in std::mem::take(&mut draft.files) {
+                let attachment =
+                    files::attach(session.connection(), &chat.upload_pacer, channel_id, file)
+                        .await?;
+                attachments.push(attachment);
+            }
+        }
+        let file_ids: Vec<u64> = attachments
+            .iter()
+            .flat_map(|a| [a.file_id, a.thumbnail_file_id])
+            .filter(|&id| id != 0)
+            .collect();
+        let mut state = chat.state.lock().await;
         state.require_ready()?;
         let content = pb::MessageContent {
             text: draft.text,
-            attachments: Vec::new(),
+            attachments,
         };
         let (content_key, ciphertext) = encrypt_content(&content)?;
         let hash = body_hash(&ciphertext);
@@ -1098,7 +1135,7 @@ impl Client {
                 Out::SendMessage(pb::SendMessage {
                     channel_id,
                     reply_to: draft.reply_to,
-                    file_ids: Vec::new(),
+                    file_ids: file_ids.clone(),
                     mls_message,
                     ciphertext: ciphertext.clone(),
                     mentions: draft.mentions.clone(),
@@ -1109,6 +1146,45 @@ impl Client {
         let id = item.id;
         state.emit(ClientEvent::Chat(item)).await;
         Ok(id)
+    }
+
+    /// Downloads and decrypts a file of a message, then checks its type from its bytes.
+    /// Nothing is returned before the whole file is decrypted and its tag checked.
+    pub async fn download_file(
+        &self,
+        attachment: &pb::ContentAttachment,
+    ) -> Result<ReceivedFile, ClientError> {
+        self.chat()?;
+        let session = self.live()?;
+        let bytes = files::download(
+            session.connection(),
+            attachment.file_id,
+            &attachment.file_key,
+            Expected::Exactly(attachment.size),
+        )
+        .await?;
+        Ok(files::received(bytes))
+    }
+
+    /// The thumbnail of a file of a message: `None` when it has none, or when the bytes are
+    /// not a WebP of 800 px at most (they are then never shown).
+    pub async fn download_thumbnail(
+        &self,
+        attachment: &pb::ContentAttachment,
+    ) -> Result<Option<Vec<u8>>, ClientError> {
+        self.chat()?;
+        if attachment.thumbnail_file_id == 0 {
+            return Ok(None);
+        }
+        let session = self.live()?;
+        let bytes = files::download(
+            session.connection(),
+            attachment.thumbnail_file_id,
+            &attachment.thumbnail_key,
+            Expected::AtMost(files::MAX_THUMBNAIL_DOWNLOAD),
+        )
+        .await?;
+        Ok(vocal_e2e::media::is_valid_thumbnail(&bytes).then_some(bytes))
     }
 
     /// Replaces the text of one of this account's messages; mentions and attachments stay.

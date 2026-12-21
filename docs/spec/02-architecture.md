@@ -4,11 +4,11 @@
 
 ```
 proto/vocal.proto        control protocol contract
-crates/protocol          generated types, frames, voice header (no I/O)
+crates/protocol          generated types, frames, voice header, transfer pacing (no I/O)
 crates/audio             codec, jitter buffer, capture and playback backends
 crates/e2e               end-to-end encryption (phase 3): identity, recovery phrase,
-                         MLS groups, content encryption, encrypted local store (no I/O
-                         besides the local store file)
+                         MLS groups, content encryption, attachment images,
+                         encrypted local store (no I/O besides the local store file)
 crates/client-core       QUIC connection, session, voice pipeline, chat (no UI)
 crates/cli               command-line client (vocal-cli), prototype and tests
 crates/server            vocal-server binary
