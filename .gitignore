@@ -6,3 +6,4 @@ data/
 *.crt
 *.db*
 config.toml
+node_modules/
