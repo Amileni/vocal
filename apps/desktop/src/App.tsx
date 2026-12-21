@@ -1,5 +1,8 @@
-import { useEffect, useReducer, useState } from "react";
-import { api, errorText, type Member } from "./api";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { api, errorText, type Draft, type Member, type UiEvent } from "./api";
+import { ChatPane, LinkDialog } from "./chat/ChatPane";
+import { addPage, channelChat, initialChat, reduceChat, switchDraft, type ChatState, type Drafts } from "./chat/model";
+import type { GifMode } from "./chat/Picture";
 import { About } from "./components/About";
 import { ChannelTree } from "./components/ChannelTree";
 import { InviteDialog } from "./components/InviteDialog";
@@ -11,8 +14,30 @@ import { initialState, reduce } from "./state";
 import { applyTheme } from "./theme/apply";
 import { loadSavedTheme } from "./theme/model";
 
+type ChatAction =
+  | { kind: "event"; event: UiEvent }
+  | { kind: "page"; channelId: number; page: import("./api").HistoryPage; older: boolean };
+
+function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  return action.kind === "event"
+    ? reduceChat(state, action.event, Date.now())
+    : addPage(state, action.channelId, action.page, action.older);
+}
+
+function defaultGifMode(): GifMode {
+  return typeof matchMedia !== "undefined" && matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? "onHover"
+    : "always";
+}
+
 export function App() {
   const [state, dispatch] = useReducer(reduce, initialState);
+  const [chat, dispatchChat] = useReducer(chatReducer, initialChat);
+  const [openChannel, setOpenChannel] = useState<number | null>(null);
+  const [composer, setComposer] = useState<Draft>({ text: "", replyTo: 0 });
+  const drafts = useRef<Drafts>(new Map());
+  const [link, setLink] = useState<string | null>(null);
+  const [gifMode, setGifMode] = useState<GifMode>(defaultGifMode);
   const [connected, setConnected] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +52,9 @@ export function App() {
         const { theme, notice } = loadSavedTheme(settings.theme);
         applyTheme(theme);
         setThemeNotice(notice);
+        if (settings.playGifs) {
+          setGifMode(settings.playGifs);
+        }
       },
       () => {},
     );
@@ -35,8 +63,14 @@ export function App() {
   useEffect(() => {
     const unlisten = api.onEvent((event) => {
       dispatch(event);
+      dispatchChat({ kind: "event", event });
+      if (event.type === "openChat") {
+        setOpenChannel(event.channelId);
+      }
       if (event.type === "disconnected") {
         setConnected(false);
+        setOpenChannel(null);
+        drafts.current = new Map();
       } else if (event.type === "state") {
         // Also signed in by the start with Windows, without the form.
         setConnected(true);
@@ -47,7 +81,17 @@ export function App() {
       (view) => {
         if (view) {
           dispatch(view);
+          dispatchChat({ kind: "event", event: view });
           setConnected(true);
+          api.chatSummary().then(
+            (summary) => {
+              dispatchChat({ kind: "event", event: { type: "chat", status: summary.status } });
+              for (const u of summary.unread) {
+                dispatchChat({ kind: "event", event: { type: "unread", ...u } });
+              }
+            },
+            () => {},
+          );
         }
       },
       () => {},
@@ -56,6 +100,97 @@ export function App() {
       void unlisten.then((stop) => stop());
     };
   }, []);
+
+  const ready = chat.status === "ready";
+  const current = openChannel === null ? undefined : channelChat(chat, openChannel);
+
+  // The open channel, for notifications; its latest page once the chat is ready.
+  useEffect(() => {
+    void api.openChat(openChannel).catch(() => {});
+  }, [openChannel]);
+  useEffect(() => {
+    if (openChannel === null || !ready || current?.loaded) {
+      return;
+    }
+    api.history(openChannel, 0).then(
+      (page) => dispatchChat({ kind: "page", channelId: openChannel, page, older: false }),
+      () => {},
+    );
+  }, [openChannel, ready, current?.loaded]);
+
+  // Read while the chat is visible and the window focused.
+  const unread = openChannel === null ? undefined : chat.unread.get(openChannel);
+  useEffect(() => {
+    if (openChannel === null || !unread || !ready) {
+      return;
+    }
+    const read = () => {
+      if (document.hasFocus() && document.visibilityState === "visible") {
+        void api.markRead(openChannel).catch(() => {});
+        if (unread.mentions > 0) {
+          void api.mentionsRead().catch(() => {});
+        }
+      }
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => window.removeEventListener("focus", read);
+  }, [openChannel, unread, ready]);
+
+  // Drafts: in memory per channel, and in the encrypted local store (saved after a pause).
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const changeComposer = useCallback(
+    (draft: Draft) => {
+      setComposer(draft);
+      if (openChannel === null) {
+        return;
+      }
+      drafts.current.set(openChannel, draft);
+      if (saveTimer.current) {
+        clearTimeout(saveTimer.current);
+      }
+      const channelId = openChannel;
+      saveTimer.current = setTimeout(() => {
+        void api.saveDraft(channelId, draft.text || draft.replyTo ? draft : null).catch(() => {});
+      }, 800);
+    },
+    [openChannel],
+  );
+  const open = (channelId: number) => {
+    if (channelId === openChannel) {
+      return;
+    }
+    if (saveTimer.current) {
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+    if (openChannel !== null) {
+      void api
+        .saveDraft(openChannel, composer.text || composer.replyTo ? composer : null)
+        .catch(() => {});
+    }
+    const known = drafts.current.has(channelId);
+    const next = switchDraft(drafts.current, openChannel, composer, channelId);
+    drafts.current = next.drafts;
+    setComposer(next.composer);
+    setOpenChannel(channelId);
+    if (!known) {
+      api.draft(channelId).then(
+        (saved) => {
+          if (saved) {
+            drafts.current.set(channelId, saved);
+            setOpenChannel((now) => {
+              if (now === channelId) {
+                setComposer(saved);
+              }
+              return now;
+            });
+          }
+        },
+        () => {},
+      );
+    }
+  };
 
   const me = state.sessionId === null ? undefined : state.members.get(state.sessionId);
   const run = (action: Promise<unknown>) => {
@@ -114,17 +249,64 @@ export function App() {
       </header>
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
       {themeNotice && <p className="notice">{themeNotice}</p>}
-      <ChannelTree
-        state={state}
-        onJoin={(id) => run(api.join(id))}
-        onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
-      />
+      <div className="workspace">
+        <ChannelTree
+          state={state}
+          unread={chat.unread}
+          openChannel={openChannel}
+          onOpen={open}
+          onJoin={(id) => run(api.join(id))}
+          onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
+        />
+        {openChannel !== null && current && (() => {
+          const channel = state.channels.find((c) => c.id === openChannel);
+          if (!channel) {
+            return null;
+          }
+          if (!ready) {
+            return (
+              <section className="chat">
+                <h2 className="chat-title">#{channel.name}</h2>
+                <p className="chat-placeholder">
+                  {chat.status === "needsSetup" || chat.status === "needsRecovery"
+                    ? "The chat's encryption is not set up on this device yet."
+                    : chat.status === "off"
+                      ? "The chat is not available."
+                      : "Loading the chat…"}
+                </p>
+              </section>
+            );
+          }
+          return (
+            <ChatPane
+              channel={channel}
+              chat={current}
+              state={chat}
+              members={[...state.members.values()]}
+              myUserId={me?.userId}
+              composer={composer}
+              onComposer={changeComposer}
+              gifMode={gifMode}
+              onLink={setLink}
+              onLoadOlder={() => {
+                const first = current.messages[0]?.id ?? 0;
+                api.history(openChannel, first).then(
+                  (page) => dispatchChat({ kind: "page", channelId: openChannel, page, older: true }),
+                  (e: unknown) => setError(errorText(e)),
+                );
+              }}
+            />
+          );
+        })()}
+      </div>
+      {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
       {menu && <MemberMenu {...menu} onClose={() => setMenu(null)} />}
       {showSettings && (
         <SettingsDialog
           levelDb={state.levelDb}
           speaking={state.localSpeaking}
           profile={state.channels.find((c) => c.id === me?.channelId)?.profile ?? null}
+          onPlayGifs={(mode) => setGifMode(mode ?? defaultGifMode())}
           onClose={() => setShowSettings(false)}
         />
       )}

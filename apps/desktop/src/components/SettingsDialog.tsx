@@ -10,6 +10,8 @@ type Props = {
   speaking: boolean;
   /** Profile of the channel the user is in, if any. */
   profile: string | null;
+  /** The chat's GIF setting changed ("always" or "onHover"; null: the system's choice). */
+  onPlayGifs?: (mode: Settings["playGifs"]) => void;
   onClose: () => void;
 };
 
@@ -19,7 +21,7 @@ const TRANSMIT: { value: Transmit; label: string }[] = [
   { value: "continuous", label: "Continuous" },
 ];
 
-export function SettingsDialog({ levelDb, speaking, profile, onClose }: Props) {
+export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [devices, setDevices] = useState<DeviceLists>({ inputs: [], outputs: [] });
   const [error, setError] = useState<string | null>(null);
@@ -231,6 +233,60 @@ export function SettingsDialog({ levelDb, speaking, profile, onClose }: Props) {
               onChange={(e) => apply({ ...settings, startWithWindows: e.target.checked })}
             />
             Start with Windows (in the notification area, signed in)
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Chat</legend>
+          <label>
+            Notify on
+            <select
+              value={settings.notifyOn}
+              onChange={(e) => apply({ ...settings, notifyOn: e.target.value as Settings["notifyOn"] })}
+            >
+              <option value="mentions">Mentions</option>
+              <option value="all">All messages</option>
+              <option value="nothing">Nothing</option>
+            </select>
+          </label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={settings.notificationText}
+              onChange={(e) => apply({ ...settings, notificationText: e.target.checked })}
+            />
+            Show message text in notifications (Windows keeps notifications outside the encrypted
+            store)
+          </label>
+          <label>
+            Play GIFs
+            <select
+              value={settings.playGifs ?? ""}
+              onChange={(e) => {
+                const playGifs = (e.target.value || null) as Settings["playGifs"];
+                apply({ ...settings, playGifs });
+                onPlayGifs?.(playGifs);
+              }}
+            >
+              <option value="">As the system prefers (on hover with reduced motion)</option>
+              <option value="always">Always</option>
+              <option value="onHover">On hover</option>
+            </select>
+          </label>
+          <label>
+            Upload limit (MiB/s, 0 = none; applies at the next sign-in)
+            <input
+              type="number"
+              min={0}
+              max={1000}
+              value={settings.maxUploadMibPerS}
+              onChange={(e) =>
+                apply({
+                  ...settings,
+                  maxUploadMibPerS: Math.max(0, Math.min(1000, Math.floor(Number(e.target.value) || 0))),
+                })
+              }
+            />
           </label>
         </fieldset>
         <ThemeSettings

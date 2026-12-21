@@ -804,6 +804,8 @@ mod tests {
         );
         assert!(csp.contains("default-src 'self'"));
         assert!(!csp.contains("unsafe"));
+        // Files dropped on the window reach the chat as HTML drops, not as Tauri events.
+        assert_eq!(config["app"]["windows"][0]["dragDropEnabled"], false);
     }
 
     #[test]

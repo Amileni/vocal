@@ -9,6 +9,10 @@ export type Channel = {
   name: string;
   position: number;
   profile: string;
+  canSend: boolean;
+  canAttach: boolean;
+  /** May delete others' messages. */
+  canManageMessages: boolean;
 };
 
 export type Member = {
@@ -19,6 +23,62 @@ export type Member = {
   muted: boolean;
   deafened: boolean;
   connected: boolean;
+};
+
+export type ChatStatus = "off" | "waiting" | "needsSetup" | "needsRecovery" | "ready";
+
+export type Badge = { name: string; /** `#rrggbb` or empty. */ color: string };
+
+export type Attachment = {
+  index: number;
+  name: string;
+  mime: string;
+  size: number;
+  width: number;
+  height: number;
+  thumbnail: boolean;
+  thumbnailWidth: number;
+  thumbnailHeight: number;
+  animated: boolean;
+  /** A picture type the chat may show (checked again from the bytes when served). */
+  image: boolean;
+};
+
+export type Message = {
+  id: number;
+  channelId: number;
+  authorId: number;
+  authorName: string;
+  authorBadges: Badge[];
+  /** Event number; 0 for a message from the history. */
+  seq: number;
+  replyTo: number;
+  createdAtMs: number;
+  editedAtMs: number;
+  mentions: number[];
+  mentionsMe: boolean;
+  own: boolean;
+  kind: "content" | "deleted" | "unreadable";
+  text: string;
+  attachments: Attachment[];
+};
+
+export type HistoryPage = { items: Message[]; hasMore: boolean };
+
+export type Draft = { text: string; replyTo: number };
+
+export type SendRequest = {
+  channelId: number;
+  text: string;
+  replyTo: number;
+  mentions: number[];
+  attachments: number[];
+  sendId: number;
+};
+
+export type ChatSummary = {
+  status: ChatStatus;
+  unread: { channelId: number; count: number; mentions: number }[];
 };
 
 export type UiEvent =
@@ -35,7 +95,14 @@ export type UiEvent =
   | { type: "reconnecting" }
   | { type: "reconnected"; sessionId: number | null }
   | { type: "disconnected"; reason: string }
-  | { type: "audioUnavailable"; reason: string };
+  | { type: "audioUnavailable"; reason: string }
+  | { type: "chat"; status: ChatStatus }
+  | { type: "message"; message: Message }
+  | { type: "messageDeleted"; channelId: number; messageId: number }
+  | { type: "unread"; channelId: number; count: number; mentions: number }
+  | { type: "typing"; channelId: number; userId: number; name: string }
+  | { type: "upload"; sendId: number; sent: number; total: number }
+  | { type: "openChat"; channelId: number };
 
 /// A `vocal://connect` link from the invitation page: fills in the sign-in form.
 export type OpenLink = { server: string; username: string; fingerprint: string };
@@ -54,7 +121,7 @@ export type ConnectRequest = {
 };
 
 export type CommandError = {
-  kind: "invalid" | "authFailed" | "passwordNeeded" | "notConnected" | "failed";
+  kind: "invalid" | "authFailed" | "passwordNeeded" | "notConnected" | "cancelled" | "failed";
   message?: string;
 };
 
@@ -94,6 +161,14 @@ export type Settings = {
   /** Start hidden in the notification area, signed in, when Windows starts. */
   startWithWindows: boolean;
   backgroundNoticeShown: boolean;
+  /** Which chat messages show a Windows notification. */
+  notifyOn: "mentions" | "all" | "nothing";
+  /** The message text goes into notifications. */
+  notificationText: boolean;
+  /** Absent: always, or on hover when the system asks for reduced motion. */
+  playGifs: "always" | "onHover" | null;
+  /** Pace of uploads in MiB/s; 0 = no limit. */
+  maxUploadMibPerS: number;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */
@@ -111,6 +186,8 @@ export function errorText(error: unknown): string {
       return "Enter your password.";
     case "notConnected":
       return "Not connected.";
+    case "cancelled":
+      return "Cancelled.";
     case "authFailed":
       return `Sign-in refused: ${e.message ?? ""}`.trim();
     case "invalid":
@@ -141,6 +218,31 @@ export const api = {
   currentView: () => invoke<UiEvent | null>("current_view"),
   /** Unread mentions were seen: removes the dot of the notification area icon. */
   mentionsRead: () => invoke<void>("mentions_read"),
+  chatSummary: () => invoke<ChatSummary>("chat_summary"),
+  history: (channelId: number, before: number) =>
+    invoke<HistoryPage>("chat_history", { channelId, before }),
+  send: (request: SendRequest) => invoke<number>("chat_send", { request }),
+  cancelSend: (sendId: number) => invoke<void>("chat_cancel_send", { sendId }),
+  /** Keeps a file for the next message; returns its id. */
+  attach: async (file: File) =>
+    invoke<number>("chat_attach", new Uint8Array(await file.arrayBuffer()), {
+      headers: { "x-file-name": encodeURIComponent(file.name || "pasted") },
+    }),
+  discardAttachment: (id: number) => invoke<void>("chat_discard_attachment", { id }),
+  edit: (messageId: number, text: string) => invoke<void>("chat_edit", { messageId, text }),
+  remove: (messageId: number) => invoke<void>("chat_delete", { messageId }),
+  markRead: (channelId: number) => invoke<void>("chat_mark_read", { channelId }),
+  typing: (channelId: number) => invoke<void>("chat_typing", { channelId }),
+  draft: (channelId: number) => invoke<Draft | null>("chat_draft", { channelId }),
+  saveDraft: (channelId: number, draft: Draft | null) =>
+    invoke<void>("chat_save_draft", { channelId, draft }),
+  /** The channel whose chat is open (null: none), for notifications. */
+  openChat: (channelId: number | null) => invoke<void>("chat_open", { channelId }),
+  /** Saves an attachment in Downloads and shows it there; returns the path. */
+  saveAttachment: (messageId: number, index: number) =>
+    invoke<string>("chat_save_attachment", { messageId, index }),
+  /** Opens an http(s) link in the system browser. */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
   capturePttKey: () => invoke<string | null>("capture_ptt_key"),
   takeOpenLink: () => invoke<LinkOutcome | null>("take_open_link"),
   /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.

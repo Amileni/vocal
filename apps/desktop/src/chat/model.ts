@@ -1,0 +1,252 @@
+// The chat as the interface shows it, built from the event stream and history pages. Pure
+// functions, tested with Vitest.
+import type { ChatStatus, Draft, HistoryPage, Member, Message, UiEvent } from "../api";
+
+/** How long "… is typing" stays after the last notice (decision D17). */
+export const TYPING_SHOWN_MS = 5000;
+
+export interface ChannelChat {
+  /** Oldest first, one entry per message id. */
+  messages: Message[];
+  /** Older messages remain on the server. */
+  hasMore: boolean;
+  /** The latest page was loaded once. */
+  loaded: boolean;
+}
+
+export interface ChatState {
+  status: ChatStatus;
+  channels: Map<number, ChannelChat>;
+  unread: Map<number, { count: number; mentions: number }>;
+  /** Per channel, per user: the name and until when it shows. */
+  typing: Map<number, Map<number, { name: string; until: number }>>;
+}
+
+export const initialChat: ChatState = {
+  status: "off",
+  channels: new Map(),
+  unread: new Map(),
+  typing: new Map(),
+};
+
+const empty: ChannelChat = { messages: [], hasMore: true, loaded: false };
+
+/** Messages merged by id: a later version replaces an earlier one; sorted by id. */
+function merge(messages: Message[], added: Message[]): Message[] {
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  for (const message of added) {
+    byId.set(message.id, message);
+  }
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+function withChannel(state: ChatState, channelId: number, f: (c: ChannelChat) => ChannelChat) {
+  const channels = new Map(state.channels);
+  channels.set(channelId, f(state.channels.get(channelId) ?? empty));
+  return channels;
+}
+
+function stopTyping(state: ChatState, channelId: number, userId: number) {
+  const current = state.typing.get(channelId);
+  if (!current?.has(userId)) {
+    return state.typing;
+  }
+  const typing = new Map(state.typing);
+  const users = new Map(current);
+  users.delete(userId);
+  typing.set(channelId, users);
+  return typing;
+}
+
+export function reduceChat(state: ChatState, event: UiEvent, now: number): ChatState {
+  switch (event.type) {
+    case "chat":
+      return { ...state, status: event.status };
+    case "state":
+      // A new connection: what was loaded may be stale, counters come again.
+      return { ...initialChat, status: state.status };
+    case "disconnected":
+      return initialChat;
+    case "message": {
+      const m = event.message;
+      return {
+        ...state,
+        channels: withChannel(state, m.channelId, (c) => ({
+          ...c,
+          messages: merge(c.messages, [m]),
+        })),
+        // Their message arrived: they no longer type.
+        typing: stopTyping(state, m.channelId, m.authorId),
+      };
+    }
+    case "messageDeleted":
+      return {
+        ...state,
+        channels: withChannel(state, event.channelId, (c) => ({
+          ...c,
+          messages: c.messages.map((m) =>
+            m.id === event.messageId ? { ...m, kind: "deleted", text: "", attachments: [] } : m,
+          ),
+        })),
+      };
+    case "unread": {
+      const unread = new Map(state.unread);
+      if (event.count === 0 && event.mentions === 0) {
+        unread.delete(event.channelId);
+      } else {
+        unread.set(event.channelId, { count: event.count, mentions: event.mentions });
+      }
+      return { ...state, unread };
+    }
+    case "typing": {
+      const typing = new Map(state.typing);
+      const users = new Map(state.typing.get(event.channelId));
+      users.set(event.userId, { name: event.name, until: now + TYPING_SHOWN_MS });
+      typing.set(event.channelId, users);
+      return { ...state, typing };
+    }
+    default:
+      return state;
+  }
+}
+
+/** Adds a history page: older messages go before what is there. */
+export function addPage(state: ChatState, channelId: number, page: HistoryPage, older: boolean) {
+  return {
+    ...state,
+    channels: withChannel(state, channelId, (c) => ({
+      messages: merge(c.messages, page.items),
+      // Only a page of older messages says whether more remain before it.
+      hasMore: older || !c.loaded ? page.hasMore : c.hasMore,
+      loaded: true,
+    })),
+  };
+}
+
+export function channelChat(state: ChatState, channelId: number): ChannelChat {
+  return state.channels.get(channelId) ?? empty;
+}
+
+/** Names typing in a channel now, the user excepted. */
+export function typingNames(state: ChatState, channelId: number, now: number, me?: number) {
+  return [...(state.typing.get(channelId) ?? new Map<number, { name: string; until: number }>())]
+    .filter(([id, t]) => t.until > now && id !== me)
+    .map(([, t]) => t.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+export function typingText(names: string[]): string {
+  switch (names.length) {
+    case 0:
+      return "";
+    case 1:
+      return `${names[0]} is typing…`;
+    case 2:
+      return `${names[0]} and ${names[1]} are typing…`;
+    default:
+      return "Several people are typing…";
+  }
+}
+
+// ---------------------------------------------------------------- drafts
+
+/** The composer's text and reply target, per channel, while the application runs. */
+export type Drafts = Map<number, Draft>;
+
+/**
+ * Switching from channel `from` (composer holding `current`) to channel `to`: the current
+ * composer is kept for `from`, and `to`'s draft comes back (or an empty one).
+ */
+export function switchDraft(drafts: Drafts, from: number | null, current: Draft, to: number) {
+  const next = new Map(drafts);
+  if (from !== null) {
+    if (current.text === "" && current.replyTo === 0) {
+      next.delete(from);
+    } else {
+      next.set(from, current);
+    }
+  }
+  return { drafts: next, composer: next.get(to) ?? { text: "", replyTo: 0 } };
+}
+
+// ---------------------------------------------------------------- mentions
+
+/** The name being typed after `@` before the caret, if any. */
+export function mentionQuery(text: string, caret: number): string | null {
+  const before = text.slice(0, caret);
+  const at = before.lastIndexOf("@");
+  if (at < 0 || (at > 0 && !/\s/.test(before[at - 1]))) {
+    return null;
+  }
+  const query = before.slice(at + 1);
+  return /[\n@]/.test(query) || query.length > 32 ? null : query;
+}
+
+/** Members whose name starts with the query, without repeats, at most `limit`. */
+export function mentionCandidates(members: Iterable<Member>, query: string, limit = 8) {
+  const seen = new Set<number>();
+  const q = query.toLocaleLowerCase();
+  const found: Member[] = [];
+  for (const m of members) {
+    if (!seen.has(m.userId) && m.displayName.toLocaleLowerCase().startsWith(q)) {
+      seen.add(m.userId);
+      found.push(m);
+    }
+  }
+  return found
+    .sort((a, b) => a.displayName.localeCompare(b.displayName))
+    .slice(0, limit);
+}
+
+/** Replaces the `@query` before the caret with `@name `. */
+export function applyMention(text: string, caret: number, name: string) {
+  const at = text.slice(0, caret).lastIndexOf("@");
+  const inserted = `@${name} `;
+  return {
+    text: text.slice(0, at) + inserted + text.slice(caret),
+    caret: at + inserted.length,
+  };
+}
+
+/** User ids mentioned in a text: `@Name` for a known member, followed by a non-word. */
+export function mentionedIds(text: string, people: Iterable<{ userId: number; name: string }>) {
+  const ids = new Set<number>();
+  for (const p of people) {
+    let from = 0;
+    for (;;) {
+      const i = text.indexOf(`@${p.name}`, from);
+      if (i < 0) {
+        break;
+      }
+      const after = text[i + p.name.length + 1];
+      const before = i === 0 ? " " : text[i - 1];
+      if (/\s|^$/.test(before) && (after === undefined || !/[\p{L}\p{N}_]/u.test(after))) {
+        ids.add(p.userId);
+        break;
+      }
+      from = i + 1;
+    }
+  }
+  return [...ids];
+}
+
+// ---------------------------------------------------------------- media
+
+/** The `vocal-media` URL of a message's picture (decision D11). */
+export function mediaUrl(messageId: number, index: number, kind: "thumb" | "file", windows: boolean) {
+  const path = `${messageId}/${index}/${kind}`;
+  return windows ? `http://vocal-media.localhost/${path}` : `vocal-media://localhost/${path}`;
+}
+
+/** GIFs up to this size play without a click (decision D15). */
+export const AUTOPLAY_GIF_BYTES = 8 * 1024 * 1024;
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(0)} KiB`;
+  }
+  return `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+}

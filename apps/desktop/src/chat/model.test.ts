@@ -1,0 +1,189 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { Message, UiEvent } from "../api";
+import { MessageText } from "./Markdown";
+import {
+  addPage,
+  applyMention,
+  channelChat,
+  initialChat,
+  mediaUrl,
+  mentionCandidates,
+  mentionQuery,
+  mentionedIds,
+  reduceChat,
+  switchDraft,
+  typingNames,
+  typingText,
+  TYPING_SHOWN_MS,
+  type ChatState,
+} from "./model";
+
+function message(id: number, text: string, extra: Partial<Message> = {}): Message {
+  return {
+    id,
+    channelId: 1,
+    authorId: 7,
+    authorName: "Alice",
+    authorBadges: [],
+    seq: id,
+    replyTo: 0,
+    createdAtMs: 0,
+    editedAtMs: 0,
+    mentions: [],
+    mentionsMe: false,
+    own: false,
+    kind: "content",
+    text,
+    attachments: [],
+    ...extra,
+  };
+}
+
+const run = (events: UiEvent[], now = 0, from: ChatState = initialChat) =>
+  events.reduce((s, e) => reduceChat(s, e, now), from);
+
+describe("message list", () => {
+  it("is built from events: new, edited and deleted messages", () => {
+    const state = run([
+      { type: "message", message: message(2, "second") },
+      { type: "message", message: message(1, "first") },
+      { type: "message", message: message(2, "second!", { editedAtMs: 5 }) },
+      { type: "message", message: message(3, "third") },
+      { type: "messageDeleted", channelId: 1, messageId: 3 },
+    ]);
+    const list = channelChat(state, 1).messages;
+    expect(list.map((m) => [m.id, m.text, m.kind])).toEqual([
+      [1, "first", "content"],
+      [2, "second!", "content"],
+      [3, "", "deleted"],
+    ]);
+    expect(list[1].editedAtMs).toBe(5);
+  });
+
+  it("merges older history pages before live messages", () => {
+    let state = run([{ type: "message", message: message(10, "live") }]);
+    state = addPage(state, 1, { items: [message(8, "a"), message(10, "live")], hasMore: true }, false);
+    expect(channelChat(state, 1).hasMore).toBe(true);
+    state = addPage(state, 1, { items: [message(5, "old")], hasMore: false }, true);
+    const chat = channelChat(state, 1);
+    expect(chat.messages.map((m) => m.id)).toEqual([5, 8, 10]);
+    expect(chat.hasMore).toBe(false);
+    expect(chat.loaded).toBe(true);
+  });
+
+  it("forgets everything on a new connection, keeping the chat status", () => {
+    const state = run([
+      { type: "chat", status: "ready" },
+      { type: "message", message: message(1, "x") },
+      { type: "state", sessionId: 1, canInvite: false, channels: [], members: [] },
+    ]);
+    expect(state.status).toBe("ready");
+    expect(state.channels.size).toBe(0);
+  });
+});
+
+describe("unread counters", () => {
+  it("follow the unread events and disappear at zero", () => {
+    let state = run([
+      { type: "unread", channelId: 1, count: 3, mentions: 1 },
+      { type: "unread", channelId: 2, count: 1, mentions: 0 },
+    ]);
+    expect(state.unread.get(1)).toEqual({ count: 3, mentions: 1 });
+    state = run([{ type: "unread", channelId: 1, count: 0, mentions: 0 }], 0, state);
+    expect(state.unread.has(1)).toBe(false);
+    expect(state.unread.get(2)).toEqual({ count: 1, mentions: 0 });
+  });
+});
+
+describe("markdown", () => {
+  const render = (text: string) =>
+    renderToStaticMarkup(createElement(MessageText, { text, onLink: () => {} }));
+
+  it("refuses raw HTML", () => {
+    const html = render('<b onclick="x()">bold</b> <script>alert(1)</script> <img src=x onerror=y>');
+    expect(html).not.toContain("<b");
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("onerror");
+  });
+
+  it("shows no images, keeps links and formatting", () => {
+    const html = render("**strong** `code` ![cat](https://vocal.example.org/cat.png) [site](https://vocal.example.org)");
+    expect(html).toContain("<strong>strong</strong>");
+    expect(html).toContain("<code>code</code>");
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("cat.png");
+    expect(html).toContain('href="https://vocal.example.org"');
+  });
+
+  it("drops javascript links", () => {
+    const html = render("[x](javascript:alert(1))");
+    expect(html).not.toContain("javascript:");
+  });
+});
+
+describe("typing indicator", () => {
+  it("names who types and expires after 5 s", () => {
+    let state = run([{ type: "typing", channelId: 1, userId: 7, name: "Alice" }], 1000);
+    state = run([{ type: "typing", channelId: 1, userId: 8, name: "Bob" }], 3000, state);
+    expect(typingText(typingNames(state, 1, 3000))).toBe("Alice and Bob are typing…");
+    expect(typingText(typingNames(state, 1, 1000 + TYPING_SHOWN_MS))).toBe("Bob is typing…");
+    expect(typingText(typingNames(state, 1, 3000 + TYPING_SHOWN_MS))).toBe("");
+    state = run([{ type: "typing", channelId: 1, userId: 9, name: "Carol" }], 3000, state);
+    expect(typingText(typingNames(state, 1, 3000))).toBe("Several people are typing…");
+    // The user's own notices are not shown.
+    expect(typingNames(state, 1, 3000, 9)).toEqual(["Alice", "Bob"]);
+  });
+
+  it("clears a member when their message arrives", () => {
+    let state = run([{ type: "typing", channelId: 1, userId: 7, name: "Alice" }], 0);
+    state = run([{ type: "message", message: message(1, "done") }], 10, state);
+    expect(typingNames(state, 1, 10)).toEqual([]);
+  });
+});
+
+describe("drafts", () => {
+  it("are kept across a channel switch", () => {
+    let { drafts, composer } = switchDraft(new Map(), null, { text: "", replyTo: 0 }, 1);
+    expect(composer).toEqual({ text: "", replyTo: 0 });
+    ({ drafts, composer } = switchDraft(drafts, 1, { text: "half", replyTo: 4 }, 2));
+    expect(composer).toEqual({ text: "", replyTo: 0 });
+    ({ drafts, composer } = switchDraft(drafts, 2, { text: "", replyTo: 0 }, 1));
+    expect(composer).toEqual({ text: "half", replyTo: 4 });
+    expect(drafts.has(2)).toBe(false);
+  });
+});
+
+describe("mentions", () => {
+  const members = [
+    { sessionId: 1, userId: 7, displayName: "Alice", channelId: 0, muted: false, deafened: false, connected: true },
+    { sessionId: 2, userId: 8, displayName: "Albert", channelId: 1, muted: false, deafened: false, connected: true },
+    { sessionId: 3, userId: 7, displayName: "Alice", channelId: 1, muted: false, deafened: false, connected: true },
+    { sessionId: 4, userId: 9, displayName: "Bob", channelId: 1, muted: false, deafened: false, connected: true },
+  ];
+
+  it("autocompletes after @", () => {
+    expect(mentionQuery("hi @al", 6)).toBe("al");
+    expect(mentionQuery("mail@al", 7)).toBeNull();
+    expect(mentionQuery("hi there", 8)).toBeNull();
+    expect(mentionCandidates(members, "al").map((m) => m.displayName)).toEqual(["Albert", "Alice"]);
+    expect(applyMention("hi @al!", 6, "Alice")).toEqual({ text: "hi @Alice !", caret: 10 });
+  });
+
+  it("finds the mentioned ids in a text", () => {
+    const people = [
+      { userId: 7, name: "Alice" },
+      { userId: 8, name: "Al" },
+      { userId: 9, name: "Bob" },
+    ];
+    expect(mentionedIds("ping @Alice, and @Bobby", people)).toEqual([7]);
+    expect(mentionedIds("@Al @Bob", people).sort()).toEqual([8, 9]);
+  });
+});
+
+it("builds media URLs for each platform", () => {
+  expect(mediaUrl(12, 0, "thumb", true)).toBe("http://vocal-media.localhost/12/0/thumb");
+  expect(mediaUrl(12, 1, "file", false)).toBe("vocal-media://localhost/12/1/file");
+});

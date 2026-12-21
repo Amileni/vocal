@@ -4,6 +4,11 @@ import type { Member } from "../api";
 
 type Props = {
   state: ViewState;
+  unread: Map<number, { count: number; mentions: number }>;
+  /** The channel whose chat shows. */
+  openChannel: number | null;
+  /** Click: shows the channel's chat without joining voice. */
+  onOpen: (channelId: number) => void;
   onJoin: (channelId: number) => void;
   /** Right-click on another member. */
   onMemberMenu: (member: Member, x: number, y: number) => void;
@@ -17,34 +22,45 @@ const PROFILE_LABELS: Record<string, string> = {
   lossy: "Lossy",
 };
 
-export function ChannelTree({ state, onJoin, onMemberMenu }: Props) {
+export function ChannelTree(props: Props) {
+  const { state } = props;
   const tree = buildTree(state.channels, state.members.values());
   return (
     <ul className="tree" role="tree">
       {tree.map((node) => (
-        <ChannelNode
-          key={node.channel.id}
-          node={node}
-          state={state}
-          onJoin={onJoin}
-          onMemberMenu={onMemberMenu}
-        />
+        <ChannelNode key={node.channel.id} node={node} {...props} />
       ))}
     </ul>
   );
 }
 
-function ChannelNode({ node, state, onJoin, onMemberMenu }: { node: TreeNode } & Props) {
+function ChannelNode(props: { node: TreeNode } & Props) {
+  const { node, state, onJoin, onMemberMenu, onOpen } = props;
   const here = state.sessionId !== null && state.members.get(state.sessionId)?.channelId === node.channel.id;
+  const unread = props.unread.get(node.channel.id);
+  const classes = ["channel", here && "current", props.openChannel === node.channel.id && "open"]
+    .filter(Boolean)
+    .join(" ");
   return (
-    <li role="treeitem" aria-expanded>
+    <li role="treeitem" aria-expanded aria-selected={props.openChannel === node.channel.id}>
       <button
-        className={here ? "channel current" : "channel"}
-        title="Double-click to join"
+        className={classes}
+        title="Click to open the chat, double-click to join"
+        onClick={() => onOpen(node.channel.id)}
         onDoubleClick={() => onJoin(node.channel.id)}
       >
         {node.channel.name}
         <span className="profile">{PROFILE_LABELS[node.channel.profile] ?? node.channel.profile}</span>
+        {unread && unread.mentions > 0 && (
+          <span className="unread mentions" aria-label={`${unread.mentions} mentions`}>
+            @{unread.mentions}
+          </span>
+        )}
+        {unread && unread.count > 0 && (
+          <span className="unread" aria-label={`${unread.count} unread`}>
+            {unread.count}
+          </span>
+        )}
       </button>
       {node.members.length > 0 && (
         <ul className="members">
@@ -71,13 +87,7 @@ function ChannelNode({ node, state, onJoin, onMemberMenu }: { node: TreeNode } &
       {node.children.length > 0 && (
         <ul className="tree">
           {node.children.map((child) => (
-            <ChannelNode
-              key={child.channel.id}
-              node={child}
-              state={state}
-              onJoin={onJoin}
-              onMemberMenu={onMemberMenu}
-            />
+            <ChannelNode key={child.channel.id} {...props} node={child} />
           ))}
         </ul>
       )}

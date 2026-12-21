@@ -257,6 +257,7 @@ impl Settings {
             self.vad_threshold_db = ProcessingSettings::default().vad_threshold_db;
         }
         self.vad_threshold_db = self.vad_threshold_db.clamp(-90.0, 0.0);
+        self.max_upload_mib_per_s = self.max_upload_mib_per_s.min(1000);
         if serde_json::to_string(&self.theme).map_or(true, |t| t.len() > MAX_THEME_BYTES) {
             self.theme = Value::Null;
         }
