@@ -8,6 +8,9 @@ const channel = (id: number, parentId: number, name: string, position = 0): Chan
   name,
   position,
   profile: "voice",
+  canSend: true,
+  canAttach: true,
+  canManageMessages: false,
 });
 
 const member = (sessionId: number, displayName: string, channelId: number): Member => ({

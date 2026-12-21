@@ -74,6 +74,9 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
       return { ...initialState, notice: event.reason };
     case "audioUnavailable":
       return { ...state, notice: `No sound: ${event.reason}.` };
+    default:
+      // Chat events: see `chat/model.ts`.
+      return state;
   }
 }
 

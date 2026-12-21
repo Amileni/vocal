@@ -1,0 +1,459 @@
+// The chat of one channel: messages, older pages, replies, edits, deletions, the composer with
+// mentions, attachments and the typing indicator (T3.9).
+import { useEffect, useRef, useState } from "react";
+import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message } from "../api";
+import { MessageText } from "./Markdown";
+import {
+  applyMention,
+  formatSize,
+  mentionCandidates,
+  mentionQuery,
+  mentionedIds,
+  typingNames,
+  typingText,
+  type ChannelChat,
+  type ChatState,
+} from "./model";
+import { Picture, PictureViewer, type GifMode } from "./Picture";
+
+type Props = {
+  channel: Channel;
+  chat: ChannelChat;
+  state: ChatState;
+  /** Connected members, for mentions. */
+  members: Member[];
+  myUserId: number | undefined;
+  composer: Draft;
+  onComposer: (draft: Draft) => void;
+  gifMode: GifMode;
+  onLoadOlder: () => void;
+  onLink: (href: string) => void;
+};
+
+type Pending = { key: number; name: string; size: number; id: number | null; error?: string };
+
+let nextKey = 1;
+
+function time(ms: number) {
+  return new Date(ms).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
+}
+
+export function ChatPane(props: Props) {
+  const { channel, chat, state, members, myUserId, composer, onComposer } = props;
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [caret, setCaret] = useState(0);
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [sending, setSending] = useState<{ sendId: number; sent: number; total: number } | null>(null);
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [viewer, setViewer] = useState<{ messageId: number; attachment: Attachment } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  // The typing indicator expires on its own.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Progress of the current send.
+  useEffect(() => {
+    if (!sending) {
+      return;
+    }
+    const stop = api.onEvent((event) => {
+      if (event.type === "upload" && event.sendId === sending.sendId) {
+        setSending({ sendId: event.sendId, sent: event.sent, total: event.total });
+      }
+    });
+    return () => {
+      void stop.then((f) => f());
+    };
+  }, [sending?.sendId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Stay at the bottom when new messages arrive, if already there.
+  const atBottom = useRef(true);
+  const last = chat.messages.at(-1)?.id;
+  useEffect(() => {
+    const list = listRef.current;
+    if (list && atBottom.current) {
+      list.scrollTop = list.scrollHeight;
+    }
+  }, [last, channel.id]);
+
+  // Attachments waiting are dropped when the channel changes.
+  useEffect(() => {
+    return () => {
+      setPending((files) => {
+        for (const f of files) {
+          if (f.id !== null) {
+            void api.discardAttachment(f.id);
+          }
+        }
+        return [];
+      });
+    };
+  }, [channel.id]);
+
+  const byId = new Map(chat.messages.map((m) => [m.id, m]));
+  const people = new Map<number, string>();
+  for (const m of members) {
+    people.set(m.userId, m.displayName);
+  }
+  const query = mentionQuery(composer.text, caret);
+  const candidates = query === null ? [] : mentionCandidates(members, query);
+  const typing = typingText(typingNames(state, channel.id, now, myUserId));
+
+  const addFiles = (files: FileList | File[]) => {
+    if (!channel.canAttach) {
+      setError("You may not attach files in this channel.");
+      return;
+    }
+    for (const file of Array.from(files)) {
+      const key = nextKey++;
+      setPending((p) => [...p, { key, name: file.name || "pasted", size: file.size, id: null }]);
+      api.attach(file).then(
+        (id) => setPending((p) => p.map((f) => (f.key === key ? { ...f, id } : f))),
+        (e: unknown) =>
+          setPending((p) => p.map((f) => (f.key === key ? { ...f, error: errorText(e) } : f))),
+      );
+    }
+  };
+
+  const removePending = (file: Pending) => {
+    if (file.id !== null) {
+      void api.discardAttachment(file.id);
+    }
+    setPending((p) => p.filter((f) => f.key !== file.key));
+  };
+
+  const send = () => {
+    const text = composer.text.trim();
+    const ready = pending.filter((f) => f.id !== null && !f.error);
+    if ((text === "" && ready.length === 0) || sending) {
+      return;
+    }
+    if (pending.some((f) => f.id === null && !f.error)) {
+      setError("Wait until the files are read.");
+      return;
+    }
+    const sendId = Date.now();
+    const mentions = mentionedIds(
+      text,
+      [...people].map(([userId, name]) => ({ userId, name })),
+    );
+    setError(null);
+    setSending({ sendId, sent: 0, total: ready.reduce((n, f) => n + f.size, 0) });
+    api
+      .send({
+        channelId: channel.id,
+        text,
+        replyTo: composer.replyTo,
+        mentions,
+        attachments: ready.map((f) => f.id as number),
+        sendId,
+      })
+      .then(
+        () => {
+          onComposer({ text: "", replyTo: 0 });
+          setPending([]);
+          atBottom.current = true;
+        },
+        (e: unknown) => {
+          setError(errorText(e));
+          // The attachments were used by the attempt.
+          setPending([]);
+        },
+      )
+      .finally(() => setSending(null));
+  };
+
+  const pickMention = (name: string) => {
+    const next = applyMention(composer.text, caret, name);
+    onComposer({ ...composer, text: next.text });
+    setCaret(next.caret);
+    requestAnimationFrame(() => {
+      inputRef.current?.setSelectionRange(next.caret, next.caret);
+      inputRef.current?.focus();
+    });
+  };
+
+  const renderMessage = (m: Message) => {
+    const parent = m.replyTo ? byId.get(m.replyTo) : undefined;
+    const mayDelete = m.own || channel.canManageMessages;
+    return (
+      <article key={m.id} className={m.mentionsMe ? "chat-message mention" : "chat-message"}>
+        {m.replyTo !== 0 && (
+          <blockquote className="chat-quote">
+            {parent
+              ? `${parent.authorName}: ${parent.kind === "content" ? parent.text.slice(0, 140) : "message deleted"}`
+              : "Reply to an earlier message"}
+          </blockquote>
+        )}
+        <header>
+          <span className="chat-author">{m.authorName}</span>
+          {m.authorBadges.map((b) => (
+            <span
+              key={b.name}
+              className="chat-badge"
+              // A badge color is `#rrggbb`, checked in Rust; set as a property, never as CSS text.
+              ref={(el) => {
+                if (el && b.color) {
+                  el.style.setProperty("color", b.color);
+                }
+              }}
+            >
+              {b.name}
+            </span>
+          ))}
+          <time className="chat-time">{time(m.createdAtMs)}</time>
+          {m.editedAtMs !== 0 && m.kind === "content" && <span className="chat-time">(edited)</span>}
+          <span className="spacer" />
+          {m.kind === "content" && channel.canSend && (
+            <button className="link" onClick={() => onComposer({ ...composer, replyTo: m.id })}>
+              Reply
+            </button>
+          )}
+          {m.kind === "content" && m.own && (
+            <button className="link" onClick={() => setEditing({ id: m.id, text: m.text })}>
+              Edit
+            </button>
+          )}
+          {m.kind === "content" && mayDelete && (
+            <button className="link" onClick={() => setConfirmDelete(m.id)}>
+              Delete
+            </button>
+          )}
+        </header>
+        {confirmDelete === m.id && (
+          <p className="chat-confirm">
+            Delete this message for everyone?{" "}
+            <button
+              onClick={() => {
+                setConfirmDelete(null);
+                api.remove(m.id).catch((e: unknown) => setError(errorText(e)));
+              }}
+            >
+              Delete
+            </button>{" "}
+            <button onClick={() => setConfirmDelete(null)}>Cancel</button>
+          </p>
+        )}
+        {m.kind === "deleted" && <p className="chat-placeholder">Message deleted</p>}
+        {m.kind === "unreadable" && (
+          <p className="chat-placeholder">Sent before this device could read the channel</p>
+        )}
+        {m.kind === "content" &&
+          (editing?.id === m.id ? (
+            <textarea
+              className="chat-edit"
+              autoFocus
+              value={editing.text}
+              onChange={(e) => setEditing({ id: m.id, text: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setEditing(null);
+                } else if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  const text = editing.text.trim();
+                  setEditing(null);
+                  if (text && text !== m.text) {
+                    api.edit(m.id, text).catch((err: unknown) => setError(errorText(err)));
+                  }
+                }
+              }}
+            />
+          ) : (
+            m.text && <MessageText text={m.text} onLink={props.onLink} />
+          ))}
+        {m.attachments.length > 0 && (
+          <div className="chat-attachments">
+            {m.attachments.map((a) =>
+              a.image && (a.thumbnail || a.size <= 8 * 1024 * 1024) ? (
+                <Picture
+                  key={a.index}
+                  messageId={m.id}
+                  attachment={a}
+                  gifMode={props.gifMode}
+                  onOpen={() => setViewer({ messageId: m.id, attachment: a })}
+                />
+              ) : (
+                <button
+                  key={a.index}
+                  className="chat-file"
+                  title="Save in Downloads"
+                  onClick={() =>
+                    api.saveAttachment(m.id, a.index).catch((e: unknown) => setError(errorText(e)))
+                  }
+                >
+                  {a.name} ({formatSize(a.size)})
+                </button>
+              ),
+            )}
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  const replyTarget = composer.replyTo ? byId.get(composer.replyTo) : undefined;
+
+  return (
+    <section
+      className="chat"
+      aria-label={`Chat of ${channel.name}`}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+        }
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files.length > 0) {
+          e.preventDefault();
+          addFiles(e.dataTransfer.files);
+        }
+      }}
+    >
+      <h2 className="chat-title">#{channel.name}</h2>
+      <div
+        className="chat-list"
+        ref={listRef}
+        onScroll={(e) => {
+          const list = e.currentTarget;
+          atBottom.current = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+        }}
+      >
+        {chat.loaded && chat.hasMore && (
+          <button className="link chat-older" onClick={props.onLoadOlder}>
+            Load older messages
+          </button>
+        )}
+        {chat.loaded && chat.messages.length === 0 && (
+          <p className="chat-placeholder">No messages yet.</p>
+        )}
+        {chat.messages.map(renderMessage)}
+      </div>
+      <p className="chat-typing" aria-live="polite">
+        {typing}
+      </p>
+      {error && <p className="notice">{error}</p>}
+      {replyTarget && (
+        <p className="chat-replying">
+          Replying to {replyTarget.authorName}{" "}
+          <button className="link" onClick={() => onComposer({ ...composer, replyTo: 0 })}>
+            Cancel
+          </button>
+        </p>
+      )}
+      {pending.length > 0 && (
+        <ul className="chat-pending">
+          {pending.map((f) => (
+            <li key={f.key}>
+              {f.name} ({formatSize(f.size)}){f.error && ` — ${f.error}`}
+              {!sending && (
+                <button className="link" onClick={() => removePending(f)}>
+                  Remove
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {sending && sending.total > 0 && (
+        <div className="chat-progress">
+          <progress value={sending.sent} max={sending.total} />
+          <button onClick={() => void api.cancelSend(sending.sendId)}>Cancel</button>
+        </div>
+      )}
+      {candidates.length > 0 && (
+        <ul className="chat-mentions" role="listbox">
+          {candidates.map((m) => (
+            <li key={m.userId}>
+              <button className="link" onMouseDown={(e) => e.preventDefault()} onClick={() => pickMention(m.displayName)}>
+                @{m.displayName}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="chat-composer">
+        <textarea
+          ref={inputRef}
+          rows={2}
+          disabled={!channel.canSend}
+          placeholder={channel.canSend ? `Message #${channel.name}` : "You may not write in this channel"}
+          value={composer.text}
+          maxLength={4000}
+          onChange={(e) => {
+            onComposer({ ...composer, text: e.target.value });
+            setCaret(e.target.selectionStart);
+            if (e.target.value) {
+              void api.typing(channel.id).catch(() => {});
+            }
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
+          onPaste={(e) => {
+            if (e.clipboardData.files.length > 0) {
+              e.preventDefault();
+              addFiles(e.clipboardData.files);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              if (candidates.length > 0) {
+                pickMention(candidates[0].displayName);
+              } else {
+                send();
+              }
+            }
+          }}
+        />
+        {channel.canAttach && (
+          <label className="chat-attach">
+            <input
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files) {
+                  addFiles(e.target.files);
+                }
+                e.target.value = "";
+              }}
+            />
+            <span role="button">Attach</span>
+          </label>
+        )}
+        <button className="primary" disabled={!channel.canSend || sending !== null} onClick={send}>
+          Send
+        </button>
+      </div>
+      {viewer && <PictureViewer {...viewer} onClose={() => setViewer(null)} />}
+    </section>
+  );
+}
+
+/** Asks before a link of a message opens in the system browser. */
+export function LinkDialog({ href, onClose }: { href: string; onClose: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <div className="overlay" role="dialog" aria-label="Open link">
+      <div className="dialog">
+        <h2>Open this link?</h2>
+        <p className="chat-link-target">{href}</p>
+        {error && <p className="notice">{error}</p>}
+        <button
+          className="primary"
+          onClick={() =>
+            api.openLink(href).then(onClose, (e: unknown) => setError(errorText(e)))
+          }
+        >
+          Open in the browser
+        </button>{" "}
+        <button onClick={onClose}>Cancel</button>
+      </div>
+    </div>
+  );
+}

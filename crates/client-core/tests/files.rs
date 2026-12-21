@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use image::ImageEncoder;
-use vocal_client_core::{ChatBody, ClientError, Draft, OutgoingFile, Pacer, Preview};
+use vocal_client_core::{ChatBody, ClientError, Draft, OutgoingFile, Pacer, Preview, Progress};
 use vocal_e2e::E2eError;
 use vocal_protocol::pb;
 
@@ -281,4 +281,44 @@ async fn cancelling_stops_the_upload() {
         .send_message(LOBBY, with_files("small", vec![file("s", opaque(1000, 7))]))
         .await
         .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn upload_progress_is_reported() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    let alice = Chatter::join(&server, "alice", stores.path()).await;
+    let alice = paced(alice, Arc::new(Pacer::new(256 * KIB as u64))).await;
+    let progress = Progress::default();
+    assert_eq!((progress.sent(), progress.total()), (0, 0));
+
+    let watch = progress.clone();
+    let seen = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for _ in 0..40 {
+            seen.push(watch.sent());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        seen
+    });
+    let draft = with_files(
+        "two",
+        vec![
+            file("a", opaque(300 * KIB, 8)),
+            file("b", opaque(200 * KIB, 9)),
+        ],
+    );
+    alice
+        .client
+        .send_message_with_progress(LOBBY, draft, progress.clone())
+        .await
+        .unwrap();
+    assert_eq!(progress.total(), 500 * KIB as u64);
+    assert_eq!(progress.sent(), progress.total());
+    let seen = seen.await.unwrap();
+    assert!(
+        seen.iter().any(|&s| s > 0 && s < 500 * KIB as u64),
+        "no progress in between: {seen:?}"
+    );
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
 }

@@ -353,18 +353,18 @@ and decrypts, then checks the type again.
 **Depends on:** T3.6 (T3.8 for attachments). **Files:** `apps/desktop/src/chat/`,
 `apps/desktop/src-tauri/src/{chat,media}.rs`.
 
-- [ ] Clicking a channel opens its chat without joining voice; double-click still joins.
-- [ ] Message list with paging, author badges, edited marker, deleted placeholder; replies
+- [x] Clicking a channel opens its chat without joining voice; double-click still joins.
+- [x] Message list with paging, author badges, edited marker, deleted placeholder; replies
       with a quote of the parent; mentions with `@` autocompletion of the channel's members.
-- [ ] Markdown without raw HTML and without images, with `react-markdown` (decision D10);
+- [x] Markdown without raw HTML and without images, with `react-markdown` (decision D10);
       links open in the system browser after a confirmation.
-- [ ] Edit and delete own messages; delete others' with `MANAGE_MESSAGES`.
-- [ ] Unread counts and mention counts in the channel tree; read when the chat is visible.
-- [ ] Typing indicator under the message list ("Alice is typing…", "Alice and Bob are
+- [x] Edit and delete own messages; delete others' with `MANAGE_MESSAGES`.
+- [x] Unread counts and mention counts in the channel tree; read when the chat is visible.
+- [x] Typing indicator under the message list ("Alice is typing…", "Alice and Bob are
       typing…", "Several people are typing…"): sent at most every 3 s while the composer
       changes, shown for 5 s after the last one, cleared when that member's message arrives
       (decision D17).
-- [ ] Drafts: the composer's text and reply target are kept per channel when switching
+- [x] Drafts: the composer's text and reply target are kept per channel when switching
       channels and across restarts, in the encrypted local store (never in `settings.json`),
       and erased once sent.
 - [ ] Windows notification when a message mentions the user and the window is not focused
@@ -376,18 +376,18 @@ and decrypts, then checks the type again.
       author and the channel, and shows the text only if "Show message text in
       notifications" is on (off by default, decision D18). No notification for the user's
       own messages or during catch-up of old ones.
-- [ ] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
+- [x] GIFs up to 8 MiB play animated in the chat without opening them (the first-frame
       thumbnail shows while the file loads); larger ones show the thumbnail and play when
       clicked (decision D15). GIFs play only while visible (paused out of view); a setting
       "Play GIFs: always / on hover" defaults to always, and to on hover when the system asks
       for reduced motion.
-- [ ] Paste or drop images and files, with progress and cancel; thumbnails served by a
+- [x] Paste or drop images and files, with progress and cancel; thumbnails served by a
       `vocal-media` protocol from Rust (decision D11); CSP gains only `img-src vocal-media:`.
-- [ ] Every new color is a theme variable of T3.12's list (`chat` group), so
+- [x] Every new color is a theme variable of T3.12's list (`chat` group), so
       `no_raw_colors_outside_theme` stays green.
-- [ ] Vitest: message list from events, unread counters, markdown refuses HTML, typing
+- [x] Vitest: message list from events, unread counters, markdown refuses HTML, typing
       indicator expiry, draft kept across a channel switch.
-- [ ] Rust tests of the new commands against a real server.
+- [x] Rust tests of the new commands against a real server.
 
 ## T3.10 Desktop: encryption screens
 

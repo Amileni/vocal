@@ -17,11 +17,12 @@
         "height": 640,
         "minWidth": 480,
         "minHeight": 400,
-        "visible": false
+        "visible": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self'",
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: vocal-media: http://vocal-media.localhost; style-src 'self'",
       "freezePrototype": true
     }
   },

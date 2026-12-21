@@ -5,6 +5,7 @@
 
 mod about;
 pub mod background;
+pub mod chat;
 mod commands;
 pub mod links;
 pub mod ptt;
@@ -25,6 +26,7 @@ use background::{CloseOutcome, Launch};
 use settings::{AudioSettings, PersonVolume, Settings};
 
 pub use about::{About, about_info};
+pub use chat::ChatStatus;
 pub use commands::{
     AudioDevices, AudioPair, ChannelView, CommandError, ConnectRequest, Core, DeviceLists, Emit,
     Invite, MemberView, UiEvent,
@@ -303,6 +305,181 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
     .map_err(|e| CommandError::Failed(e.to_string()))?
 }
 
+#[tauri::command]
+fn chat_summary(core: State<'_, Arc<Core>>) -> chat::ChatSummary {
+    core.chat_summary()
+}
+
+#[tauri::command]
+async fn chat_history(
+    core: State<'_, Arc<Core>>,
+    channel_id: u64,
+    before: u64,
+) -> Result<chat::HistoryPage, CommandError> {
+    core.history(channel_id, before).await
+}
+
+#[tauri::command]
+async fn chat_send(
+    core: State<'_, Arc<Core>>,
+    request: chat::SendRequest,
+) -> Result<u64, CommandError> {
+    core.send_message(request).await
+}
+
+#[tauri::command]
+fn chat_cancel_send(core: State<'_, Arc<Core>>, send_id: u64) {
+    core.cancel_send(send_id);
+}
+
+/// A file to attach: its bytes as the raw request body, its name in the `x-file-name`
+/// header (as `encodeURIComponent` writes it).
+#[tauri::command]
+fn chat_attach(
+    core: State<'_, Arc<Core>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<u64, CommandError> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::Invalid(
+            "expected the file's bytes".to_owned(),
+        ));
+    };
+    let name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(chat::percent_decode)
+        .unwrap_or_default();
+    core.attach_file(name, bytes.clone())
+}
+
+#[tauri::command]
+fn chat_discard_attachment(core: State<'_, Arc<Core>>, id: u64) {
+    core.discard_attachment(id);
+}
+
+#[tauri::command]
+async fn chat_edit(
+    core: State<'_, Arc<Core>>,
+    message_id: u64,
+    text: String,
+) -> Result<(), CommandError> {
+    core.edit_message(message_id, text).await
+}
+
+#[tauri::command]
+async fn chat_delete(core: State<'_, Arc<Core>>, message_id: u64) -> Result<(), CommandError> {
+    core.delete_message(message_id).await
+}
+
+#[tauri::command]
+async fn chat_mark_read(core: State<'_, Arc<Core>>, channel_id: u64) -> Result<(), CommandError> {
+    core.mark_read(channel_id).await
+}
+
+#[tauri::command]
+async fn chat_typing(core: State<'_, Arc<Core>>, channel_id: u64) -> Result<(), CommandError> {
+    core.typing(channel_id).await
+}
+
+#[tauri::command]
+async fn chat_draft(
+    core: State<'_, Arc<Core>>,
+    channel_id: u64,
+) -> Result<Option<chat::DraftView>, CommandError> {
+    core.draft(channel_id).await
+}
+
+#[tauri::command]
+async fn chat_save_draft(
+    core: State<'_, Arc<Core>>,
+    channel_id: u64,
+    draft: Option<chat::DraftView>,
+) -> Result<(), CommandError> {
+    core.save_draft(channel_id, draft).await
+}
+
+#[tauri::command]
+fn chat_open(core: State<'_, Arc<Core>>, channel_id: Option<u64>) {
+    core.set_open_chat(channel_id);
+}
+
+/// Saves an attachment in the Downloads folder and shows it there.
+#[tauri::command]
+async fn chat_save_attachment(
+    app: AppHandle,
+    core: State<'_, Arc<Core>>,
+    message_id: u64,
+    index: usize,
+) -> Result<String, CommandError> {
+    use tauri_plugin_opener::OpenerExt as _;
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| CommandError::Failed(format!("no Downloads folder: {e}")))?;
+    let path = core.save_attachment(message_id, index, &dir).await?;
+    if let Err(error) = app.opener().reveal_item_in_dir(&path) {
+        tracing::info!(%error, "cannot show the saved file");
+    }
+    Ok(path.display().to_string())
+}
+
+/// Opens a link of a message in the system browser, after the interface asked the user.
+/// Only `http` and `https` links.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<(), CommandError> {
+    use tauri_plugin_opener::OpenerExt as _;
+    let parsed =
+        url::Url::parse(&url).map_err(|_| CommandError::Invalid("not a link".to_owned()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(CommandError::Invalid(
+            "only http and https links open".to_owned(),
+        ));
+    }
+    app.opener()
+        .open_url(parsed.as_str(), None::<&str>)
+        .map_err(|e| CommandError::Failed(format!("cannot open the link: {e}")))
+}
+
+/// Answers a `vocal-media` request: a picture of a message, decrypted in Rust (decision D11).
+fn serve_media(
+    app: &AppHandle,
+    request: &tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    use tauri::http::{Response, StatusCode, header};
+    let refuse = |status: StatusCode| {
+        Response::builder()
+            .status(status)
+            .body(Vec::new())
+            .unwrap_or_default()
+    };
+    let Some((message_id, index, kind)) = chat::parse_media_path(request.uri().path()) else {
+        responder.respond(refuse(StatusCode::NOT_FOUND));
+        return;
+    };
+    let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
+        responder.respond(refuse(StatusCode::SERVICE_UNAVAILABLE));
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let response = match core.media(message_id, index, kind).await {
+            Ok(media) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, media.mime)
+                .header("X-Content-Type-Options", "nosniff")
+                .header(header::CACHE_CONTROL, "private, max-age=3600")
+                .body(media.bytes.as_ref().clone())
+                .unwrap_or_default(),
+            Err(error) => {
+                tracing::debug!(%error, "picture not served");
+                refuse(StatusCode::NOT_FOUND)
+            }
+        };
+        responder.respond(response);
+    });
+}
+
 /// Starts the application; returns when it quits.
 pub fn run() -> tauri::Result<()> {
     tauri::Builder::default()
@@ -322,6 +499,9 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("vocal-media", |ctx, request, responder| {
+            serve_media(ctx.app_handle(), &request, responder);
+        })
         .manage(updates::Pending::default())
         .manage(links::Pending::default())
         .setup(|app| {
@@ -347,12 +527,25 @@ pub fn run() -> tauri::Result<()> {
                 .app_data_dir()
                 .ok()
                 .map(|dir| dir.join(settings::FILE_NAME));
-            let core = Arc::new(Core::new(
-                token_store(),
-                Arc::new(DefaultDevices),
-                emit,
-                settings_path,
-            ));
+            let mut core = Core::new(token_store(), Arc::new(DefaultDevices), emit, settings_path);
+            if let Ok(dir) = app.path().app_data_dir() {
+                core = core.with_chat_dir(dir.join("chat"));
+            }
+            let handle = app.handle().clone();
+            core.set_notifier(Arc::new(move |request| {
+                let shown = handle
+                    .notification()
+                    .builder()
+                    .title(request.title)
+                    .body(request.body)
+                    .show();
+                if let Err(error) = shown {
+                    tracing::info!(%error, "cannot show the notification");
+                }
+            }));
+            let handle = app.handle().clone();
+            core.set_dot_hook(Arc::new(move || tray::refresh_dot(&handle)));
+            let core = Arc::new(core);
             let target = core.clone();
             let watcher = ptt::Watcher::start(ptt::Devices::open, core.ptt_binding(), move |p| {
                 target.set_ptt(p)
@@ -374,10 +567,14 @@ pub fn run() -> tauri::Result<()> {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                on_close_requested(window, api);
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => on_close_requested(window, api),
+            WindowEvent::Focused(focused) => {
+                if let Some(core) = window.app_handle().try_state::<Arc<Core>>() {
+                    core.window_focus(*focused);
+                }
             }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             connect,
@@ -396,7 +593,22 @@ pub fn run() -> tauri::Result<()> {
             list_devices,
             capture_ptt_key,
             current_view,
-            mentions_read
+            mentions_read,
+            chat_summary,
+            chat_history,
+            chat_send,
+            chat_cancel_send,
+            chat_attach,
+            chat_discard_attachment,
+            chat_edit,
+            chat_delete,
+            chat_mark_read,
+            chat_typing,
+            chat_draft,
+            chat_save_draft,
+            chat_open,
+            chat_save_attachment,
+            open_link
         ])
         .run(tauri::generate_context!())
 }

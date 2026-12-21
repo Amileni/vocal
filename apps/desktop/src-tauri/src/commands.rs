@@ -9,12 +9,17 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 use vocal_audio::{AudioProfile, CaptureBackend, PlaybackBackend};
 use vocal_client_core::{
-    Client, ClientError, ClientEvent, ConnectOptions, Credentials, Pipeline, PipelineOptions,
-    ServerTrust, VoiceInput, parse_fingerprint, server_host,
+    ChatOptions, Client, ClientError, ClientEvent, ConnectOptions, Credentials, Draft,
+    IdentityStatus, Pacer, Pipeline, PipelineOptions, Progress, ServerTrust, VoiceInput,
+    parse_fingerprint, server_host,
 };
-use vocal_protocol::pb;
+use vocal_protocol::{pb, perm};
 
-use crate::background::{self, Attention, TrayAction};
+use crate::background::{self, Attention, NotifyPrefs, TrayAction};
+use crate::chat::{
+    ChatShared, ChatStatus, ChatSummary, DraftView, HistoryPage, Media, MediaKind, MessageView,
+    Notifier, PEOPLE, Person, SendRequest, draft_name,
+};
 use crate::ptt::{Binding, Watched};
 use crate::settings::{AudioSettings, PersonVolume, Settings};
 use crate::tokens::TokenStore;
@@ -52,6 +57,9 @@ pub enum CommandError {
     PasswordNeeded,
     #[error("not connected")]
     NotConnected,
+    /// The user cancelled the operation (a send with attachments).
+    #[error("cancelled")]
+    Cancelled,
     #[error("{0}")]
     Failed(String),
 }
@@ -61,6 +69,9 @@ impl From<ClientError> for CommandError {
         match error {
             ClientError::AuthFailed(message) => CommandError::AuthFailed(message),
             ClientError::NotConnected => CommandError::NotConnected,
+            ClientError::ChatDisabled => {
+                CommandError::Failed("the chat is not available".to_owned())
+            }
             other => CommandError::Failed(other.to_string()),
         }
     }
@@ -74,6 +85,10 @@ pub struct ChannelView {
     pub name: String,
     pub position: u32,
     pub profile: String,
+    pub can_send: bool,
+    pub can_attach: bool,
+    /// May delete others' messages.
+    pub can_manage_messages: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -120,6 +135,9 @@ impl From<&pb::Channel> for ChannelView {
             name: c.name.clone(),
             position: c.position,
             profile: profile_name(c.profile()).to_owned(),
+            can_send: c.my_permissions & perm::SEND_MESSAGES != 0,
+            can_attach: c.my_permissions & perm::ATTACH_FILES != 0,
+            can_manage_messages: c.my_permissions & perm::MANAGE_MESSAGES != 0,
         }
     }
 }
@@ -171,6 +189,45 @@ pub enum UiEvent {
     /// Voice works without sound: the devices could not be opened.
     AudioUnavailable {
         reason: String,
+    },
+    /// Whether the chat can be used: after each connection, then once caught up.
+    Chat {
+        status: ChatStatus,
+    },
+    /// A message, new or in a new version: replaces what is shown for its id.
+    Message {
+        message: MessageView,
+    },
+    #[serde(rename_all = "camelCase")]
+    MessageDeleted {
+        channel_id: u64,
+        message_id: u64,
+    },
+    /// Unread messages of others in a channel, and how many mention the user.
+    #[serde(rename_all = "camelCase")]
+    Unread {
+        channel_id: u64,
+        count: u32,
+        mentions: u32,
+    },
+    /// Someone types in a channel: shown for 5 s (decision D17).
+    #[serde(rename_all = "camelCase")]
+    Typing {
+        channel_id: u64,
+        user_id: u64,
+        name: String,
+    },
+    /// Upload of a send's attachments, in bytes.
+    #[serde(rename_all = "camelCase")]
+    Upload {
+        send_id: u64,
+        sent: u64,
+        total: u64,
+    },
+    /// Open this channel's chat: the window gained the focus just after its notification.
+    #[serde(rename_all = "camelCase")]
+    OpenChat {
+        channel_id: u64,
     },
 }
 
@@ -234,8 +291,14 @@ pub struct Core {
     ptt: Arc<Watched>,
     /// What the interface shows, for a window shown later and the notification area menu.
     view: Arc<Mutex<View>>,
-    /// Unread mentions (the dot of the notification area icon).
-    attention: Attention,
+    /// The chat's state, with the unread mentions (the dot of the notification area icon).
+    chat: Arc<ChatShared>,
+    /// Where the encrypted local stores are kept; `None`: no chat.
+    chat_dir: Option<std::path::PathBuf>,
+    /// Paces every upload of the application (decision D9).
+    pacer: Mutex<Arc<Pacer>>,
+    /// Called when the dot of the notification area icon may have changed.
+    on_dot: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 /// Where the token of an account on a server is kept.
@@ -258,6 +321,11 @@ impl Core {
         let ptt = Arc::new(Watched::default());
         ptt.set(binding(&settings));
         let view = Arc::new(Mutex::new(View::default()));
+        let chat = Arc::new(ChatShared::default());
+        chat.set_prefs(notify_prefs(&settings));
+        let pacer = Mutex::new(Arc::new(Pacer::mib_per_second(
+            settings.max_upload_mib_per_s,
+        )));
         let follow = view.clone();
         let emit: Emit = Arc::new(move |event| {
             lock(&follow).apply(&event);
@@ -274,8 +342,28 @@ impl Core {
             ptt_pressed: std::sync::atomic::AtomicBool::new(false),
             ptt,
             view,
-            attention: Attention::default(),
+            chat,
+            chat_dir: None,
+            pacer,
+            on_dot: Mutex::new(None),
         }
+    }
+
+    /// Enables the chat, with the encrypted local stores in `dir`.
+    #[must_use]
+    pub fn with_chat_dir(mut self, dir: std::path::PathBuf) -> Self {
+        self.chat_dir = Some(dir);
+        self
+    }
+
+    /// Shows the chat notifications (decision D18).
+    pub fn set_notifier(&self, notifier: Notifier) {
+        self.chat.set_notifier(notifier);
+    }
+
+    /// Called when a mention may have set the dot of the notification area icon.
+    pub fn set_dot_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.on_dot) = Some(hook);
     }
 
     /// The full state the interface should show, or `None` when signed out.
@@ -303,7 +391,7 @@ impl Core {
     }
 
     pub fn attention(&self) -> &Attention {
-        &self.attention
+        &self.chat.attention
     }
 
     /// Signs in with the last server, username and fingerprint and the saved token: the start
@@ -379,6 +467,11 @@ impl Core {
             old
         };
         self.ptt.set(binding(&new));
+        self.chat.set_prefs(notify_prefs(&new));
+        if old.max_upload_mib_per_s != new.max_upload_mib_per_s {
+            // The next connection uses it.
+            *lock(&self.pacer) = Arc::new(Pacer::mib_per_second(new.max_upload_mib_per_s));
+        }
         let current = lock(&self.current).as_ref().map(|(s, _)| s.clone());
         let Some(shared) = current else {
             return Ok(());
@@ -476,13 +569,15 @@ impl Core {
         };
 
         self.disconnect().await;
+        self.chat.reset();
         let fingerprint_text = request.fingerprint.trim().to_owned();
         let options = ConnectOptions {
             server: server.clone(),
             trust,
             credentials,
-            chat: None,
+            chat: self.chat_options(&key),
         };
+        let chat_on = options.chat.is_some();
         let (client, events) = match Client::connect(options).await {
             Ok(connected) => connected,
             Err(ClientError::AuthFailed(message)) if with_token => {
@@ -500,11 +595,16 @@ impl Core {
         let client = Arc::new(client);
         let task = tokio::spawn(forward(
             events,
-            shared.clone(),
-            self.emit.clone(),
-            self.tokens.clone(),
-            key,
-            Arc::downgrade(&client),
+            Forward {
+                chat_on,
+                shared: shared.clone(),
+                chat: self.chat.clone(),
+                emit: self.emit.clone(),
+                tokens: self.tokens.clone(),
+                key,
+                client: Arc::downgrade(&client),
+                on_dot: lock(&self.on_dot).clone(),
+            },
         ));
         *lock(&self.current) = Some((shared.clone(), server.clone()));
         *self.live.lock().await = Some(Live {
@@ -538,6 +638,7 @@ impl Core {
         lock(&self.current).take();
         live.task.abort();
         lock(&self.view).clear();
+        self.chat.reset();
         stop_pipeline(&live.shared);
         match Arc::try_unwrap(live.client) {
             Ok(client) => client.close().await,
@@ -641,6 +742,253 @@ impl Core {
     }
 }
 
+/// Name of the store key of an account in the token store.
+fn store_key_name(account: &str) -> String {
+    format!("store-key/{account}")
+}
+
+impl Core {
+    /// The chat's options for an account, with its store key from the system's credential
+    /// store; a new key starts a new store (the old one cannot be read without its key).
+    fn chat_options(&self, account: &str) -> Option<ChatOptions> {
+        let dir = self.chat_dir.as_ref()?;
+        let store_path = dir.join(crate::chat::store_file_name(account));
+        let name = store_key_name(account);
+        let saved = self
+            .tokens
+            .get(&name)
+            .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok());
+        let store_key = match saved {
+            Some(key) => zeroize::Zeroizing::new(key),
+            None => {
+                let mut key = zeroize::Zeroizing::new([0u8; 32]);
+                if let Err(error) = getrandom::fill(key.as_mut_slice()) {
+                    warn!(%error, "no randomness for the store key: chat disabled");
+                    return None;
+                }
+                if let Err(error) = std::fs::create_dir_all(dir) {
+                    warn!(%error, "cannot create the chat folder: chat disabled");
+                    return None;
+                }
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut old = store_path.clone().into_os_string();
+                    old.push(suffix);
+                    let _ = std::fs::remove_file(old);
+                }
+                self.tokens.set(&name, key.as_slice());
+                key
+            }
+        };
+        Some(ChatOptions {
+            store_path,
+            store_key,
+            device_name: device_name(),
+            upload_pacer: lock(&self.pacer).clone(),
+        })
+    }
+
+    async fn client(&self) -> Result<Arc<Client>, CommandError> {
+        let live = self.live.lock().await;
+        Ok(live
+            .as_ref()
+            .ok_or(CommandError::NotConnected)?
+            .client
+            .clone())
+    }
+
+    /// The chat's state, for a window that loads after the events.
+    pub fn chat_summary(&self) -> ChatSummary {
+        self.chat.summary()
+    }
+
+    /// Creates the account's identity on its first device; returns the recovery phrase,
+    /// to show once (T3.10 adds its screens).
+    pub async fn create_identity(&self) -> Result<String, CommandError> {
+        let phrase = self.client().await?.create_identity().await?;
+        Ok(phrase.words().to_owned())
+    }
+
+    /// Keeps a file to attach to the next message; returns its id.
+    pub fn attach_file(&self, name: String, bytes: Vec<u8>) -> Result<u64, CommandError> {
+        self.chat.attach(name, bytes)
+    }
+
+    /// Drops a file attached with [`Core::attach_file`] that will not be sent.
+    pub fn discard_attachment(&self, id: u64) {
+        self.chat.discard(id);
+    }
+
+    /// Sends a message, uploading its attachments first with progress reports
+    /// ([`UiEvent::Upload`]); the channel's draft is erased once sent.
+    pub async fn send_message(&self, request: SendRequest) -> Result<u64, CommandError> {
+        let client = self.client().await?;
+        let files = self.chat.take(&request.attachments)?;
+        let with_files = !files.is_empty();
+        let channel_id = request.channel_id;
+        let send_id = request.send_id;
+        let draft = Draft {
+            text: request.text,
+            reply_to: request.reply_to,
+            mentions: request.mentions,
+            files,
+        };
+        let progress = Progress::default();
+        let mut task = tokio::spawn({
+            let client = client.clone();
+            let progress = progress.clone();
+            async move {
+                client
+                    .send_message_with_progress(channel_id, draft, progress)
+                    .await
+            }
+        });
+        self.chat.track_send(send_id, task.abort_handle());
+        let report = |emit: &Emit| {
+            if with_files {
+                emit(UiEvent::Upload {
+                    send_id,
+                    sent: progress.sent(),
+                    total: progress.total(),
+                });
+            }
+        };
+        let joined = loop {
+            tokio::select! {
+                joined = &mut task => break joined,
+                () = tokio::time::sleep(std::time::Duration::from_millis(200)) => report(&self.emit),
+            }
+        };
+        self.chat.untrack_send(send_id);
+        let id = match joined {
+            Ok(result) => result?,
+            Err(error) if error.is_cancelled() => return Err(CommandError::Cancelled),
+            Err(error) => return Err(CommandError::Failed(error.to_string())),
+        };
+        report(&self.emit);
+        if let Err(error) = client.set_local_value(&draft_name(channel_id), None).await {
+            info!(%error, "cannot erase the draft");
+        }
+        Ok(id)
+    }
+
+    /// Stops a send while its attachments upload; nothing is sent.
+    pub fn cancel_send(&self, send_id: u64) {
+        self.chat.cancel_send(send_id);
+    }
+
+    pub async fn edit_message(&self, message_id: u64, text: String) -> Result<(), CommandError> {
+        Ok(self.client().await?.edit_message(message_id, text).await?)
+    }
+
+    pub async fn delete_message(&self, message_id: u64) -> Result<(), CommandError> {
+        Ok(self.client().await?.delete_message(message_id).await?)
+    }
+
+    /// Messages before `before` (0: the latest), oldest first.
+    pub async fn history(&self, channel_id: u64, before: u64) -> Result<HistoryPage, CommandError> {
+        let page = self
+            .client()
+            .await?
+            .load_history(channel_id, before)
+            .await?;
+        Ok(HistoryPage {
+            items: page.items.iter().map(|item| self.chat.view(item)).collect(),
+            has_more: page.has_more,
+        })
+    }
+
+    /// The channel was read up to its latest message.
+    pub async fn mark_read(&self, channel_id: u64) -> Result<(), CommandError> {
+        let seq = self.chat.last_seq(channel_id);
+        if seq == 0 {
+            return Ok(());
+        }
+        Ok(self.client().await?.mark_read(channel_id, seq).await?)
+    }
+
+    /// The composer changed: tells the others, at most every 3 s (decision D17).
+    pub async fn typing(&self, channel_id: u64) -> Result<(), CommandError> {
+        if !self.chat.may_type(channel_id, std::time::Instant::now()) {
+            return Ok(());
+        }
+        Ok(self.client().await?.typing(channel_id).await?)
+    }
+
+    pub async fn draft(&self, channel_id: u64) -> Result<Option<DraftView>, CommandError> {
+        let value = self
+            .client()
+            .await?
+            .local_value(&draft_name(channel_id))
+            .await?;
+        Ok(value.and_then(|json| serde_json::from_slice(&json).ok()))
+    }
+
+    /// Keeps the composer of a channel, or erases it with `None` or an empty draft.
+    pub async fn save_draft(
+        &self,
+        channel_id: u64,
+        draft: Option<DraftView>,
+    ) -> Result<(), CommandError> {
+        let draft = draft.filter(|d| !d.text.is_empty() || d.reply_to != 0);
+        let value = match draft {
+            Some(draft) => {
+                Some(serde_json::to_vec(&draft).map_err(|e| CommandError::Failed(e.to_string()))?)
+            }
+            None => None,
+        };
+        Ok(self
+            .client()
+            .await?
+            .set_local_value(&draft_name(channel_id), value)
+            .await?)
+    }
+
+    /// A picture of a message for the `vocal-media` protocol.
+    pub async fn media(
+        &self,
+        message_id: u64,
+        index: usize,
+        kind: MediaKind,
+    ) -> Result<Media, CommandError> {
+        let client = self.client().await?;
+        self.chat.media(&client, message_id, index, kind).await
+    }
+
+    /// Downloads an attachment into `dir` under its name made safe; returns where.
+    pub async fn save_attachment(
+        &self,
+        message_id: u64,
+        index: usize,
+        dir: &std::path::Path,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        let attachment = self
+            .chat
+            .attachment(message_id, index)
+            .ok_or_else(|| CommandError::Invalid("unknown attachment".to_owned()))?;
+        let file = self.client().await?.download_file(&attachment).await?;
+        let dir = dir.to_owned();
+        tokio::task::spawn_blocking(move || {
+            crate::chat::save_new_file(&dir, &attachment.name, &file.bytes)
+        })
+        .await
+        .map_err(|e| CommandError::Failed(e.to_string()))?
+        .map_err(|e| CommandError::Failed(format!("cannot save the file: {e}")))
+    }
+
+    /// The channel whose chat is open, for notifications.
+    pub fn set_open_chat(&self, channel_id: Option<u64>) {
+        self.chat.set_open_chat(channel_id);
+    }
+
+    /// The window gained or lost the focus. Just after a notification, gaining it opens that
+    /// notification's channel ([`UiEvent::OpenChat`]).
+    pub fn window_focus(&self, focused: bool) {
+        if let Some(channel_id) = self.chat.window_focus(focused) {
+            (self.emit)(UiEvent::OpenChat { channel_id });
+        }
+    }
+}
+
 fn binding(settings: &Settings) -> Option<Binding> {
     settings.ptt_key.as_deref().and_then(|k| k.parse().ok())
 }
@@ -657,66 +1005,195 @@ fn device_name() -> String {
     format!("vocal desktop ({})", std::env::consts::OS)
 }
 
-/// Gives voice to the pipeline and turns the rest into interface events.
-async fn forward(
-    mut events: mpsc::Receiver<ClientEvent>,
+fn notify_prefs(settings: &Settings) -> NotifyPrefs {
+    NotifyPrefs {
+        on: settings.notify_on,
+        show_text: settings.notification_text,
+    }
+}
+
+/// What the event task needs.
+struct Forward {
     shared: Arc<LiveShared>,
+    chat: Arc<ChatShared>,
     emit: Emit,
     tokens: Arc<dyn TokenStore>,
     key: String,
     client: Weak<Client>,
-) {
-    let session_id = || client.upgrade().and_then(|c| c.session_id());
+    on_dot: Option<Arc<dyn Fn() + Send + Sync>>,
+    chat_on: bool,
+}
+
+impl Forward {
+    /// Learns names from members, and keeps them for authors who go offline.
+    async fn learn(&self, members: &[pb::VoiceState]) {
+        if !self.chat.learn(members) {
+            return;
+        }
+        if let (Some(client), Some(json)) = (self.client.upgrade(), self.chat.people_json())
+            && let Err(error) = client.set_local_value(PEOPLE, Some(json)).await
+        {
+            info!(%error, "cannot keep the names of people");
+        }
+    }
+
+    async fn remember_people(&self) {
+        let Some(client) = self.client.upgrade() else {
+            return;
+        };
+        if let Ok(Some(json)) = client.local_value(PEOPLE).await
+            && let Ok(saved) =
+                serde_json::from_slice::<std::collections::HashMap<u64, Person>>(&json)
+        {
+            self.chat.remember(saved);
+        }
+    }
+
+    fn channel_name(&self, channel_id: u64) -> String {
+        lock(&self.shared.channels)
+            .iter()
+            .find(|c| c.id == channel_id)
+            .map(|c| c.name.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Gives voice to the pipeline and turns the rest into interface events.
+async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
+    let session_id = || f.client.upgrade().and_then(|c| c.session_id());
     let can_invite = || {
-        client
+        f.client
             .upgrade()
             .and_then(|c| c.global_permissions())
-            .is_some_and(|p| p & vocal_protocol::perm::MANAGE_USERS != 0)
+            .is_some_and(|p| p & perm::MANAGE_USERS != 0)
     };
+    let mut remembered = false;
     while let Some(event) = events.recv().await {
-        if let Some(voice) = lock(&shared.voice).as_ref() {
+        if let Some(voice) = lock(&f.shared.voice).as_ref() {
             voice.observe(&event);
         }
         let ui = match event {
             ClientEvent::Voice { .. } => continue,
             ClientEvent::State(state) => {
-                *lock(&shared.channels) = state.channels.clone();
-                UiEvent::State {
+                *lock(&f.shared.channels) = state.channels.clone();
+                if let Some(user_id) = f.client.upgrade().and_then(|c| c.user_id()) {
+                    f.chat.set_user(user_id);
+                }
+                let chat_on = f.chat_on;
+                if chat_on && !remembered {
+                    remembered = true;
+                    f.remember_people().await;
+                }
+                if chat_on {
+                    f.learn(&state.members).await;
+                }
+                (f.emit)(UiEvent::State {
                     session_id: session_id(),
                     can_invite: can_invite(),
                     channels: state.channels.iter().map(ChannelView::from).collect(),
                     members: state.members.iter().map(MemberView::from).collect(),
-                }
+                });
+                let status = if chat_on {
+                    ChatStatus::Waiting
+                } else {
+                    ChatStatus::Off
+                };
+                f.chat.set_status(status);
+                UiEvent::Chat { status }
             }
             ClientEvent::TokenIssued(token) => {
-                tokens.set(&key, &token);
+                f.tokens.set(&f.key, &token);
                 continue;
             }
-            ClientEvent::Member(member) => UiEvent::Member {
-                member: MemberView::from(&member),
-            },
+            ClientEvent::Member(member) => {
+                if member.connected && f.chat_on {
+                    f.learn(std::slice::from_ref(&member)).await;
+                }
+                UiEvent::Member {
+                    member: MemberView::from(&member),
+                }
+            }
             ClientEvent::Speaking { session_id, active } => {
                 UiEvent::Speaking { session_id, active }
             }
             ClientEvent::LocalActivity { speaking, level_db } => {
                 UiEvent::LocalActivity { speaking, level_db }
             }
-            ClientEvent::Reconnecting => UiEvent::Reconnecting,
+            ClientEvent::Reconnecting => {
+                f.chat.set_status(ChatStatus::Waiting);
+                UiEvent::Reconnecting
+            }
             ClientEvent::Reconnected => UiEvent::Reconnected {
                 session_id: session_id(),
             },
             ClientEvent::Disconnected(error) => {
                 if matches!(error, ClientError::AuthFailed(_)) {
-                    tokens.delete(&key);
+                    f.tokens.delete(&f.key);
                 }
-                stop_pipeline(&shared);
+                stop_pipeline(&f.shared);
                 UiEvent::Disconnected {
                     reason: error.to_string(),
                 }
             }
-            // The chat pane comes with T3.9; the chat is not enabled before.
-            _ => continue,
+            ClientEvent::Chat(item) => {
+                let message = f.chat.view(&item);
+                let channel_name = f.channel_name(message.channel_id);
+                if f.chat.notify(&message, &channel_name)
+                    && let Some(hook) = &f.on_dot
+                {
+                    hook();
+                }
+                UiEvent::Message { message }
+            }
+            ClientEvent::ChatDeleted {
+                channel_id,
+                message_id,
+            } => {
+                f.chat.forget(message_id);
+                UiEvent::MessageDeleted {
+                    channel_id,
+                    message_id,
+                }
+            }
+            ClientEvent::Unread {
+                channel_id,
+                count,
+                mentions,
+            } => {
+                f.chat.set_unread(channel_id, count, mentions);
+                UiEvent::Unread {
+                    channel_id,
+                    count,
+                    mentions,
+                }
+            }
+            ClientEvent::Typing {
+                channel_id,
+                user_id,
+            } => UiEvent::Typing {
+                channel_id,
+                user_id,
+                name: f.chat.name_of(user_id),
+            },
+            ClientEvent::IdentityNeeded(status) => {
+                let status = match status {
+                    IdentityStatus::NeedsSetup => ChatStatus::NeedsSetup,
+                    IdentityStatus::NeedsRecovery => ChatStatus::NeedsRecovery,
+                    IdentityStatus::Ready => ChatStatus::Ready,
+                    IdentityStatus::Unknown => ChatStatus::Waiting,
+                };
+                f.chat.set_status(status);
+                UiEvent::Chat { status }
+            }
+            ClientEvent::ChatReady => {
+                f.chat.caught_up();
+                UiEvent::Chat {
+                    status: ChatStatus::Ready,
+                }
+            }
+            // Shown in the chat with the encryption screens (T3.10).
+            ClientEvent::Membership { .. } | ClientEvent::IdentityChanged { .. } => continue,
         };
-        emit(ui);
+        (f.emit)(ui);
     }
 }
