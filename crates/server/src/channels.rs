@@ -165,6 +165,15 @@ impl Access {
         self.in_channel(channel_id) & VIEW_CHANNEL != 0
     }
 
+    /// Every channel the user can see.
+    pub fn visible(&self) -> std::collections::BTreeSet<u64> {
+        self.channels
+            .iter()
+            .filter(|&(_, &bits)| bits & VIEW_CHANNEL != 0)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
     /// Seeing the channel and `JOIN_VOICE` there: needed to join and to stay.
     pub fn can_join(&self, channel_id: u64) -> bool {
         let bits = self.in_channel(channel_id);

@@ -1,4 +1,4 @@
-//! Per-sender datagram rate limit: 250 in any sliding second.
+//! Per-sender rate limits over a sliding second: 250 datagrams, 30 control messages.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -6,12 +6,16 @@ use std::time::{Duration, Instant};
 /// Datagrams accepted from one sender in any sliding second (`docs/spec/03-protocol.md`).
 pub const MAX_DATAGRAMS_PER_SECOND: usize = 250;
 
+/// Control messages accepted from one session in any sliding second (`docs/spec/06-security.md`).
+pub const MAX_CONTROL_PER_SECOND: usize = 30;
+
 const WINDOW: Duration = Duration::from_secs(1);
 
-/// Times of the datagrams accepted during the last second. Refused datagrams are not counted.
+/// Times of the items accepted during the last second. Refused items are not counted.
 #[derive(Debug)]
 pub struct RateWindow {
     accepted: VecDeque<Instant>,
+    max: usize,
 }
 
 impl Default for RateWindow {
@@ -21,13 +25,20 @@ impl Default for RateWindow {
 }
 
 impl RateWindow {
+    /// The datagram limit.
     pub fn new() -> Self {
+        Self::with_max(MAX_DATAGRAMS_PER_SECOND)
+    }
+
+    /// At most `max` items in any sliding second.
+    pub fn with_max(max: usize) -> Self {
         Self {
-            accepted: VecDeque::with_capacity(MAX_DATAGRAMS_PER_SECOND),
+            accepted: VecDeque::with_capacity(max),
+            max,
         }
     }
 
-    /// Whether a datagram arriving at `now` may be relayed.
+    /// Whether an item arriving at `now` is accepted.
     pub fn allow(&mut self, now: Instant) -> bool {
         while let Some(&oldest) = self.accepted.front() {
             if now.saturating_duration_since(oldest) < WINDOW {
@@ -35,7 +46,7 @@ impl RateWindow {
             }
             self.accepted.pop_front();
         }
-        if self.accepted.len() >= MAX_DATAGRAMS_PER_SECOND {
+        if self.accepted.len() >= self.max {
             return false;
         }
         self.accepted.push_back(now);
@@ -80,6 +91,17 @@ mod tests {
             assert!(window.allow(later));
         }
         assert!(!window.allow(later));
+    }
+
+    #[test]
+    fn control_window_allows_30() {
+        let t0 = Instant::now();
+        let mut window = RateWindow::with_max(MAX_CONTROL_PER_SECOND);
+        for _ in 0..30 {
+            assert!(window.allow(t0));
+        }
+        assert!(!window.allow(t0 + Duration::from_millis(10)));
+        assert!(window.allow(t0 + Duration::from_secs(1)));
     }
 
     #[test]

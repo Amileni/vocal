@@ -13,7 +13,7 @@ channel_overrides(channel_id, group_id, allow INTEGER, deny INTEGER,
                   PRIMARY KEY (channel_id, group_id))
 server_meta(key PRIMARY KEY, value)                -- phase 3: history_id
 messages(id, channel_id, author_id, author_device_id, mls_message, ciphertext, reply_to,
-         mentions, created_at, edited_at, deleted_at)
+         mentions, created_seq, last_seq, created_at, edited_at, deleted_at)
 events(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel_id, kind, message_id, handshake_id,
        user_id, created_at)
 read_state(user_id, channel_id, last_read_seq, PRIMARY KEY (user_id, channel_id))
@@ -35,11 +35,13 @@ Dates in Unix milliseconds. Phase 3 tables come from migrations 0002 (chat), 000
 - `messages` holds no plaintext: `mls_message` is the MLS application message,
   `ciphertext` the encrypted body (`06-security.md`); `mentions` holds user ids. A deleted
   message keeps its row with `mls_message` and `ciphertext` emptied; its files that are no
-  longer referenced are erased.
+  longer referenced are erased. `created_seq` and `last_seq` are the `seq` of its creation
+  and of its latest change: `Sync` sends a message once, at `last_seq`, in its current state.
 - `events.kind`: `message` (`message_id`), `handshake` (`handshake_id`, a commit or a removal
   proposal of the server) or `identity` (`user_id`, `channel_id` 0, seen by every account).
-- `channel_members.joined_seq`: the `seq` at which the user gained access to the channel;
-  `GetHistory` returns nothing older.
+- `channel_members.joined_seq`: the last `seq` when the server saw the user gain access to
+  the channel (at sign-in or when permissions are reloaded); `Sync` and `GetHistory` return
+  nothing older. Losing access deletes the row.
 - `mls_public_state` is the server's `openmls` public group state (decision D4 of the phase 3
   plan); `mls_groups.group_info` is the group info of the current epoch. Restoring a backup
   empties `mls_groups`, `mls_handshakes` and `mls_public_state` and writes a new `history_id`.

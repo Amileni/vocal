@@ -118,20 +118,20 @@ impl ChatStore {
 }
 ```
 
-- [ ] `send_requires_send_messages`; hidden channel → `NOT_FOUND`; payload over the limit
+- [x] `send_requires_send_messages`; hidden channel → `NOT_FOUND`; payload over the limit
       (4000 characters of text, encrypted: 16 KiB) → `TOO_LARGE`.
-- [ ] `edit_only_by_author`; `delete_by_author_or_manage_messages`; a deleted row keeps its
+- [x] `edit_only_by_author`; `delete_by_author_or_manage_messages`; a deleted row keeps its
       id and loses its payloads.
-- [ ] `seq_is_global_and_increasing` across channels and kinds.
-- [ ] `sync_returns_batches_of_500` with `has_more` and `last_seq`; `sync_filters_by_current_permissions`.
-- [ ] `live_events_reach_online_viewers_only`, the author's other sessions included.
-- [ ] `mentions_and_reply_to_are_stored_in_clear`; `reply_to` must be in the same channel.
-- [ ] `read_state_is_shared_between_sessions` (`MarkRead`, pushed to the user's other sessions).
-- [ ] `typing_reaches_other_viewers_only`: needs `SEND_MESSAGES`, relayed at once to the
+- [x] `seq_is_global_and_increasing` across channels and kinds.
+- [x] `sync_returns_batches_of_500` with `has_more` and `last_seq`; `sync_filters_by_current_permissions`.
+- [x] `live_events_reach_online_viewers_only`, the author's other sessions included.
+- [x] `mentions_and_reply_to_are_stored_in_clear`; `reply_to` must be in the same channel.
+- [x] `read_state_is_shared_between_sessions` (`MarkRead`, pushed to the user's other sessions).
+- [x] `typing_reaches_other_viewers_only`: needs `SEND_MESSAGES`, relayed at once to the
       channel's other online viewers, never stored, never an event with a `seq`; more than
       one per channel every 2 s from a session is dropped.
-- [ ] `granted_access_does_not_replay_old_seq`; `revoked_access_stops_events`.
-- [ ] Control-message rate limit (30/s) covers the new messages.
+- [x] `granted_access_does_not_replay_old_seq`; `revoked_access_stops_events`.
+- [x] Control-message rate limit (30/s) covers the new messages.
 
 ## T3.3 Encryption crate: identity, phrase, certificates, content
 
