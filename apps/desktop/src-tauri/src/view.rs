@@ -59,6 +59,8 @@ impl View {
             | UiEvent::Unread { .. }
             | UiEvent::Typing { .. }
             | UiEvent::Upload { .. }
+            | UiEvent::Membership { .. }
+            | UiEvent::IdentityChanged { .. }
             | UiEvent::OpenChat { .. } => {}
         }
     }

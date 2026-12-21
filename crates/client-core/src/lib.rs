@@ -24,6 +24,6 @@ pub use sim::LossSim;
 pub use transmit::TransmitMode;
 pub use trust::{ServerTrust, fingerprint, fingerprint_hex, parse_fingerprint};
 pub use vocal_e2e::media::Preview;
-pub use vocal_e2e::{MembershipChange, RecoveryPhrase, Sender};
+pub use vocal_e2e::{E2eError, MembershipChange, RecoveryPhrase, Sender};
 pub use vocal_protocol::pacing::Pacer;
 pub use volume::MAX_USER_VOLUME;
