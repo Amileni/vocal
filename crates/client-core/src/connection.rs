@@ -21,6 +21,7 @@ use vocal_protocol::{
     encode_frame, pb,
 };
 
+use crate::chat::{Chat, ChatOptions, Inbox, Push};
 use crate::trust::Verifier;
 use crate::{ClientError, ClientEvent, ServerTrust};
 
@@ -63,6 +64,9 @@ pub struct ConnectOptions {
     pub server: String,
     pub trust: ServerTrust,
     pub credentials: Credentials,
+    /// The encrypted chat; `None` connects for voice only and the chat methods answer
+    /// [`ClientError::ChatDisabled`].
+    pub chat: Option<ChatOptions>,
 }
 
 const CONTROL_STREAM: u8 = 0x01;
@@ -121,7 +125,7 @@ pub fn server_host(server: &str) -> Option<&str> {
     (!host.is_empty()).then_some(host)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -150,7 +154,7 @@ fn from_close(reason: &ConnectionError) -> ClientError {
     }
 }
 
-fn server_error(error: pb::Error) -> ClientError {
+pub(crate) fn server_error(error: pb::Error) -> ClientError {
     match error.code() {
         pb::ErrorCode::AuthFailed => ClientError::AuthFailed(error.message),
         pb::ErrorCode::UnsupportedVersion => ClientError::UnsupportedVersion,
@@ -161,7 +165,7 @@ fn server_error(error: pb::Error) -> ClientError {
     }
 }
 
-fn expect_ok(reply: In) -> Result<(), ClientError> {
+pub(crate) fn expect_ok(reply: In) -> Result<(), ClientError> {
     match reply {
         In::Ok(_) => Ok(()),
         In::Error(error) => Err(server_error(error)),
@@ -222,6 +226,9 @@ impl Control {
 struct Handshake {
     control: Control,
     session_id: u32,
+    user_id: u64,
+    history_id: Vec<u8>,
+    external_sender: Vec<u8>,
     /// Set after a password login.
     token: Option<Vec<u8>>,
     permissions: u32,
@@ -240,11 +247,11 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
             }),
         )
         .await?;
-    match control.recv().await? {
-        In::HelloOk(_) => {}
+    let history_id = match control.recv().await? {
+        In::HelloOk(ok) => ok.history_id,
         In::Error(error) => return Err(server_error(error)),
         _ => return Err(ClientError::Unexpected("expected HelloOk")),
-    }
+    };
     let auth = match credentials {
         Credentials::Password {
             username,
@@ -260,9 +267,11 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
         }),
     };
     control.send(2, auth).await?;
-    let (session_id, token, permissions) = match control.recv().await? {
+    let (session_id, user_id, external_sender, token, permissions) = match control.recv().await? {
         In::AuthOk(ok) => (
             ok.session_id,
+            ok.user_id,
+            ok.mls_external_sender,
             (!ok.token.is_empty()).then_some(ok.token),
             ok.global_permissions,
         ),
@@ -275,6 +284,9 @@ async fn handshake(conn: &Connection, credentials: &Credentials) -> Result<Hands
                 return Ok(Handshake {
                     control,
                     session_id,
+                    user_id,
+                    history_id,
+                    external_sender,
                     token,
                     permissions,
                     state,
@@ -296,10 +308,15 @@ struct Dialer {
     /// The caller's credentials; becomes the session token after a password login.
     credentials: Mutex<Credentials>,
     server_name: String,
+    /// Where the chat gets its events, when it is enabled.
+    inbox: Option<Arc<Inbox>>,
 }
 
 impl Dialer {
-    async fn new(mut options: ConnectOptions) -> Result<Self, ClientError> {
+    async fn new(
+        mut options: ConnectOptions,
+        inbox: Option<Arc<Inbox>>,
+    ) -> Result<Self, ClientError> {
         // The credentials live only in the mutex, so the password is dropped once the token
         // replaces it.
         let credentials =
@@ -339,6 +356,7 @@ impl Dialer {
             credentials: Mutex::new(credentials),
             options,
             server_name,
+            inbox,
         })
     }
 
@@ -376,18 +394,29 @@ impl Dialer {
                     return Err(ClientError::Timeout);
                 }
             };
-        let _ = events.send(ClientEvent::State(done.state)).await;
+        let state = done.state;
+        let _ = events.send(ClientEvent::State(state.clone())).await;
         if let Some(token) = done.token {
             *lock(&self.credentials) = Credentials::Token(token.clone());
             let _ = events.send(ClientEvent::TokenIssued(token)).await;
         }
-        Ok(Session::start(
+        let session = Session::start(
             conn,
             done.control,
-            done.session_id,
-            done.permissions,
+            SessionInfo {
+                session_id: done.session_id,
+                user_id: done.user_id,
+                history_id: done.history_id,
+                external_sender: done.external_sender,
+                permissions: done.permissions,
+            },
             events.clone(),
-        ))
+            self.inbox.clone(),
+        );
+        if let Some(inbox) = &self.inbox {
+            inbox.push(Push::Connected(session.clone(), state));
+        }
+        Ok(session)
     }
 }
 
@@ -413,12 +442,22 @@ async fn resolve(server: &str, ipv4: Option<bool>) -> Result<SocketAddr, ClientE
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<In>>>>;
 
-/// An authenticated connection and its reader tasks.
-struct Session {
-    conn: Connection,
-    session_id: u32,
+/// What the server said about the session at login.
+pub(crate) struct SessionInfo {
+    pub(crate) session_id: u32,
+    pub(crate) user_id: u64,
+    /// `HelloOk.history_id`: changes when the server is restored from a backup.
+    pub(crate) history_id: Vec<u8>,
+    /// `AuthOk.mls_external_sender`, put in every group this client creates.
+    pub(crate) external_sender: Vec<u8>,
     /// Server-wide permission bits given at login (`vocal_protocol::perm`).
-    permissions: u32,
+    pub(crate) permissions: u32,
+}
+
+/// An authenticated connection and its reader tasks.
+pub(crate) struct Session {
+    conn: Connection,
+    pub(crate) info: SessionInfo,
     send: tokio::sync::Mutex<SendStream>,
     pending: Pending,
     next_request_id: AtomicU64,
@@ -429,9 +468,9 @@ impl Session {
     fn start(
         conn: Connection,
         control: Control,
-        session_id: u32,
-        permissions: u32,
+        info: SessionInfo,
         events: mpsc::Sender<ClientEvent>,
+        inbox: Option<Arc<Inbox>>,
     ) -> Arc<Self> {
         let Control {
             send,
@@ -446,13 +485,13 @@ impl Session {
                 decoder,
                 pending.clone(),
                 events.clone(),
+                inbox,
             )),
             tokio::spawn(read_voice(conn.clone(), events)),
         ];
         Arc::new(Self {
             conn,
-            session_id,
-            permissions,
+            info,
             send: tokio::sync::Mutex::new(send),
             pending,
             // 1 and 2 were used by the handshake.
@@ -468,7 +507,22 @@ impl Session {
         }
     }
 
-    async fn request(&self, body: Out) -> Result<In, ClientError> {
+    /// Sends a message the server does not answer (`Typing`).
+    pub(crate) async fn send_only(&self, body: Out) -> Result<(), ClientError> {
+        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
+        let mut frame = Vec::new();
+        encode_frame(
+            &pb::ClientMessage {
+                request_id,
+                body: Some(body),
+            },
+            &mut frame,
+        )?;
+        self.send.lock().await.write_all(&frame).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn request(&self, body: Out) -> Result<In, ClientError> {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         lock(&self.pending).insert(request_id, tx);
@@ -513,6 +567,7 @@ async fn read_control(
     mut decoder: FrameDecoder,
     pending: Pending,
     events: mpsc::Sender<ClientEvent>,
+    inbox: Option<Arc<Inbox>>,
 ) {
     let mut buf = vec![0u8; 4096];
     loop {
@@ -535,8 +590,30 @@ async fn read_control(
                 continue;
             }
             let event = match body {
-                In::ServerState(state) => ClientEvent::State(state),
+                In::ServerState(state) => {
+                    if let Some(inbox) = &inbox {
+                        inbox.push(Push::State(state.clone()));
+                    }
+                    ClientEvent::State(state)
+                }
                 In::VoiceState(state) => ClientEvent::Member(state),
+                In::TypingEvent(typing) => ClientEvent::Typing {
+                    channel_id: typing.channel_id,
+                    user_id: typing.user_id,
+                },
+                // Chat events are applied in order by the chat, which reports them.
+                In::MessageEvent(event) => {
+                    if let Some(inbox) = &inbox {
+                        inbox.push(Push::Event(event));
+                    }
+                    continue;
+                }
+                In::ReadState(read) => {
+                    if let Some(inbox) = &inbox {
+                        inbox.push(Push::ReadState(read));
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             let _ = events.send(event).await;
@@ -589,18 +666,25 @@ pub struct Client {
     shared: Arc<Shared>,
     endpoint: Endpoint,
     supervisor: JoinHandle<()>,
+    pub(crate) chat: Option<Arc<Chat>>,
+    chat_task: Option<JoinHandle<()>>,
 }
 
 impl Client {
     /// Connects and authenticates. A failure here is returned as is, without retrying;
     /// reconnection starts only once connected.
     pub async fn connect(
-        options: ConnectOptions,
+        mut options: ConnectOptions,
     ) -> Result<(Client, mpsc::Receiver<ClientEvent>), ClientError> {
-        let dialer = Dialer::new(options).await?;
         let (events, receiver) = mpsc::channel(EVENT_QUEUE);
+        let chat = match options.chat.take() {
+            Some(chat) => Some(Arc::new(Chat::open(chat, events.downgrade())?)),
+            None => None,
+        };
+        let dialer = Dialer::new(options, chat.as_ref().map(|c| c.inbox())).await?;
         let session = dialer.dial(&events).await?;
-        info!(session_id = session.session_id, "connected");
+        info!(session_id = session.info.session_id, "connected");
+        let chat_task = chat.as_ref().map(|chat| tokio::spawn(chat.clone().run()));
         let shared = Arc::new(Shared {
             live: Mutex::new(Some(session.clone())),
             channel: Mutex::new(None),
@@ -615,6 +699,8 @@ impl Client {
                 shared,
                 endpoint,
                 supervisor,
+                chat,
+                chat_task,
             },
             receiver,
         ))
@@ -622,13 +708,18 @@ impl Client {
 
     /// Current session id (the speaker id others see), `None` while reconnecting.
     pub fn session_id(&self) -> Option<u32> {
-        lock(&self.shared.live).as_ref().map(|s| s.session_id)
+        lock(&self.shared.live).as_ref().map(|s| s.info.session_id)
+    }
+
+    /// The account's user id, `None` while reconnecting.
+    pub fn user_id(&self) -> Option<u64> {
+        lock(&self.shared.live).as_ref().map(|s| s.info.user_id)
     }
 
     /// Server-wide permission bits of the current session (`vocal_protocol::perm`), as given at
     /// login; `None` while reconnecting.
     pub fn global_permissions(&self) -> Option<u32> {
-        lock(&self.shared.live).as_ref().map(|s| s.permissions)
+        lock(&self.shared.live).as_ref().map(|s| s.info.permissions)
     }
 
     /// A single-use invitation link into the Member group, valid 7 days. Needs
@@ -711,6 +802,9 @@ impl Client {
     fn shut(&self) {
         self.shared.closing.store(true, Ordering::SeqCst);
         self.supervisor.abort();
+        if let Some(task) = &self.chat_task {
+            task.abort();
+        }
         if let Some(session) = lock(&self.shared.live).take() {
             session.conn.close(CLOSE_NORMAL, b"client closing");
             session.stop();
@@ -838,7 +932,7 @@ async fn reconnect(
                 continue;
             }
         }
-        info!(session_id = session.session_id, "reconnected");
+        info!(session_id = session.info.session_id, "reconnected");
         *lock(&shared.live) = Some(session.clone());
         let _ = events.send(ClientEvent::Reconnected).await;
         return Some(session);

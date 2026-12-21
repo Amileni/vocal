@@ -15,8 +15,14 @@ use crate::{E2eError, random};
 pub struct BackupKey(Zeroizing<[u8; 32]>);
 
 impl BackupKey {
-    pub(crate) fn from_bytes(bytes: [u8; 32]) -> Self {
+    /// A key kept by the application (in its encrypted local store) since the phrase gave it.
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
+    }
+
+    /// The raw key, to keep in the encrypted local store: never anywhere else.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        self.0.clone()
     }
 
     /// A random key, for tests; accounts derive theirs from the phrase.
