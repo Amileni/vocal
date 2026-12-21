@@ -306,3 +306,35 @@ async fn voice_keeps_working_while_a_catch_up_runs() {
     eprintln!("voice p99 {p99} µs during the catch-up");
     assert!(p99 < 5_000, "voice p99 {p99} µs during the catch-up");
 }
+
+#[tokio::test]
+async fn local_values_are_kept_in_the_encrypted_store() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    let alice = Chatter::join(&server, "alice", stores.path()).await;
+    assert_eq!(alice.client.local_value("draft/1").await.unwrap(), None);
+    alice
+        .client
+        .set_local_value("draft/1", Some(b"hello there".to_vec()))
+        .await
+        .unwrap();
+    let options = alice.options.clone();
+    alice.close().await;
+
+    // Kept across connections, and never in clear in the file.
+    let store = std::fs::read(stores.path().join("alice.store")).unwrap();
+    assert!(!store.windows(11).any(|w| w == b"hello there"));
+    let mut alice = Chatter::connect(options).await;
+    alice.until_ready().await;
+    assert_eq!(
+        alice
+            .client
+            .local_value("draft/1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some(&b"hello there"[..])
+    );
+    alice.client.set_local_value("draft/1", None).await.unwrap();
+    assert_eq!(alice.client.local_value("draft/1").await.unwrap(), None);
+}

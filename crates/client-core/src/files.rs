@@ -4,6 +4,8 @@
 //! decrypts in memory and checks the type again before anything is shown.
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use quinn::{Connection, RecvStream, SendStream, VarInt};
@@ -49,6 +51,47 @@ impl fmt::Debug for OutgoingFile {
     }
 }
 
+/// How far the files of a message are uploaded: shared between the sender and whoever
+/// watches. Counts the sizes of the files as given; `sent` reaches `total` when all are up.
+#[derive(Debug, Clone, Default)]
+pub struct Progress(Arc<ProgressCounts>);
+
+#[derive(Debug, Default)]
+struct ProgressCounts {
+    sent: AtomicU64,
+    total: AtomicU64,
+    /// Bytes of the files already done, under `sent`.
+    done: AtomicU64,
+}
+
+impl Progress {
+    pub fn sent(&self) -> u64 {
+        self.0.sent.load(Ordering::Relaxed)
+    }
+
+    pub fn total(&self) -> u64 {
+        self.0.total.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn start(&self, total: u64) {
+        self.0.total.store(total, Ordering::Relaxed);
+        self.0.sent.store(0, Ordering::Relaxed);
+        self.0.done.store(0, Ordering::Relaxed);
+    }
+
+    /// `bytes` of the current file's upload went out (capped at that file's size).
+    fn file_sent(&self, bytes: u64, file_size: u64) {
+        let done = self.0.done.load(Ordering::Relaxed);
+        let sent = done + bytes.min(file_size);
+        self.0.sent.fetch_max(sent, Ordering::Relaxed);
+    }
+
+    pub(crate) fn file_done(&self, file_size: u64) {
+        let done = self.0.done.fetch_add(file_size, Ordering::Relaxed) + file_size;
+        self.0.sent.fetch_max(done, Ordering::Relaxed);
+    }
+}
+
 /// A downloaded and decrypted attachment.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedFile {
@@ -75,8 +118,10 @@ pub(crate) async fn attach(
     pacer: &Pacer,
     channel_id: u64,
     file: OutgoingFile,
+    progress: &Progress,
 ) -> Result<pb::ContentAttachment, ClientError> {
     let OutgoingFile { name, bytes } = file;
+    let original = bytes.len() as u64;
     // Image work takes milliseconds to seconds: off the async threads.
     let prepared = tokio::task::spawn_blocking(move || media::prepare(bytes))
         .await
@@ -84,7 +129,10 @@ pub(crate) async fn attach(
     let size = prepared.bytes.len() as u64;
     let (file_key, ciphertext) = encrypt_blob(&prepared.bytes)?;
     drop(prepared.bytes);
-    let file_id = upload(conn, pacer, channel_id, &ciphertext).await?;
+    let file_id = upload(conn, pacer, channel_id, &ciphertext, |sent| {
+        progress.file_sent(sent, original)
+    })
+    .await?;
     let mut attachment = pb::ContentAttachment {
         file_id,
         file_key: file_key.as_bytes().to_vec(),
@@ -98,7 +146,7 @@ pub(crate) async fn attach(
     };
     if let Some(thumbnail) = prepared.thumbnail {
         let (key, ciphertext) = encrypt_blob(&thumbnail.webp)?;
-        attachment.thumbnail_file_id = upload(conn, pacer, channel_id, &ciphertext).await?;
+        attachment.thumbnail_file_id = upload(conn, pacer, channel_id, &ciphertext, |_| {}).await?;
         attachment.thumbnail_key = key.as_bytes().to_vec();
         attachment.thumbnail_width = thumbnail.width;
         attachment.thumbnail_height = thumbnail.height;
@@ -138,6 +186,7 @@ async fn upload(
     pacer: &Pacer,
     channel_id: u64,
     ciphertext: &[u8],
+    mut sent: impl FnMut(u64),
 ) -> Result<u64, ClientError> {
     let (send, mut recv) = conn.open_bi().await?;
     let mut send = Sending(Some(send));
@@ -152,9 +201,12 @@ async fn upload(
         In::Error(error) => return Err(server_error(error)),
         _ => return Err(ClientError::Unexpected("expected UploadAccepted")),
     }
+    let mut written = 0;
     for chunk in ciphertext.chunks(CHUNK) {
         pacer.take(chunk.len()).await;
         idle(send.stream()?.write_all(chunk)).await??;
+        written += chunk.len() as u64;
+        sent(written);
     }
     send.finish();
     match read_reply(&mut recv).await? {

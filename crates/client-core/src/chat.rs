@@ -21,7 +21,7 @@ use vocal_protocol::pb::{self, client_message::Body as Out, server_message::Body
 use zeroize::Zeroizing;
 
 use crate::connection::{Client, Session, expect_ok, lock, server_error};
-use crate::files::{self, Expected, OutgoingFile, ReceivedFile};
+use crate::files::{self, Expected, OutgoingFile, Progress, ReceivedFile};
 use crate::{ClientError, ClientEvent};
 
 /// Attempts of an operation that the server can refuse with `CONFLICT` (another commit won the
@@ -232,6 +232,8 @@ pub(crate) mod names {
     pub(crate) const HISTORY_ID: &str = "chat/history-id";
     pub(crate) const SEQ: &str = "seq";
     pub(crate) const UNREAD: &str = "unread";
+    /// Prefix of the application's own values ([`Client::local_value`]).
+    pub(crate) const LOCAL: &str = "local/";
 }
 
 // ---------------------------------------------------------------- state
@@ -1097,10 +1099,17 @@ impl Client {
     ///
     /// Its files are prepared, encrypted and uploaded first, one after the other, paced by
     /// [`ChatOptions::upload_pacer`]; dropping the future cancels the upload in progress.
-    pub async fn send_message(
+    pub async fn send_message(&self, channel_id: u64, draft: Draft) -> Result<u64, ClientError> {
+        self.send_message_with_progress(channel_id, draft, Progress::default())
+            .await
+    }
+
+    /// [`Client::send_message`], reporting the upload of its files to `progress`.
+    pub async fn send_message_with_progress(
         &self,
         channel_id: u64,
         mut draft: Draft,
+        progress: Progress,
     ) -> Result<u64, ClientError> {
         let chat = self.chat()?;
         let mut attachments = Vec::with_capacity(draft.files.len());
@@ -1110,10 +1119,18 @@ impl Client {
                 status => return Err(ClientError::IdentityNotReady(status)),
             }
             let session = self.live()?;
+            progress.start(draft.files.iter().map(|f| f.bytes.len() as u64).sum());
             for file in std::mem::take(&mut draft.files) {
-                let attachment =
-                    files::attach(session.connection(), &chat.upload_pacer, channel_id, file)
-                        .await?;
+                let size = file.bytes.len() as u64;
+                let attachment = files::attach(
+                    session.connection(),
+                    &chat.upload_pacer,
+                    channel_id,
+                    file,
+                    &progress,
+                )
+                .await?;
+                progress.file_done(size);
                 attachments.push(attachment);
             }
         }
@@ -1280,6 +1297,28 @@ impl Client {
         session
             .send_only(Out::Typing(pb::Typing { channel_id }))
             .await
+    }
+
+    /// A value the application keeps in the encrypted local store (drafts, for example).
+    pub async fn local_value(&self, name: &str) -> Result<Option<Vec<u8>>, ClientError> {
+        let state = self.chat()?.state.lock().await;
+        let value = state.store().get(&format!("{}{name}", names::LOCAL))?;
+        Ok(value.map(|v| v.to_vec()))
+    }
+
+    /// Keeps a value in the encrypted local store, or erases it with `None`.
+    pub async fn set_local_value(
+        &self,
+        name: &str,
+        value: Option<Vec<u8>>,
+    ) -> Result<(), ClientError> {
+        let state = self.chat()?.state.lock().await;
+        let name = format!("{}{name}", names::LOCAL);
+        match value {
+            Some(value) => state.store().put(&name, &Zeroizing::new(value))?,
+            None => state.store().delete(&name)?,
+        }
+        Ok(())
     }
 
     /// The account's devices.
