@@ -148,7 +148,12 @@ of accounts, so the server also checks credentials itself:
   verifies with that account's identity key; otherwise `FORBIDDEN`.
 - External commit (join): the new leaf's credential is the certificate of the session's own
   device, registered and not revoked, so a revoked device key cannot come back.
-- Other commits: the sender's leaf is the session's device.
+- Other commits: the sender's leaf is the session's device, with the certificate it
+  registered last. After `ResetIdentity`, the device kept registers its new certificate and
+  rejoins each of its groups by external commit, removing its former leaf; until then its
+  member commits are `FORBIDDEN`.
+- Group infos (`CreateGroup`, `Commit`) must carry the ratchet tree and the external public
+  key, since members join only by external commit.
 - `CreateGroup`: the group's only leaf is the session's device and the group carries the
   server's external sender, and nothing else, as its external senders. The ciphersuite must
   be `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`, for group infos too.

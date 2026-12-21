@@ -179,6 +179,12 @@ fn parse_group_info(bytes: &[u8]) -> Result<VerifiableGroupInfo, MlsError> {
     if info.ciphersuite() != CIPHERSUITE {
         return Err(MlsError::BadRequest("unsupported ciphersuite"));
     }
+    // Members join only by external commit: a stored group info must allow it.
+    if info.extensions().external_pub().is_none() {
+        return Err(MlsError::BadRequest(
+            "the group info lacks the external public key",
+        ));
+    }
     Ok(info)
 }
 
@@ -444,23 +450,23 @@ pub(crate) fn commit(
     }
     let mut committed = Vec::new();
     for proposal in staged.queued_proposals() {
-        match (proposal.proposal(), proposal.sender()) {
-            (Proposal::Remove(_), Sender::External(_))
-                if proposal.proposal_or_ref_type() == ProposalOrRefType::Reference =>
-            {
-                committed.push(proposal.proposal_reference_ref().clone());
-            }
-            (Proposal::Remove(remove), Sender::NewMemberCommit) if external => {
-                let own_former_leaf = public
+        let kind = match proposal.proposal() {
+            Proposal::Remove(remove) => Effect::Remove {
+                own_former_leaf: public
                     .leaf(remove.removed())
-                    .is_some_and(|leaf| leaf.signature_key().as_slice() == device.key);
-                if !own_former_leaf {
-                    return Err(MlsError::Forbidden);
-                }
-            }
-            (Proposal::ExternalInit(_), _) if external => {}
-            (Proposal::Remove(_), _) => return Err(MlsError::Forbidden),
-            _ => return Err(MlsError::BadRequest("proposal not allowed in a commit")),
+                    .is_some_and(|leaf| leaf.signature_key().as_slice() == device.key),
+            },
+            Proposal::ExternalInit(_) => Effect::ExternalInit,
+            _ => Effect::Other,
+        };
+        let origin = match proposal.sender() {
+            Sender::External(_) => Origin::Server,
+            Sender::NewMemberCommit => Origin::Joiner,
+            _ => Origin::Member,
+        };
+        let by_reference = proposal.proposal_or_ref_type() == ProposalOrRefType::Reference;
+        if check_proposal(kind, origin, by_reference, external)? {
+            committed.push(proposal.proposal_reference_ref().clone());
         }
     }
     if !external
@@ -478,10 +484,19 @@ pub(crate) fn commit(
     // hash, transcript) and confirmation tag.
     let checked = public_from_info(info, &PublicStore(MemoryRows::default()))?;
     let same = |a: &PublicGroup, b: &PublicGroup| -> Result<bool, MlsError> {
-        Ok(serde_json::to_vec(a.group_context()).map_err(internal)?
-            == serde_json::to_vec(b.group_context()).map_err(internal)?
-            && serde_json::to_vec(a.confirmation_tag()).map_err(internal)?
-                == serde_json::to_vec(b.confirmation_tag()).map_err(internal)?)
+        let encode = |group: &PublicGroup| -> Result<(Vec<u8>, Vec<u8>), MlsError> {
+            Ok((
+                group
+                    .group_context()
+                    .tls_serialize_detached()
+                    .map_err(internal)?,
+                group
+                    .confirmation_tag()
+                    .tls_serialize_detached()
+                    .map_err(internal)?,
+            ))
+        };
+        Ok(encode(a)? == encode(b)?)
     };
     if !same(&public, &checked)? {
         return Err(MlsError::Conflict(
@@ -513,6 +528,49 @@ pub(crate) fn commit(
         now,
     )?);
     Ok(events)
+}
+
+/// What a proposal of a commit does, for [`check_proposal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Effect {
+    /// `own_former_leaf`: the removed leaf has the committing device's key.
+    Remove {
+        own_former_leaf: bool,
+    },
+    ExternalInit,
+    Other,
+}
+
+/// Who made a proposal of a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The server, as the group's external sender.
+    Server,
+    /// The joiner of an external commit, inline.
+    Joiner,
+    Member,
+}
+
+/// Whether a commit may carry this proposal; `Ok(true)` for a removal proposed by the
+/// server, which counts towards the pending proposals the commit must include.
+fn check_proposal(
+    kind: Effect,
+    origin: Origin,
+    by_reference: bool,
+    external: bool,
+) -> Result<bool, MlsError> {
+    match (kind, origin) {
+        (Effect::Remove { .. }, Origin::Server) if by_reference => Ok(true),
+        (
+            Effect::Remove {
+                own_former_leaf: true,
+            },
+            Origin::Joiner,
+        ) if external => Ok(false),
+        (Effect::ExternalInit, _) if external => Ok(false),
+        (Effect::Remove { .. }, _) => Err(MlsError::Forbidden),
+        _ => Err(MlsError::BadRequest("proposal not allowed in a commit")),
+    }
 }
 
 /// Who may stay in which channel's group, computed once per account.
@@ -636,21 +694,37 @@ pub(crate) fn propose_removals(
     let mut stays = Stays::new(&channel_list);
     let mut events = Vec::new();
     for (channel_id, group_id) in groups {
-        let store = PublicStore(SqlRows {
-            conn,
-            group_id: &group_id,
-        });
-        let mut public = load_public(&store, &group_id)?;
-        events.extend(propose_in_group(
-            conn,
-            sender,
-            channel_id,
-            &group_id,
-            &mut public,
-            &store,
-            &mut stays,
-            now,
-        )?);
+        // One savepoint per group: a group whose state cannot be used is logged and left as
+        // it is, and the others still get their removals.
+        conn.execute_batch("SAVEPOINT group_removals")?;
+        let result = (|| {
+            let store = PublicStore(SqlRows {
+                conn,
+                group_id: &group_id,
+            });
+            let mut public = load_public(&store, &group_id)?;
+            propose_in_group(
+                conn,
+                sender,
+                channel_id,
+                &group_id,
+                &mut public,
+                &store,
+                &mut stays,
+                now,
+            )
+        })();
+        match result {
+            Ok(proposed) => {
+                conn.execute_batch("RELEASE group_removals")?;
+                events.extend(proposed);
+            }
+            Err(MlsError::Db(error)) => return Err(MlsError::Db(error)),
+            Err(error) => {
+                conn.execute_batch("ROLLBACK TO group_removals; RELEASE group_removals")?;
+                tracing::warn!(channel_id, %error, "cannot propose MLS removals in a group");
+            }
+        }
     }
     Ok(events)
 }
@@ -677,4 +751,53 @@ pub(crate) fn check_application(
         return Err(MlsError::Conflict("a proposal is waiting for a commit"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_server_or_a_rejoining_device_removes_a_leaf() {
+        let other = Effect::Remove {
+            own_former_leaf: false,
+        };
+        let own = Effect::Remove {
+            own_former_leaf: true,
+        };
+        // The server's removals, committed by reference, count as committed proposals.
+        assert!(check_proposal(other, Origin::Server, true, false).unwrap());
+        assert!(check_proposal(other, Origin::Server, true, true).unwrap());
+        // An external commit may remove the joiner's own former leaf, and nothing else.
+        assert!(!check_proposal(own, Origin::Joiner, false, true).unwrap());
+        assert!(matches!(
+            check_proposal(other, Origin::Joiner, false, true),
+            Err(MlsError::Forbidden)
+        ));
+        assert!(matches!(
+            check_proposal(own, Origin::Joiner, false, false),
+            Err(MlsError::Forbidden)
+        ));
+        // A member never removes anyone, inline or by reference.
+        for by_reference in [false, true] {
+            assert!(matches!(
+                check_proposal(other, Origin::Member, by_reference, false),
+                Err(MlsError::Forbidden)
+            ));
+        }
+        assert!(matches!(
+            check_proposal(other, Origin::Server, false, false),
+            Err(MlsError::Forbidden)
+        ));
+        // ExternalInit only in an external commit; nothing else at all.
+        assert!(!check_proposal(Effect::ExternalInit, Origin::Joiner, false, true).unwrap());
+        assert!(matches!(
+            check_proposal(Effect::ExternalInit, Origin::Member, false, false),
+            Err(MlsError::BadRequest(_))
+        ));
+        assert!(matches!(
+            check_proposal(Effect::Other, Origin::Member, false, false),
+            Err(MlsError::BadRequest(_))
+        ));
+    }
 }

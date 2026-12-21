@@ -245,6 +245,10 @@ backups. `openmls::PublicGroup` runs over its own `PublicStorageProvider` on
       only as its own proposal, or a joiner's own former leaf in an external commit.
 - [x] Group infos (`CreateGroup`, `Commit`) with another ciphersuite are refused, so the
       ignore of RUSTSEC-2026-0387 holds on the server too.
+- [x] Review: an external commit is accepted while a removal is pending and the removal is
+      proposed again; `device_rejoins_in_place_of_its_former_leaf`; an external commit that
+      removes another leaf is `FORBIDDEN` (unit test: `openmls` builds no such commit);
+      `group_info_must_allow_external_joins`.
 
 ## T3.6 Client: chat session and catch-up
 
