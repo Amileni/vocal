@@ -322,3 +322,25 @@ async fn upload_progress_is_reported() {
     );
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
 }
+
+#[tokio::test]
+async fn opaque_upload_needs_no_chat_and_is_stored() {
+    let server = TestServer::start().await;
+    let (client, _events) = connect(server.options("alice").await).await;
+    let blob = opaque(100 * KIB, 10);
+    let file_id = client
+        .upload_blob(LOBBY, &blob, &Pacer::new(0))
+        .await
+        .unwrap();
+    assert!(file_id > 0);
+    assert_eq!(entries(&files_dir(&server)).len(), 1);
+    // Over the server's limit: refused before any byte is sent.
+    let too_big = vec![0u8; 26 * 1024 * KIB];
+    assert!(
+        client
+            .upload_blob(LOBBY, &too_big, &Pacer::new(0))
+            .await
+            .is_err()
+    );
+    client.close().await;
+}
