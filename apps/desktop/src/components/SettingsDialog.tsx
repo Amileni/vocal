@@ -204,6 +204,35 @@ export function SettingsDialog({ levelDb, speaking, profile, onClose }: Props) {
           {profile && <p>Channel profile: {profile}</p>}
         </fieldset>
 
+        <fieldset>
+          <legend>Application</legend>
+          <label className="inline">
+            <input
+              type="radio"
+              name="closeButton"
+              checked={settings.closeButton === "keepRunning"}
+              onChange={() => apply({ ...settings, closeButton: "keepRunning" })}
+            />
+            Close button keeps vocal running in the notification area
+          </label>
+          <label className="inline">
+            <input
+              type="radio"
+              name="closeButton"
+              checked={settings.closeButton === "quit"}
+              onChange={() => apply({ ...settings, closeButton: "quit" })}
+            />
+            Close button quits vocal
+          </label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={settings.startWithWindows}
+              onChange={(e) => apply({ ...settings, startWithWindows: e.target.checked })}
+            />
+            Start with Windows (in the notification area, signed in)
+          </label>
+        </fieldset>
         <ThemeSettings
           theme={loadSavedTheme(settings.theme).theme}
           onSave={(theme) => apply({ ...settings, theme })}
