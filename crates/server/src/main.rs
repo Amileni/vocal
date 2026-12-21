@@ -48,8 +48,11 @@ async fn main() -> anyhow::Result<()> {
         }
         Action::Serve(config_path) => {
             let config = Config::load(&config_path)?;
+            // Listening before the start: a SIGTERM sent once the server says it listens
+            // must stop it cleanly, not kill it.
+            let stop = shutdown_signal()?;
             let server = vocal_server::start(config, ServerOptions::default()).await?;
-            shutdown_signal().await?;
+            stop.await?;
             info!("shutting down");
             server.shutdown().await;
             Ok(())
@@ -128,20 +131,29 @@ fn parse_channel(words: Vec<String>) -> anyhow::Result<ChannelCommand> {
     }
 }
 
-/// SIGTERM (Unix) or Ctrl-C.
-async fn shutdown_signal() -> anyhow::Result<()> {
+/// Resolves on SIGTERM or SIGINT (Unix), or Ctrl-C elsewhere. Unix signals are caught from
+/// the call on.
+fn shutdown_signal() -> anyhow::Result<impl Future<Output = anyhow::Result<()>>> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut terminate = signal(SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result?,
-            _ = terminate.recv() => {}
-        }
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        Ok(async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+            Ok(())
+        })
     }
     #[cfg(not(unix))]
-    tokio::signal::ctrl_c().await?;
-    Ok(())
+    {
+        Ok(async {
+            tokio::signal::ctrl_c().await?;
+            Ok(())
+        })
+    }
 }
 
 #[cfg(test)]
