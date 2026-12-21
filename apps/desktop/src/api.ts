@@ -89,6 +89,11 @@ export type Settings = {
   };
   /** Per server, then per user id (as a string key). */
   volumes: Record<string, Record<string, PersonVolume>>;
+  /** What the window's close button does. */
+  closeButton: "keepRunning" | "quit";
+  /** Start hidden in the notification area, signed in, when Windows starts. */
+  startWithWindows: boolean;
+  backgroundNoticeShown: boolean;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */
@@ -132,6 +137,10 @@ export const api = {
   setVolume: (userId: number, volume: PersonVolume) =>
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),
+  /** The full state when signed in (also after a start in the background), else null. */
+  currentView: () => invoke<UiEvent | null>("current_view"),
+  /** Unread mentions were seen: removes the dot of the notification area icon. */
+  mentionsRead: () => invoke<void>("mentions_read"),
   capturePttKey: () => invoke<string | null>("capture_ptt_key"),
   takeOpenLink: () => invoke<LinkOutcome | null>("take_open_link"),
   /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.

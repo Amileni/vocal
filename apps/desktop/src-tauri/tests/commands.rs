@@ -546,3 +546,67 @@ async fn only_managers_can_invite() {
     alice.core.disconnect().await;
     admin.core.disconnect().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn background_start_signs_in_and_the_tray_toggles_voice() {
+    let server = Server::start().await;
+    let mut alice = app(Files::default());
+    // Nothing saved yet: no background sign-in.
+    assert!(matches!(
+        alice.core.sign_in_saved().await,
+        Err(CommandError::PasswordNeeded | CommandError::Invalid(_))
+    ));
+    alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    wait(&mut alice, |e| matches!(e, UiEvent::State { .. })).await;
+    tokio::time::timeout(STEP, async {
+        while alice
+            .tokens
+            .get(&format!("alice@{}", server.handle.local_addr()))
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no token saved");
+    alice.core.disconnect().await;
+    assert!(alice.core.current_view().is_none());
+
+    // The start from Windows: saved server, username and token, no window.
+    let session = alice.core.sign_in_saved().await.unwrap();
+    wait(&mut alice, |e| matches!(e, UiEvent::State { .. })).await;
+    let Some(UiEvent::State { session_id, .. }) = alice.core.current_view() else {
+        panic!("no view after signing in");
+    };
+    assert_eq!(session_id, Some(session));
+
+    alice
+        .core
+        .tray_action(vocal_desktop::background::TrayAction::Mute)
+        .await
+        .unwrap();
+    wait(
+        &mut alice,
+        |e| matches!(e, UiEvent::Member { member } if member.session_id == session && member.muted),
+    )
+    .await;
+    assert_eq!(alice.core.own_voice(), Some((true, false)));
+    alice
+        .core
+        .tray_action(vocal_desktop::background::TrayAction::Deafen)
+        .await
+        .unwrap();
+    wait(&mut alice, |e| {
+        matches!(e, UiEvent::Member { member } if member.session_id == session && member.deafened)
+    })
+    .await;
+    assert_eq!(alice.core.own_voice(), Some((true, true)));
+
+    alice.core.disconnect().await;
+    assert!(alice.core.current_view().is_none());
+    assert_eq!(alice.core.own_voice(), None);
+}

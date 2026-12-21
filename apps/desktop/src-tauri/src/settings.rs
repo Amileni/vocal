@@ -26,6 +26,16 @@ pub enum Transmit {
     Continuous,
 }
 
+/// What the window's close button does (decision D19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseButton {
+    /// Hide the window; vocal keeps running in the notification area.
+    #[default]
+    KeepRunning,
+    Quit,
+}
+
 impl From<Transmit> for TransmitMode {
     fn from(t: Transmit) -> Self {
         match t {
@@ -143,6 +153,11 @@ pub struct Settings {
     pub audio: AudioSettings,
     /// Per server (`host:port`), then per user id.
     pub volumes: BTreeMap<String, BTreeMap<u64, PersonVolume>>,
+    pub close_button: CloseButton,
+    /// Start hidden, signed in with the saved token, when Windows starts (off by default).
+    pub start_with_windows: bool,
+    /// The notice "vocal is still running" was shown once already.
+    pub background_notice_shown: bool,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -164,6 +179,9 @@ impl Default for Settings {
             processing: Processing::default(),
             audio: AudioSettings::default(),
             volumes: BTreeMap::new(),
+            close_button: CloseButton::default(),
+            start_with_windows: false,
+            background_notice_shown: false,
             theme: Value::Null,
             unknown: Map::new(),
         }
@@ -274,6 +292,28 @@ mod tests {
         assert_eq!(settings, Settings::default());
         assert_eq!(settings.transmit, Transmit::VoiceActivity);
         assert!(settings.processing.enabled);
+    }
+
+    #[test]
+    fn background_settings_default_and_round_trip() {
+        let defaults = Settings::default();
+        assert_eq!(defaults.close_button, CloseButton::KeepRunning);
+        assert!(!defaults.start_with_windows);
+        assert!(!defaults.background_notice_shown);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let settings = Settings {
+            close_button: CloseButton::Quit,
+            start_with_windows: true,
+            background_notice_shown: true,
+            ..Settings::default()
+        };
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"closeButton\": \"quit\""), "{text}");
+        assert!(text.contains("\"startWithWindows\": true"), "{text}");
     }
 
     #[test]
