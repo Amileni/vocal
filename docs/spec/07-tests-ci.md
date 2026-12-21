@@ -86,8 +86,11 @@ Trigger: `v*` tag, pushed by the owner. A single version for the whole repositor
    `GITHUB_TOKEN`.
 4. `publish` (`contents: write`, after 1 to 3): `latest.json` for the updater when the
    installer was signed, files and `SHA256SUMS`, then `gh release create` with generated
-   notes. Releases are not pre-releases (D10): the updater reads
-   `releases/latest/download/latest.json`, which skips pre-releases.
+   notes. A `vX.Y.Z` tag makes a normal release (D10): the updater reads
+   `releases/latest/download/latest.json`, which skips pre-releases. A tag with a
+   pre-release part (`vX.Y.Z-rc.N`, the same version in `Cargo.toml`) makes a GitHub
+   pre-release, for testing by hand: the updater never offers it, and its image gets only its
+   full version as tag (no `latest`, no `X.Y`).
 
 The CI `desktop` job also builds the installer on Windows, unsigned, as a 7-day artifact.
 
