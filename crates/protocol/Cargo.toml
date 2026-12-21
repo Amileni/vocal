@@ -8,12 +8,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Token bucket for file transfers (server downloads, client uploads).
+pacing = ["dep:tokio"]
+
 [dependencies]
 prost.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 protox.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [build-dependencies]
 prost-build.workspace = true

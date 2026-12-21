@@ -5,13 +5,14 @@
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tempfile::TempDir;
 use tokio::sync::mpsc;
 use vocal_client_core::{
     ChatBody, ChatItem, ChatOptions, Client, ClientEvent, ConnectOptions, Credentials, Draft,
-    IdentityStatus, RecoveryPhrase, ServerTrust,
+    IdentityStatus, Pacer, RecoveryPhrase, ServerTrust,
 };
 use vocal_protocol::perm::VIEW_CHANNEL;
 use vocal_server::accounts::AccountError;
@@ -250,6 +251,7 @@ impl TestServer {
             store_path: store_dir.join(format!("{username}.store")),
             store_key: Zeroizing::new([5; 32]),
             device_name: format!("{username}'s test device"),
+            upload_pacer: Arc::new(Pacer::mib_per_second(0)),
         });
         options
     }

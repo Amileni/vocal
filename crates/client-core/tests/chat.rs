@@ -47,6 +47,7 @@ async fn absent_member_gets_everything_back() {
                 text: "@bob look at this".to_owned(),
                 reply_to: first,
                 mentions: vec![bob_id],
+                ..Draft::default()
             },
         )
         .await
@@ -169,6 +170,7 @@ async fn unread_and_mentions_follow_read_state() {
                 text: "two, @bob".to_owned(),
                 reply_to: 0,
                 mentions: vec![bob.user_id],
+                ..Draft::default()
             },
         )
         .await
