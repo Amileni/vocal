@@ -13,6 +13,8 @@ import {
   mentionQuery,
   mentionedIds,
   reduceChat,
+  setIdentityChanges,
+  timeline,
   switchDraft,
   typingNames,
   typingText,
@@ -186,4 +188,41 @@ describe("mentions", () => {
 it("builds media URLs for each platform", () => {
   expect(mediaUrl(12, 0, "thumb", true)).toBe("http://vocal-media.localhost/12/0/thumb");
   expect(mediaUrl(12, 1, "file", false)).toBe("vocal-media://localhost/12/1/file");
+});
+
+describe("encryption events", () => {
+  it("show joins and removals in their channel, in time order", () => {
+    let state = run([{ type: "message", message: message(1, "hi", { createdAtMs: 100 }) }]);
+    state = run(
+      [{ type: "membership", channelId: 1, userId: 8, name: "Bob", joined: true }],
+      150,
+      state,
+    );
+    state = run(
+      [{ type: "message", message: message(2, "welcome", { createdAtMs: 200 }) }],
+      200,
+      state,
+    );
+    state = run(
+      [{ type: "membership", channelId: 1, userId: 8, name: "Bob", joined: false }],
+      300,
+      state,
+    );
+    const lines = timeline(channelChat(state, 1), state.notices.get(1)).map((i) =>
+      i.kind === "message" ? i.message.text : i.notice.text,
+    );
+    expect(lines).toEqual([
+      "hi",
+      "Bob joined the encrypted chat with a device",
+      "welcome",
+      "A device of Bob left the encrypted chat",
+    ]);
+  });
+
+  it("keep identity changes until the client says they were accepted", () => {
+    let state = run([{ type: "identityChanged", userId: 8, name: "Bob" }]);
+    expect([...state.identityChanges]).toEqual([[8, "Bob"]]);
+    state = setIdentityChanges(state, []);
+    expect(state.identityChanges.size).toBe(0);
+  });
 });

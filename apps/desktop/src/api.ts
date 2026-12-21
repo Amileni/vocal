@@ -102,7 +102,21 @@ export type UiEvent =
   | { type: "unread"; channelId: number; count: number; mentions: number }
   | { type: "typing"; channelId: number; userId: number; name: string }
   | { type: "upload"; sendId: number; sent: number; total: number }
+  | { type: "membership"; channelId: number; userId: number; name: string; joined: boolean }
+  | { type: "identityChanged"; userId: number; name: string }
   | { type: "openChat"; channelId: number };
+
+export type Device = {
+  deviceId: number;
+  name: string;
+  createdAtMs: number;
+  /** 0 = active. */
+  revokedAtMs: number;
+  /** This device. */
+  current: boolean;
+};
+
+export type IdentityChange = { userId: number; name: string };
 
 /// A `vocal://connect` link from the invitation page: fills in the sign-in form.
 export type OpenLink = { server: string; username: string; fingerprint: string };
@@ -121,7 +135,14 @@ export type ConnectRequest = {
 };
 
 export type CommandError = {
-  kind: "invalid" | "authFailed" | "passwordNeeded" | "notConnected" | "cancelled" | "failed";
+  kind:
+    | "invalid"
+    | "authFailed"
+    | "passwordNeeded"
+    | "notConnected"
+    | "cancelled"
+    | "identityChangePending"
+    | "failed";
   message?: string;
 };
 
@@ -188,6 +209,8 @@ export function errorText(error: unknown): string {
       return "Not connected.";
     case "cancelled":
       return "Cancelled.";
+    case "identityChangePending":
+      return "Someone in this channel has a new identity: compare their safety code and accept it first.";
     case "authFailed":
       return `Sign-in refused: ${e.message ?? ""}`.trim();
     case "invalid":
@@ -243,6 +266,16 @@ export const api = {
     invoke<string>("chat_save_attachment", { messageId, index }),
   /** Opens an http(s) link in the system browser. */
   openLink: (url: string) => invoke<void>("open_link", { url }),
+  /** Creates the account's identity; returns the recovery phrase, shown once. */
+  createIdentity: () => invoke<string>("identity_create"),
+  recoverIdentity: (words: string) => invoke<void>("identity_recover", { words }),
+  /** Replaces a lost identity; returns the new phrase, shown once. */
+  resetIdentity: () => invoke<string>("identity_reset"),
+  devices: () => invoke<Device[]>("account_devices"),
+  revokeDevice: (deviceId: number) => invoke<void>("revoke_device", { deviceId }),
+  safetyCode: (userId: number) => invoke<string | null>("safety_code", { userId }),
+  identityChanges: () => invoke<IdentityChange[]>("identity_changes"),
+  acceptIdentityChange: (userId: number) => invoke<void>("accept_identity_change", { userId }),
   capturePttKey: () => invoke<string | null>("capture_ptt_key"),
   takeOpenLink: () => invoke<LinkOutcome | null>("take_open_link"),
   /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.

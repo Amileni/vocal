@@ -393,16 +393,16 @@ and decrypts, then checks the type again.
 
 **Depends on:** T3.9. **Files:** `apps/desktop/src/e2e/`, `apps/desktop/src-tauri/src/{e2e,store_key}.rs`.
 
-- [ ] First sign-in of an account: the phrase is shown once with the warning that it is the
+- [x] First sign-in of an account: the phrase is shown once with the warning that it is the
       only way back to the history, then two words are typed back (decision D5).
-- [ ] New device: enter the phrase; "I lost it" resets the identity after a confirmation
+- [x] New device: enter the phrase; "I lost it" resets the identity after a confirmation
       that says what is lost and that the others will see a warning.
-- [ ] Own devices list with revoke; members' safety codes from their context menu.
-- [ ] Joins, removals and identity changes appear in the chat; sending is blocked in a
+- [x] Own devices list with revoke; members' safety codes from their context menu.
+- [x] Joins, removals and identity changes appear in the chat; sending is blocked in a
       channel with an unaccepted identity change until it is accepted.
-- [ ] Local store key in the Credential Manager (`keyring`), never in a
+- [x] Local store key in the Credential Manager (`keyring`), never in a
       file; memory only on other systems, as for tokens.
-- [ ] `docs/manual-tests.md`: M-11 to M-17 and P-02 (below) with status "to do".
+- [x] `docs/manual-tests.md`: M-11 to M-17 and P-02 (below) with status "to do".
 
 ## T3.11 Backup and restore
 

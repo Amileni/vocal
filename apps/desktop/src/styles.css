@@ -116,3 +116,17 @@ select { max-width: 100%; min-width: 0; font: inherit; padding: 0.3rem; border-r
 .chat-composer textarea { flex: 1; resize: none; }
 .chat-attach span { display: inline-block; padding: 0.35rem 0.8rem; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-input); cursor: pointer; }
 .chat-link-target { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: 0.9em; }
+
+/* Encryption screens (T3.10). */
+button.danger { color: var(--danger); border-color: var(--danger); }
+.identity { padding: 1rem 1.5rem; overflow-y: auto; gap: 0.6rem; }
+.identity label { display: flex; flex-direction: column; gap: 0.25rem; max-width: 16rem; }
+.phrase { columns: 4 8rem; font-family: ui-monospace, monospace; font-size: 1.05em; }
+.phrase li { margin: 0.15rem 0; }
+.phrase-input { font-family: ui-monospace, monospace; width: 100%; box-sizing: border-box; }
+.safety-code { font-family: ui-monospace, monospace; letter-spacing: 0.05em; overflow-wrap: anywhere; }
+.devices { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.devices li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.identity-change { margin: 0.3rem 1rem; }
+.chat-notice { font-size: 0.85em; padding: 0.1rem 1rem; }
+.identity > button { align-self: flex-start; }
