@@ -1,5 +1,5 @@
-//! Chat messages, the event log and catch-up (T3.2). Payloads are opaque bytes here: the
-//! MLS checks come with the delivery service (T3.5).
+//! Chat messages, the event log and catch-up (T3.2). Senders are MLS clients (T3.5); the
+//! ciphertext stays opaque to the server.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -7,6 +7,7 @@ mod common;
 
 use std::time::Duration;
 
+use common::e2e::E2e;
 use common::*;
 use vocal_protocol::pb::{self, client_message::Body as C, server_message::Body as S};
 use vocal_protocol::perm::{MANAGE_MESSAGES, SEND_MESSAGES, VIEW_CHANNEL};
@@ -99,8 +100,17 @@ fn error_code(body: &S) -> pb::ErrorCode {
     }
 }
 
-async fn send(client: &mut Client, channel_id: u64, text: &[u8]) -> (u64, pb::ChatMessage) {
-    message_of(client.request(send_body(channel_id, text)).await)
+async fn send(client: &mut E2e, channel_id: u64, text: &[u8]) -> (u64, pb::ChatMessage) {
+    message_of(client.send_text(channel_id, text).await)
+}
+
+fn edit_body(client: &mut E2e, channel_id: u64, id: u64, text: &[u8], mentions: Vec<u64>) -> C {
+    C::EditMessage(pb::EditMessage {
+        message_id: id,
+        mls_message: client.encrypt(channel_id, text),
+        ciphertext: text.to_vec(),
+        mentions,
+    })
 }
 
 /// The next chat event, skipping voice and state events.
@@ -109,8 +119,12 @@ async fn next_chat(client: &mut Client) -> (u64, pb::ChatMessage) {
         let msg = tokio::time::timeout(STEP, client.next_event())
             .await
             .expect("timed out waiting for a chat event");
-        if let Some(S::MessageEvent(_)) = msg.body {
-            return message_of(msg.body.unwrap());
+        if let Some(S::MessageEvent(pb::MessageEvent {
+            seq,
+            event: Some(pb::message_event::Event::Message(message)),
+        })) = msg.body
+        {
+            return (seq, message);
         }
     }
 }
@@ -153,9 +167,10 @@ async fn send_requires_send_messages() {
     set_override(&server, MUSIC, MEMBER, 0, SEND_MESSAGES).await;
     set_override(&server, LOW_LATENCY, MEMBER, 0, VIEW_CHANNEL).await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
 
     let (_, message) = send(&mut alice, LOBBY, b"hello").await;
+    assert_eq!(message.author_device_id, alice.device_id);
     assert_eq!(message.channel_id, LOBBY);
     assert_eq!(message.author_id, alice.user_id);
     assert_eq!(message.ciphertext, b"hello");
@@ -173,32 +188,35 @@ async fn send_requires_send_messages() {
     assert_eq!(error_code(&large), pb::ErrorCode::TooLarge);
     let empty = alice.request(send_body(LOBBY, b"")).await;
     assert_eq!(error_code(&empty), pb::ErrorCode::BadRequest);
-    let at_limit = alice.request(send_body(LOBBY, &vec![0; 16 * 1024])).await;
+    let at_limit = alice.send_text(LOBBY, &vec![0; 16 * 1024]).await;
     assert!(matches!(at_limit, S::MessageEvent(_)));
+    // Without a registered device, nothing is sent.
+    let mut nobody = Client::login(&endpoint, &server, "nobody").await;
+    let refused = nobody.request(send_body(LOBBY, b"x")).await;
+    assert_eq!(error_code(&refused), pb::ErrorCode::Forbidden);
 }
 
 #[tokio::test]
 async fn edit_only_by_author_and_delete_by_author_or_manage_messages() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
-    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
+    let mut bob = E2e::login(&endpoint, &server, "bob").await;
     let (_, first) = send(&mut alice, LOBBY, b"first").await;
     let (_, second) = send(&mut alice, LOBBY, b"second").await;
 
-    let edit = |id: u64, text: &[u8]| {
-        C::EditMessage(pb::EditMessage {
-            message_id: id,
-            mls_message: b"mls2".to_vec(),
-            ciphertext: text.to_vec(),
-            mentions: vec![7],
-        })
-    };
-    let refused = bob.request(edit(first.id, b"bob")).await;
+    let refused = bob
+        .request(edit_body(&mut alice, LOBBY, first.id, b"bob", vec![7]))
+        .await;
     assert_eq!(error_code(&refused), pb::ErrorCode::Forbidden);
-    let (_, edited) = message_of(alice.request(edit(first.id, b"first, edited")).await);
+    let body = edit_body(&mut alice, LOBBY, first.id, b"first, edited", vec![7]);
+    let C::EditMessage(sent) = &body else {
+        unreachable!()
+    };
+    let sent_mls = sent.mls_message.clone();
+    let (_, edited) = message_of(alice.request(body).await);
     assert_eq!(edited.ciphertext, b"first, edited");
-    assert_eq!(edited.mls_message, b"mls2");
+    assert_eq!(edited.mls_message, sent_mls);
     assert_eq!(edited.mentions, vec![7]);
     assert!(edited.edited_at_ms >= edited.created_at_ms);
 
@@ -209,7 +227,8 @@ async fn edit_only_by_author_and_delete_by_author_or_manage_messages() {
     assert_eq!(deleted.id, first.id);
     assert!(deleted.deleted);
     assert!(deleted.ciphertext.is_empty() && deleted.mls_message.is_empty());
-    let again = alice.request(edit(first.id, b"back")).await;
+    let body = edit_body(&mut alice, LOBBY, first.id, b"back", vec![]);
+    let again = alice.request(body).await;
     assert_eq!(error_code(&again), pb::ErrorCode::NotFound);
 
     // A moderator group with MANAGE_MESSAGES in the Lobby deletes other people's messages.
@@ -245,19 +264,11 @@ async fn edit_only_by_author_and_delete_by_author_or_manage_messages() {
 async fn seq_is_global_and_increasing() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let (s1, m1) = send(&mut alice, LOBBY, b"a").await;
     let (s2, _) = send(&mut alice, MUSIC, b"b").await;
-    let (s3, _) = message_of(
-        alice
-            .request(C::EditMessage(pb::EditMessage {
-                message_id: m1.id,
-                mls_message: b"m".to_vec(),
-                ciphertext: b"a2".to_vec(),
-                mentions: Vec::new(),
-            }))
-            .await,
-    );
+    let body = edit_body(&mut alice, LOBBY, m1.id, b"a2", Vec::new());
+    let (s3, _) = message_of(alice.request(body).await);
     let (s4, _) = message_of(
         alice
             .request(C::DeleteMessage(pb::DeleteMessage { message_id: m1.id }))
@@ -313,7 +324,7 @@ async fn sync_returns_batches_of_500() {
 async fn sync_filters_by_current_permissions() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     send(&mut alice, LOBBY, b"lobby").await;
     send(&mut alice, MUSIC, b"music").await;
@@ -332,7 +343,7 @@ async fn live_events_reach_online_viewers_only() {
     let (_dir, server) = start_server().await;
     let carol_group = create_group(&server, "Outsiders").await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let mut alice_phone = Client::login_existing(&endpoint, &server, "alice").await;
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     let mut carol = Client::login(&endpoint, &server, "carol").await;
@@ -357,7 +368,7 @@ async fn live_events_reach_online_viewers_only() {
 async fn live_events_start_once_the_session_has_caught_up() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     let store = ChatStore::new(server.db().clone());
     for i in 0..600u32 {
@@ -395,23 +406,24 @@ async fn live_events_start_once_the_session_has_caught_up() {
 async fn mentions_and_reply_to_are_stored_in_clear() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     let (_, parent) = send(&mut alice, LOBBY, b"parent").await;
     let (_, other) = send(&mut alice, MUSIC, b"elsewhere").await;
     sync(&mut bob, 0).await;
     let (alice_id, bob_id) = (alice.user_id, bob.user_id);
-    let reply = move |reply_to: u64| {
+    let reply = move |client: &mut E2e, reply_to: u64| {
         C::SendMessage(pb::SendMessage {
             channel_id: LOBBY,
             reply_to,
             file_ids: Vec::new(),
-            mls_message: b"m".to_vec(),
+            mls_message: client.encrypt(LOBBY, b"reply"),
             ciphertext: b"reply".to_vec(),
             mentions: vec![bob_id, alice_id],
         })
     };
-    let (_, answer) = message_of(alice.request(reply(parent.id)).await);
+    let body = reply(&mut alice, parent.id);
+    let (_, answer) = message_of(alice.request(body).await);
     assert_eq!(answer.reply_to, parent.id);
     assert_eq!(answer.mentions, vec![bob.user_id, alice.user_id]);
     let (_, seen) = loop {
@@ -422,9 +434,11 @@ async fn mentions_and_reply_to_are_stored_in_clear() {
     };
     assert_eq!(seen.mentions, vec![bob.user_id, alice.user_id]);
     // reply_to must be a message of the same channel.
-    let wrong = alice.request(reply(other.id)).await;
+    let body = reply(&mut alice, other.id);
+    let wrong = alice.request(body).await;
     assert_eq!(error_code(&wrong), pb::ErrorCode::BadRequest);
-    let missing = alice.request(reply(9999)).await;
+    let body = reply(&mut alice, 9999);
+    let missing = alice.request(body).await;
     assert_eq!(error_code(&missing), pb::ErrorCode::BadRequest);
 
     // In clear in the database too: the server needs them for unread counts.
@@ -449,7 +463,7 @@ async fn read_state_is_shared_between_sessions() {
     let endpoint = client_endpoint(&server);
     let mut alice = Client::login(&endpoint, &server, "alice").await;
     let mut alice_phone = Client::login_existing(&endpoint, &server, "alice").await;
-    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    let mut bob = E2e::login(&endpoint, &server, "bob").await;
     let (seq, _) = send(&mut bob, LOBBY, b"x").await;
 
     let reply = alice
@@ -549,7 +563,7 @@ async fn granted_access_does_not_replay_old_seq_and_revoked_access_stops_events(
     set_override(&server, MUSIC, MEMBER, 0, VIEW_CHANNEL).await;
     set_override(&server, MUSIC, djs, VIEW_CHANNEL | SEND_MESSAGES, 0).await;
     let endpoint = client_endpoint(&server);
-    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut alice = E2e::login(&endpoint, &server, "alice").await;
     let mut bob = Client::login(&endpoint, &server, "bob").await;
     add_group(&server, alice.user_id, djs).await;
     server.reload_permissions().await.unwrap();
@@ -574,18 +588,18 @@ async fn granted_access_does_not_replay_old_seq_and_revoked_access_stops_events(
     assert_eq!(history.messages.len(), 1);
     assert_eq!(history.messages[0].id, after.id);
 
+    let bob_id = bob.user_id;
     server
         .db()
         .call(move |conn| {
             conn.execute(
-                "DELETE FROM user_groups WHERE group_id = ?1",
-                [i64::try_from(djs).unwrap()],
+                "DELETE FROM user_groups WHERE group_id = ?1 AND user_id = ?2",
+                [i64::try_from(djs).unwrap(), i64::try_from(bob_id).unwrap()],
             )?;
             Ok(())
         })
         .await
         .unwrap();
-    add_group(&server, alice.user_id, djs).await;
     server.reload_permissions().await.unwrap();
     send(&mut alice, MUSIC, b"after revoke").await;
     no_chat_event(&mut bob, Duration::from_millis(300)).await;

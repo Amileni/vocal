@@ -25,6 +25,8 @@ use vocal_protocol::{
 use vocal_server::perm::MEMBER;
 use vocal_server::{Config, RelayCounters, ServerHandle, ServerOptions};
 
+pub mod e2e;
+
 /// Upper bound for any single wait in these tests.
 pub const STEP: Duration = Duration::from_secs(5);
 /// Password of every test account.
@@ -64,6 +66,67 @@ pub async fn start_server() -> (TempDir, ServerHandle) {
 /// Creates a Member account with [`PASSWORD`]; returns its user id.
 pub async fn create_user(server: &ServerHandle, username: &str) -> u64 {
     vocal_server::accounts::create_user(server.db(), username, PASSWORD, &[MEMBER])
+        .await
+        .unwrap()
+}
+
+/// Sets a channel override for a permission group.
+pub async fn set_channel_override(
+    server: &ServerHandle,
+    channel: u64,
+    group: u64,
+    allow: u32,
+    deny: u32,
+) {
+    server
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO channel_overrides (channel_id, group_id, allow, deny)
+                 VALUES (?1, ?2, ?3, ?4)",
+                [
+                    i64::try_from(channel).unwrap(),
+                    i64::try_from(group).unwrap(),
+                    i64::from(allow),
+                    i64::from(deny),
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// Adds a user to a permission group.
+pub async fn add_to_group(server: &ServerHandle, user_id: u64, group: u64) {
+    server
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO user_groups (user_id, group_id) VALUES (?1, ?2)",
+                [
+                    i64::try_from(user_id).unwrap(),
+                    i64::try_from(group).unwrap(),
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// A permission group with no permission of its own, for per-channel overrides.
+pub async fn new_permission_group(server: &ServerHandle, name: &str) -> u64 {
+    let name = name.to_owned();
+    server
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO groups (name, position, permissions) VALUES (?1, 10, 0)",
+                [name],
+            )?;
+            Ok(u64::try_from(conn.last_insert_rowid()).unwrap())
+        })
         .await
         .unwrap()
 }
@@ -280,6 +343,8 @@ pub struct Client {
     pub user_id: u64,
     /// Session token from `AuthOk` (password logins only).
     pub token: Vec<u8>,
+    /// `AuthOk.mls_external_sender`.
+    pub external_sender: Vec<u8>,
     next_request_id: u64,
     events: VecDeque<pb::ServerMessage>,
 }
@@ -314,6 +379,7 @@ impl Client {
             session_id: auth_ok.session_id,
             user_id: auth_ok.user_id,
             token: auth_ok.token,
+            external_sender: auth_ok.mls_external_sender,
             next_request_id: 100,
             events: VecDeque::new(),
         }

@@ -76,7 +76,7 @@ fn self_signed(data_dir: &Path) -> anyhow::Result<ServerCert> {
 }
 
 /// Writes a file readable by its owner only (on Unix).
-fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+pub(crate) fn write_private(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
     use std::io::Write;
 
     let mut options = std::fs::OpenOptions::new();

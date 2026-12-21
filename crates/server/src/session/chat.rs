@@ -9,8 +9,9 @@ use vocal_protocol::pb::{self, client_message::Body as In, server_message::Body 
 use vocal_protocol::perm::SEND_MESSAGES;
 
 use super::{Shared, error_body, send_event};
-use crate::channels::Access;
-use crate::chat::{ChatError, NewMessage, Payload};
+use crate::chat::{ChatError, Check, NewMessage, Payload};
+use crate::devices::{self, BoundDevice};
+use crate::mls;
 
 /// One `Typing` per channel and session in this interval; the others are dropped.
 const TYPING_INTERVAL: Duration = Duration::from_secs(2);
@@ -59,7 +60,7 @@ pub(super) async fn respond(
     shared: &Shared,
     typing: &mut TypingLimit,
 ) -> Option<Out> {
-    let Some((user_id, access)) = shared.viewer(session) else {
+    let Some((user_id, access, device)) = shared.e2e_viewer(session) else {
         return Some(error_body(pb::ErrorCode::Internal, "internal error"));
     };
     let result = match body {
@@ -72,11 +73,11 @@ pub(super) async fn respond(
             } else if !send.file_ids.is_empty() {
                 // Files come with the transfers (T3.7).
                 Err(ChatError::BadRequest("files are not supported yet"))
-            } else {
+            } else if let Some(device) = device {
+                let check = mls_check(device, send.mls_message.clone());
                 let message = NewMessage {
                     channel_id: channel,
-                    // Set from the session's device once devices exist (T3.5).
-                    author_device_id: 0,
+                    author_device_id: device.id,
                     reply_to: send.reply_to,
                     mentions: send.mentions,
                     mls_message: send.mls_message,
@@ -85,24 +86,30 @@ pub(super) async fn respond(
                 let _order = shared.chat_order.lock().await;
                 shared
                     .chat
-                    .send(user_id, message)
+                    .send_checked(user_id, message, check)
+                    .await
+                    .map(|event| shared.publish(session, request_id, event))
+            } else {
+                Err(ChatError::Forbidden)
+            }
+        }
+        In::EditMessage(edit) => match device {
+            Some(device) => {
+                let check = mls_check(device, edit.mls_message.clone());
+                let payload = Payload {
+                    mls_message: edit.mls_message,
+                    ciphertext: edit.ciphertext,
+                    mentions: edit.mentions,
+                };
+                let _order = shared.chat_order.lock().await;
+                shared
+                    .chat
+                    .edit_checked(user_id, edit.message_id, payload, access, check)
                     .await
                     .map(|event| shared.publish(session, request_id, event))
             }
-        }
-        In::EditMessage(edit) => {
-            let payload = Payload {
-                mls_message: edit.mls_message,
-                ciphertext: edit.ciphertext,
-                mentions: edit.mentions,
-            };
-            let _order = shared.chat_order.lock().await;
-            shared
-                .chat
-                .edit(user_id, edit.message_id, payload, access)
-                .await
-                .map(|event| shared.publish(session, request_id, event))
-        }
+            None => Err(ChatError::Forbidden),
+        },
         In::DeleteMessage(delete) => {
             let _order = shared.chat_order.lock().await;
             shared
@@ -172,28 +179,42 @@ pub(super) async fn respond(
     result.unwrap_or_else(|error| Some(error_reply(&error)))
 }
 
+/// The MLS checks of a message sent or edited by `device`: the device is still active and
+/// the message fits the channel's group (`crate::mls::check_application`).
+fn mls_check(device: BoundDevice, mls_message: Vec<u8>) -> Check {
+    Box::new(move |conn, channel| {
+        if !devices::device_active(conn, device.id)? {
+            return Err(ChatError::Forbidden);
+        }
+        mls::check_application(conn, channel, &mls_message)?;
+        Ok(())
+    })
+}
+
+/// The channel of an event; `None` for an identity change, seen by every account.
+pub(super) fn event_channel(event: &pb::MessageEvent) -> Option<u64> {
+    match &event.event {
+        Some(pb::message_event::Event::Message(message)) => Some(message.channel_id),
+        Some(pb::message_event::Event::Handshake(handshake)) => Some(handshake.channel_id),
+        _ => None,
+    }
+}
+
 fn error_reply(error: &ChatError) -> Out {
     match error {
         ChatError::NotFound => error_body(pb::ErrorCode::NotFound, "unknown channel or message"),
         ChatError::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
         ChatError::TooLarge => error_body(pb::ErrorCode::TooLarge, "payload too large"),
         ChatError::BadRequest(reason) => error_body(pb::ErrorCode::BadRequest, reason),
-        ChatError::Db(db) => {
-            warn!(error = %db, "chat request failed");
+        ChatError::Conflict(reason) => error_body(pb::ErrorCode::Conflict, reason),
+        ChatError::Internal(_) | ChatError::Db(_) => {
+            warn!(%error, "chat request failed");
             error_body(pb::ErrorCode::Internal, "internal error")
         }
     }
 }
 
 impl Shared {
-    /// The session's user and permissions.
-    fn viewer(&self, session: u32) -> Option<(u64, Access)> {
-        self.state()
-            .members
-            .get(&session)
-            .map(|m| (m.user_id, m.access.clone()))
-    }
-
     /// From now on the session gets live chat events.
     fn set_live(&self, session: u32) {
         if let Some(member) = self.state().members.get_mut(&session) {
@@ -206,15 +227,12 @@ impl Shared {
     /// event.
     /// Returns `None`: the reply is already queued.
     fn publish(&self, origin: u32, request_id: u64, event: pb::MessageEvent) -> Option<Out> {
-        let channel = match &event.event {
-            Some(pb::message_event::Event::Message(message)) => message.channel_id,
-            _ => 0,
-        };
+        let channel = event_channel(&event);
         let state = self.state();
         for (&id, member) in &state.members {
             let request_id = if id == origin {
                 request_id
-            } else if member.live && member.access.can_see(channel) {
+            } else if member.live && channel.is_none_or(|c| member.access.can_see(c)) {
                 0
             } else {
                 continue;

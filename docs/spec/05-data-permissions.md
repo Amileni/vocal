@@ -43,7 +43,11 @@ Dates in Unix milliseconds. Phase 3 tables come from migrations 0002 (chat), 000
   the channel (at sign-in or when permissions are reloaded); `Sync` and `GetHistory` return
   nothing older. Losing access deletes the row.
 - `mls_public_state` is the server's `openmls` public group state (decision D4 of the phase 3
-  plan); `mls_groups.group_info` is the group info of the current epoch. Restoring a backup
+  plan), JSON values keyed by name per group, deleted with its `mls_groups` row (and so with
+  the channel); `mls_groups.group_info` is the group info of the current epoch. The server's
+  MLS external sender key is `data_dir/mls-external-sender.key` (PKCS#8, mode 0600), created
+  at first start. `devices` keeps revoked devices so that their keys never come back;
+  `key_backups` rows go with their message, and an edit or a deletion removes them. Restoring a backup
   empties `mls_groups`, `mls_handshakes` and `mls_public_state` and writes a new `history_id`.
 - `files` hold encrypted bytes, named by their BLAKE3 in `data_dir/files/`; no file name or
   type is stored.

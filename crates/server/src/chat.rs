@@ -1,6 +1,7 @@
 //! Chat messages over the database: send, edit, delete, catch-up (`Sync`) and history.
 //!
-//! Payloads are opaque bytes here: the server never sees a plaintext body. `reply_to` and
+//! Payloads are opaque bytes here: the server never sees a plaintext body; the session checks
+//! the MLS envelope of what it sends and edits (`crate::mls::check_application`). `reply_to` and
 //! `mentions` stay in clear (`docs/spec/03-protocol.md`). Permission checks that need the
 //! session's resolved permissions take them as an [`Access`]; the session checks the rest.
 
@@ -44,9 +45,33 @@ pub enum ChatError {
     TooLarge,
     #[error("{0}")]
     BadRequest(&'static str),
+    /// The MLS message is not for the group's current state (`docs/spec/03-protocol.md`).
+    #[error("{0}")]
+    Conflict(&'static str),
+    #[error("internal error: {0}")]
+    Internal(String),
     #[error(transparent)]
     Db(#[from] DbError),
 }
+
+impl From<crate::mls::MlsError> for ChatError {
+    fn from(error: crate::mls::MlsError) -> Self {
+        use crate::mls::MlsError;
+        match error {
+            MlsError::NotFound => ChatError::NotFound,
+            MlsError::Forbidden => ChatError::Forbidden,
+            MlsError::Conflict(reason) => ChatError::Conflict(reason),
+            MlsError::BadRequest(reason) => ChatError::BadRequest(reason),
+            MlsError::TooLarge => ChatError::TooLarge,
+            MlsError::Internal(reason) => ChatError::Internal(reason),
+            MlsError::Db(error) => ChatError::Db(error),
+        }
+    }
+}
+
+/// A check run in the transaction of a send or an edit, once permissions are checked, with
+/// the message's channel: the MLS checks of the session.
+pub type Check = Box<dyn FnOnce(&Connection, u64) -> Result<(), ChatError> + Send>;
 
 impl From<rusqlite::Error> for ChatError {
     fn from(error: rusqlite::Error) -> Self {
@@ -87,9 +112,23 @@ impl ChatStore {
 
     /// Stores a message in an existing channel and returns its creation event.
     pub async fn send(&self, author: u64, msg: NewMessage) -> Result<pb::MessageEvent, ChatError> {
-        check_payload(&msg.mls_message, &msg.ciphertext, &msg.mentions)?;
-        self.transaction(move |conn| send_in(conn, author, msg))
+        self.send_checked(author, msg, Box::new(|_, _| Ok(())))
             .await
+    }
+
+    /// [`ChatStore::send`], running `check` in the same transaction.
+    pub async fn send_checked(
+        &self,
+        author: u64,
+        msg: NewMessage,
+        check: Check,
+    ) -> Result<pb::MessageEvent, ChatError> {
+        check_payload(&msg.mls_message, &msg.ciphertext, &msg.mentions)?;
+        self.transaction(move |conn| {
+            check(conn, msg.channel_id)?;
+            send_in(conn, author, msg)
+        })
+        .await
     }
 
     /// Replaces the payload of one of `author`'s messages.
@@ -100,8 +139,22 @@ impl ChatStore {
         payload: Payload,
         access: Access,
     ) -> Result<pb::MessageEvent, ChatError> {
+        self.edit_checked(author, id, payload, access, Box::new(|_, _| Ok(())))
+            .await
+    }
+
+    /// [`ChatStore::edit`], running `check` in the same transaction once the author and the
+    /// message are checked.
+    pub async fn edit_checked(
+        &self,
+        author: u64,
+        id: u64,
+        payload: Payload,
+        access: Access,
+        check: Check,
+    ) -> Result<pb::MessageEvent, ChatError> {
         check_payload(&payload.mls_message, &payload.ciphertext, &payload.mentions)?;
-        self.transaction(move |conn| edit_in(conn, author, id, payload, &access))
+        self.transaction(move |conn| edit_in(conn, author, id, payload, &access, check))
             .await
     }
 
@@ -301,7 +354,7 @@ fn record_change(
     id: u64,
     now: i64,
 ) -> Result<pb::MessageEvent, ChatError> {
-    let seq = events::append(conn, channel_id, Kind::Message, Some(id), now)?;
+    let seq = events::append(conn, channel_id, Kind::Message, id, now)?;
     conn.execute(
         "UPDATE messages SET last_seq = ?2 WHERE id = ?1",
         params![to_sql(id), to_sql(seq)],
@@ -383,11 +436,13 @@ fn edit_in(
     id: u64,
     payload: Payload,
     access: &Access,
+    check: Check,
 ) -> Result<pb::MessageEvent, ChatError> {
     let (channel, owner) = visible_message(conn, id, access)?;
     if owner != author {
         return Err(ChatError::Forbidden);
     }
+    check(conn, channel)?;
     let now = now_ms();
     conn.execute(
         "UPDATE messages SET mls_message = ?2, ciphertext = ?3, mentions = ?4, edited_at = ?5
@@ -400,6 +455,7 @@ fn edit_in(
             now
         ],
     )?;
+    crate::backups::forget(conn, id)?;
     record_change(conn, channel, id, now)
 }
 
@@ -419,12 +475,17 @@ fn delete_in(
          WHERE id = ?1",
         params![to_sql(id), now],
     )?;
+    crate::backups::forget(conn, id)?;
     record_change(conn, channel, id, now)
 }
 
 /// Encoded size of a message, to bound batches.
 fn weight(message: &pb::ChatMessage) -> usize {
-    message.mls_message.len() + message.ciphertext.len() + message.mentions.len() * 8 + 64
+    message.mls_message.len()
+        + message.ciphertext.len()
+        + message.key_backup.len()
+        + message.mentions.len() * 8
+        + 64
 }
 
 fn events_after_in(
@@ -438,22 +499,26 @@ fn events_after_in(
         has_more: false,
         last_seq: after_seq,
     };
-    if visible.is_empty() {
-        return Ok(batch);
-    }
-    // Channel ids are integers: listing them in the statement is safe.
+    // Channel ids are integers: listing them in the statement is safe. Channel 0 holds the
+    // identity changes, seen by every account.
     let channels = visible
         .iter()
         .map(|id| to_sql(*id).to_string())
+        .chain(std::iter::once("0".to_owned()))
         .collect::<Vec<_>>()
         .join(",");
     let sql = format!(
-        "SELECT e.seq, {MESSAGE_COLUMNS}
+        "SELECT e.seq, e.kind, e.channel_id, h.epoch, h.message,
+                e.user_id, ik.public_key, ik.changed_at, {MESSAGE_COLUMNS}
          FROM events e
-         JOIN messages m ON m.id = e.message_id AND m.last_seq = e.seq
-         JOIN channel_members cm
-           ON cm.user_id = ?2 AND cm.channel_id = e.channel_id AND e.seq > cm.joined_seq
-         WHERE e.seq > ?1 AND e.kind = 'message' AND e.channel_id IN ({channels})
+         LEFT JOIN messages m ON e.kind = 'message' AND m.id = e.message_id
+         LEFT JOIN mls_handshakes h ON e.kind = 'handshake' AND h.id = e.handshake_id
+         LEFT JOIN identity_keys ik ON e.kind = 'identity' AND ik.user_id = e.user_id
+         LEFT JOIN channel_members cm ON cm.user_id = ?2 AND cm.channel_id = e.channel_id
+         WHERE e.seq > ?1 AND e.channel_id IN ({channels})
+           AND (   (e.kind = 'message' AND m.last_seq = e.seq AND e.seq > cm.joined_seq)
+                OR (e.kind = 'handshake' AND h.id IS NOT NULL AND e.seq > cm.joined_seq)
+                OR (e.kind = 'identity' AND ik.user_id IS NOT NULL))
          ORDER BY e.seq
          LIMIT ?3"
     );
@@ -466,16 +531,44 @@ fn events_after_in(
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let seq = from_sql(row.get(0)?);
-        let message = message_at(row, 1)?;
-        bytes += weight(&message);
+        let kind: String = row.get(1)?;
+        let event = match kind.as_str() {
+            "message" => message_event(seq, message_at(row, 8)?),
+            "handshake" => crate::mls::handshake_event(
+                seq,
+                from_sql(row.get(2)?),
+                from_sql(row.get(3)?),
+                row.get(4)?,
+            ),
+            _ => pb::MessageEvent {
+                seq,
+                event: Some(pb::message_event::Event::IdentityChange(
+                    pb::IdentityChange {
+                        user_id: from_sql(row.get(5)?),
+                        public_key: row.get(6)?,
+                        changed_at_ms: row.get(7)?,
+                    },
+                )),
+            },
+        };
+        bytes += event_weight(&event);
         if batch.events.len() == SYNC_BATCH || (bytes > BATCH_BYTES && !batch.events.is_empty()) {
             batch.has_more = true;
             break;
         }
         batch.last_seq = seq;
-        batch.events.push(message_event(seq, message));
+        batch.events.push(event);
     }
     Ok(batch)
+}
+
+/// Encoded size of an event, to bound batches.
+fn event_weight(event: &pb::MessageEvent) -> usize {
+    match &event.event {
+        Some(pb::message_event::Event::Message(message)) => weight(message),
+        Some(pb::message_event::Event::Handshake(handshake)) => handshake.message.len() + 64,
+        _ => 64,
+    }
 }
 
 fn history_in(
@@ -502,7 +595,8 @@ fn history_in(
         to_sql(before)
     };
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {MESSAGE_COLUMNS} FROM messages m
+        "SELECT {MESSAGE_COLUMNS}, kb.encrypted_key FROM messages m
+         LEFT JOIN key_backups kb ON kb.message_id = m.id AND kb.user_id = ?5
          WHERE m.channel_id = ?1 AND m.created_seq > ?2 AND m.id < ?3
          ORDER BY m.id DESC
          LIMIT ?4"
@@ -511,11 +605,13 @@ fn history_in(
         to_sql(channel),
         to_sql(joined),
         before,
-        i64::from(limit) + 1
+        i64::from(limit) + 1,
+        to_sql(user)
     ])?;
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
-        let message = message_from_row(row)?;
+        let mut message = message_from_row(row)?;
+        message.key_backup = row.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default();
         bytes += weight(&message);
         if history.messages.len() == limit as usize
             || (bytes > BATCH_BYTES && !history.messages.is_empty())

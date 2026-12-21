@@ -136,7 +136,7 @@ apart under the old value (decision D12 of the phase 3 plan).
 | `CreateGroup { channel_id, group_info }` | `Ok` at epoch 0; the group exists: `CONFLICT` |
 | `GetGroupInfo { channel_id }` | `GroupInfo`; no group yet: `NOT_FOUND` |
 | `Commit { channel_id, epoch, commit, group_info }` | `Ok`, and an `MlsHandshake` event; stale epoch, missing pending proposal or group info that does not match: `CONFLICT` |
-| `PutKeyBackups { backups }` | `Ok`; a backup replaces the user's previous one for that message |
+| `PutKeyBackups { backups }` | `Ok`; a backup replaces the user's previous one for that message; a backup of a message the user cannot read is skipped; more than 500 backups or one over 1 KiB: `TOO_LARGE` |
 
 Every MLS request needs `VIEW_CHANNEL` in the channel and a registered, non-revoked device on
 the session: after each sign-in the client sends `RegisterDevice` with its certificate, which
@@ -150,11 +150,20 @@ of accounts, so the server also checks credentials itself:
   device, registered and not revoked, so a revoked device key cannot come back.
 - Other commits: the sender's leaf is the session's device.
 - `CreateGroup`: the group's only leaf is the session's device and the group carries the
-  server's external sender.
+  server's external sender, and nothing else, as its external senders. The ciphersuite must
+  be `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`, for group infos too.
+- Proposals in a commit: only removals proposed by the server, committed by reference; in
+  an external commit, `ExternalInit` and the removal of the joiner's own former leaf (same
+  device key). Any other removal is `FORBIDDEN`, any other proposal `BAD_REQUEST`.
+- `SendMessage` and `EditMessage` need a registered device too (`FORBIDDEN` otherwise); the
+  message is stored with its `author_device_id`.
 
 Handshakes are MLS public messages and the server tracks each group with an
 `openmls` `PublicGroup`; it checks that a commit applies to the current epoch, includes every
 pending proposal, and that the group info sent with it matches the epoch and tree it creates.
+An external commit cannot refer to proposals (RFC 9420), so it is accepted with removals
+pending; the server then proposes them again on the new epoch, and the next member commit
+must include them.
 Two commits on one epoch: the first wins, the second gets `CONFLICT`, applies the winner's
 commit from the events and tries again. `AuthOk.mls_external_sender` is the server's external
 sender, put in every group, with which it proposes removals.

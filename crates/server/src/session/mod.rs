@@ -2,6 +2,7 @@
 //! session.
 
 mod chat;
+mod e2e;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -22,9 +23,11 @@ use crate::auth::{self, PasswordPolicy, TOKEN_LEN};
 use crate::channels::{self, Access, Channel};
 use crate::chat::ChatStore;
 use crate::db::{Db, DbError};
+use crate::devices::BoundDevice;
 use crate::events;
 use crate::invites;
 use crate::limits::LoginLimiter;
+use crate::mls::ServerSender;
 use crate::perm;
 use crate::rate::{MAX_CONTROL_PER_SECOND, RateWindow};
 use crate::relay::{self, RelayStats};
@@ -72,6 +75,8 @@ pub(crate) struct Shared {
     /// Held from a chat change in the database until its event is queued for every viewer,
     /// so that each session receives events in `seq` order.
     chat_order: tokio::sync::Mutex<()>,
+    /// The MLS external sender of every group.
+    sender: Arc<ServerSender>,
 }
 
 #[derive(Default)]
@@ -100,6 +105,8 @@ struct Member {
     /// Set by the first `Sync` that returns `has_more = false`; live chat events go only to
     /// sessions that have caught up, so that none arrives ahead of a batch.
     live: bool,
+    /// Set by `RegisterDevice`; MLS requests need it.
+    device: Option<BoundDevice>,
 }
 
 impl State {
@@ -207,9 +214,11 @@ impl Shared {
         base_url: String,
         channels: Vec<Channel>,
         history_id: Vec<u8>,
+        sender: Arc<ServerSender>,
         options: ServerOptions,
     ) -> Self {
         Self {
+            sender,
             chat: ChatStore::new(db.clone()),
             history_id,
             chat_order: tokio::sync::Mutex::new(()),
@@ -265,6 +274,7 @@ impl Shared {
             token_hash,
             access,
             live: false,
+            device: None,
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
@@ -347,47 +357,49 @@ impl Shared {
             })
             .await?;
 
-        let mut guard = self.state();
-        let state = &mut *guard;
-        state.channels = channel_list;
-        state.generation = state.generation.wrapping_add(1);
-        let mut moved = Vec::new();
-        for (id, update) in updates {
-            // A session that ended meanwhile is simply gone.
-            let Some(member) = state.members.get_mut(&id) else {
-                continue;
-            };
-            match update {
-                None => {
-                    info!(
-                        session = id,
-                        user_id = member.user_id,
-                        "session ended by reload"
-                    );
-                    member.conn.close(CLOSE_AUTH_FAILED, b"session ended");
-                }
-                Some(access) => {
-                    member.access = access;
-                    if let Some(channel) = state.router.channel_of(id)
-                        && !member.access.can_join(channel)
-                    {
-                        moved.push(id);
+        {
+            let mut guard = self.state();
+            let state = &mut *guard;
+            state.channels = channel_list;
+            state.generation = state.generation.wrapping_add(1);
+            let mut moved = Vec::new();
+            for (id, update) in updates {
+                // A session that ended meanwhile is simply gone.
+                let Some(member) = state.members.get_mut(&id) else {
+                    continue;
+                };
+                match update {
+                    None => {
+                        info!(
+                            session = id,
+                            user_id = member.user_id,
+                            "session ended by reload"
+                        );
+                        member.conn.close(CLOSE_AUTH_FAILED, b"session ended");
+                    }
+                    Some(access) => {
+                        member.access = access;
+                        if let Some(channel) = state.router.channel_of(id)
+                            && !member.access.can_join(channel)
+                        {
+                            moved.push(id);
+                        }
                     }
                 }
             }
+            for &id in &moved {
+                state.router.leave(id);
+                state.announce(id);
+            }
+            for (&id, member) in &state.members {
+                let msg = pb::ServerMessage {
+                    request_id: 0,
+                    body: Some(Out::ServerState(state.server_state_for(member))),
+                };
+                send_event(id, member, msg);
+            }
         }
-        for &id in &moved {
-            state.router.leave(id);
-            state.announce(id);
-        }
-        for (&id, member) in &state.members {
-            let msg = pb::ServerMessage {
-                request_id: 0,
-                body: Some(Out::ServerState(state.server_state_for(member))),
-            };
-            send_event(id, member, msg);
-        }
-        Ok(())
+        self.propose_removals().await
     }
 
     fn user_id(&self, session: u32) -> Option<u64> {
@@ -650,8 +662,7 @@ async fn authenticate(
                 user_id,
                 token: login.new_token.map(|t| t.to_vec()).unwrap_or_default(),
                 global_permissions: login.global_permissions,
-                // Filled by the MLS delivery service (T3.5).
-                mls_external_sender: Vec::new(),
+                mls_external_sender: shared.sender.encoded().to_vec(),
             }),
         )
         .await?;
@@ -836,6 +847,9 @@ async fn serve(
                 let reply = match msg.body {
                     Some(body) if chat::is_chat(&body) => {
                         chat::respond(body, msg.request_id, session, shared, &mut typing).await
+                    }
+                    Some(body) if e2e::is_e2e(&body) => {
+                        e2e::respond(body, msg.request_id, session, shared).await
                     }
                     body => Some(handle(body, session, shared)),
                 };

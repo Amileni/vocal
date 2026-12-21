@@ -1,6 +1,7 @@
 //! The global event log and channel membership (`docs/spec/03-protocol.md`, catch-up).
 //!
-//! Every message creation, edit or deletion adds a row to `events`; its `seq` is global to the
+//! Every message creation, edit or deletion, every accepted MLS commit or removal proposal of
+//! the server and every identity change adds a row to `events`; its `seq` is global to the
 //! server and only grows. `channel_members` records, per user and channel, the last `seq`
 //! before the server saw the user gain access: older events of that channel are never sent
 //! to the user.
@@ -15,12 +16,16 @@ use crate::db::DbError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Kind {
     Message,
+    Handshake,
+    Identity,
 }
 
 impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Kind::Message => "message",
+            Kind::Handshake => "handshake",
+            Kind::Identity => "identity",
         }
     }
 }
@@ -33,22 +38,25 @@ pub(crate) fn from_sql(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-/// Appends an event and returns its `seq`.
+/// Appends an event and returns its `seq`. `target` is the message id, the handshake id or
+/// the user id, as `kind` says.
 pub(crate) fn append(
     conn: &Connection,
     channel_id: u64,
     kind: Kind,
-    message_id: Option<u64>,
+    target: u64,
     now_ms: i64,
 ) -> Result<u64, DbError> {
+    let column = match kind {
+        Kind::Message => "message_id",
+        Kind::Handshake => "handshake_id",
+        Kind::Identity => "user_id",
+    };
     conn.execute(
-        "INSERT INTO events (channel_id, kind, message_id, created_at) VALUES (?1, ?2, ?3, ?4)",
-        params![
-            to_sql(channel_id),
-            kind.as_str(),
-            message_id.map(to_sql),
-            now_ms
-        ],
+        &format!(
+            "INSERT INTO events (channel_id, kind, {column}, created_at) VALUES (?1, ?2, ?3, ?4)"
+        ),
+        params![to_sql(channel_id), kind.as_str(), to_sql(target), now_ms],
     )?;
     Ok(from_sql(conn.last_insert_rowid()))
 }
