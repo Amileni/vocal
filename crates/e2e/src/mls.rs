@@ -215,7 +215,6 @@ impl Device {
         self.signer.public_key()
     }
 
-    /// Sets the certificate the account's identity key made for this device.
     /// The certificate given with [`Device::set_certificate`], if any.
     pub fn certificate(&self) -> Option<&pb::DeviceCertificate> {
         self.certificate.as_ref()
@@ -246,6 +245,7 @@ impl Device {
         Ok(())
     }
 
+    /// Sets the certificate the account's identity key made for this device.
     pub fn set_certificate(&mut self, certificate: pb::DeviceCertificate) -> Result<(), E2eError> {
         if certificate.device_key != self.public_key() {
             return Err(E2eError::BadCertificate);
@@ -275,12 +275,12 @@ impl Device {
         self.provider.store.put(IDENTITY_CHANGES, &bytes)
     }
 
-    /// Whether the device holds a group for the channel.
     /// The channels this device holds a group for.
     pub fn group_channels(&self) -> Vec<u64> {
         self.channels.keys().copied().collect()
     }
 
+    /// Whether the device holds a group for the channel.
     pub fn has_group(&self, channel_id: u64) -> bool {
         self.channels.contains_key(&channel_id)
     }
@@ -490,7 +490,6 @@ impl Device {
         })
     }
 
-    /// Applies this device's pending commit, once the server accepted it.
     /// Applies this device's commit once the server accepted it; returns the removals it
     /// made, to show in the channel.
     pub fn confirm_commit(&mut self, channel_id: u64) -> Result<Vec<MembershipChange>, E2eError> {
