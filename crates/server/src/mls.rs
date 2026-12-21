@@ -46,7 +46,7 @@ pub const MAX_COMMIT: usize = 256 * 1024;
 /// Identity of the server's basic credential as external sender.
 const SERVER_IDENTITY: &[u8] = b"vocal-server";
 /// File in `data_dir` holding the external sender key (PKCS#8).
-const SENDER_KEY_FILE: &str = "mls-external-sender.key";
+pub(crate) const SENDER_KEY_FILE: &str = "mls-external-sender.key";
 
 /// Why an MLS, identity or device request is refused.
 #[derive(Debug, thiserror::Error)]

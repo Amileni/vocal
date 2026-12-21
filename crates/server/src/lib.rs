@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod auth;
+pub mod backup;
 mod backups;
 pub mod channels;
 pub mod chat;

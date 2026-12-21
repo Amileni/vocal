@@ -409,19 +409,19 @@ and decrypts, then checks the type again.
 **Depends on:** T3.7. **Files:** `crates/server/src/backup.rs`, `crates/server/tests/backup.rs`,
 `.github/workflows/ci.yml`, `docs/installation.md`.
 
-- [ ] `vocal-server backup <dir>` while the server runs: SQLite online backup of the database
+- [x] `vocal-server backup <dir>` while the server runs: SQLite online backup of the database
       and a copy of the files it references, the external sender key and a manifest with the
       schema version; never the TLS key.
-- [ ] `vocal-server restore <dir>` with the server stopped (lock of T2.5), refuses a newer
+- [x] `vocal-server restore <dir>` with the server stopped (lock of T2.5), refuses a newer
       schema or a missing file, writes a new `history_id` and erases `mls_groups`,
       `mls_handshakes` and `mls_public_state` (decision D12).
-- [ ] `restore_round_trip`: messages and files come back; clients reconnecting to the
+- [x] `restore_round_trip`: messages and files come back; clients reconnecting to the
       restored server drop their sync position, the first one creates a new group per channel,
       the others join it, old messages stay readable through the key backups, and chatting
       goes on; the old local cache is kept apart under its `history_id`.
-- [ ] CI runs the backup and restore test on Linux (the `check` job already does with
+- [x] CI runs the backup and restore test on Linux (the `check` job already does with
       `cargo test`; the Docker image test also backs up and restores a container).
-- [ ] `docs/installation.md`: backup, restore, what a backup holds and that it reveals no
+- [x] `docs/installation.md`: backup, restore, what a backup holds and that it reveals no
       message.
 
 ## T3.12 Desktop: themes

@@ -29,7 +29,7 @@ hound = "3.5.1"
 nnnoiseless = { version = "0.5.2", default-features = false }
 rpassword = "7.5.5"
 rtrb = "0.4.1"
-rusqlite = { version = "0.44.0", features = ["bundled"] }
+rusqlite = { version = "0.44.0", features = ["backup", "bundled"] }
 quinn = { version = "0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"

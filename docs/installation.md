@@ -203,12 +203,60 @@ sudo systemctl restart vocal-server
 
 ## Backup
 
-`data_dir` holds the self-signed certificate (`tls/`) and the database (`vocal.db`, with its
-`vocal.db-wal` and `vocal.db-shm` files while the server runs). Stop the server, then copy the
-whole directory somewhere safe, for example `sudo tar -czf vocal-data.tar.gz -C /var/lib vocal`
-(or `-C /opt/vocal data` with Docker). Restoring it keeps the same fingerprint and the same
-accounts. From phase 3, `vocal-server backup <directory>` makes a consistent copy of the
-database and the files while the server runs.
+`vocal-server backup <directory>` makes a consistent copy **while the server runs**:
+
+```bash
+sudo -u vocal vocal-server --config /etc/vocal/config.toml backup /var/backups/vocal/2026-12-21
+sudo docker compose exec vocal-server vocal-server --config /data/config.toml backup /data/backups/2026-12-21
+```
+
+The directory must be new or empty; on Linux it is made readable by the server's account only
+(mode 0700, the database and the key 0600). It holds:
+
+- `vocal.db`: the database (an SQLite online backup): accounts, channels, permissions, devices,
+  and the chat as the server stores it;
+- `files/`: the attached files the database refers to;
+- `mls-external-sender.key`: the key the server uses to remove members from encryption groups;
+- `manifest.json`: the schema version, the date and the number of files.
+
+It never holds the TLS certificate or key: a restored server keeps its own (the self-signed
+one in `data_dir/tls/`, or yours), and clients keep trusting it if it is the same.
+
+**What a backup reveals.** Messages and files are end-to-end encrypted: the database and
+`files/` hold only ciphertext, and no key to read it. Someone with a backup learns what the
+server itself knows (account names, password hashes, channels, who wrote when, sizes), never a
+message, a file name or a file's content. Keep backups as private as the server: password
+hashes and the external sender key are in them.
+
+**Restore** with the server **stopped** (the command refuses to run while a server uses the
+same `data_dir`):
+
+```bash
+sudo systemctl stop vocal-server
+sudo -u vocal vocal-server --config /etc/vocal/config.toml restore /var/backups/vocal/2026-12-21
+sudo systemctl start vocal-server
+# Docker:
+sudo docker compose stop
+sudo docker compose run --rm vocal-server restore /data/backups/2026-12-21
+sudo docker compose start
+```
+
+The restore checks the backup first: a backup made by a newer server, or one that misses a
+file, is refused, and `data_dir` stays as it was. It then replaces the database, the files and
+the external sender key, and starts a new chat history: clients that reconnect forget the
+encryption groups they had, create new ones, and read the messages of the backup again through
+their key backups. Messages sent after the backup are not on the server any more; each device
+keeps the ones it had in its old local cache, apart from the new history.
+
+**A restore undoes every change made after the backup**, security changes included: a device
+revoked since then is active again, an account that reset its identity is back on its old
+recovery phrase and identity key, a disabled account or a revoked session works again. After
+a restore, revoke those devices and sessions again, and ask the people concerned to reset
+their identity again if they had to.
+
+A plain copy of the whole `data_dir` with the server stopped (for example
+`sudo tar -czf vocal-data.tar.gz -C /var/lib vocal`, or `-C /opt/vocal data` with Docker) is
+also a complete backup, certificate included.
 
 A server refuses to start on a database written by a newer version
 (`the database schema is version N, newer than this server supports`): after a rollback,
