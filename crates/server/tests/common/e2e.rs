@@ -232,6 +232,11 @@ impl E2e {
 
     /// `SendMessage` with `ciphertext`, after entering the channel's group if needed.
     pub async fn send_text(&mut self, channel_id: u64, ciphertext: &[u8]) -> S {
+        self.send_files(channel_id, ciphertext, &[]).await
+    }
+
+    /// [`E2e::send_text`] referring to uploaded files.
+    pub async fn send_files(&mut self, channel_id: u64, ciphertext: &[u8], file_ids: &[u64]) -> S {
         if !self.device.has_group(channel_id) {
             self.enter(channel_id).await;
         }
@@ -240,7 +245,7 @@ impl E2e {
             .request(C::SendMessage(pb::SendMessage {
                 channel_id,
                 reply_to: 0,
-                file_ids: Vec::new(),
+                file_ids: file_ids.to_vec(),
                 mls_message,
                 ciphertext: ciphertext.to_vec(),
                 mentions: Vec::new(),

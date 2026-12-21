@@ -28,6 +28,8 @@ pub struct Config {
     pub max_upload_mib: u64,
     /// Storage quota in GiB (phase 3).
     pub storage_quota_gib: u64,
+    /// Limit shared by every file download, in MiB/s; 0 = no limit (phase 3, decision D9).
+    pub max_transfer_mib_per_s: u64,
     /// PWA files (phase 5).
     pub web_dir: Option<PathBuf>,
     /// Reverse proxies whose `X-Forwarded-For` header is believed.
@@ -98,6 +100,7 @@ struct ConfigFile {
     download_url: String,
     max_upload_mib: u64,
     storage_quota_gib: u64,
+    max_transfer_mib_per_s: u64,
     web_dir: PathBuf,
     trusted_proxies: Vec<String>,
 }
@@ -115,6 +118,7 @@ impl Default for ConfigFile {
             download_url: String::new(),
             max_upload_mib: 25,
             storage_quota_gib: 10,
+            max_transfer_mib_per_s: 1,
             web_dir: PathBuf::new(),
             trusted_proxies: Vec::new(),
         }
@@ -169,6 +173,7 @@ impl Config {
             download_url: file.download_url,
             max_upload_mib: file.max_upload_mib,
             storage_quota_gib: file.storage_quota_gib,
+            max_transfer_mib_per_s: file.max_transfer_mib_per_s,
             web_dir: resolve(base, file.web_dir),
             trusted_proxies,
         })
@@ -242,6 +247,7 @@ tls_key = ""
 download_url = ""
 max_upload_mib = 25
 storage_quota_gib = 10
+max_transfer_mib_per_s = 3
 web_dir = ""
 trusted_proxies = ["127.0.0.1", "192.0.2.0/24"]
 "#,
@@ -256,9 +262,12 @@ trusted_proxies = ["127.0.0.1", "192.0.2.0/24"]
         assert_eq!(config.tls_cert, None);
         assert_eq!(config.web_dir, None);
         assert_eq!(config.trusted_proxies.len(), 2);
+        assert_eq!(config.max_transfer_mib_per_s, 3);
 
         let empty = write(dir.path(), "");
         let config = Config::load(&empty).unwrap();
+        assert_eq!(config.max_transfer_mib_per_s, 1);
+        assert_eq!(config.max_upload_mib, 25);
         assert_eq!(config.quic_listen, "0.0.0.0:4433".parse().unwrap());
         assert_eq!(
             config.data_dir,

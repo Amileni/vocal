@@ -34,6 +34,7 @@ quinn = { version = "0.11.12", default-features = false, features = ["runtime-to
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 aws-lc-rs = "1.20.0"
 axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "json", "query", "tokio"] }
+blake3 = "1.8.9"
 bytes = "1.12.2"
 opusic-c = "1.6.1"
 rustls-native-certs = "0.8.5"

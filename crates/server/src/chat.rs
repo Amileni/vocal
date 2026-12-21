@@ -6,6 +6,7 @@
 //! session's resolved permissions take them as an [`Access`]; the session checks the rest.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use vocal_protocol::pb;
@@ -15,6 +16,7 @@ use crate::accounts::now_ms;
 use crate::channels::Access;
 use crate::db::{Db, DbError};
 use crate::events::{self, Kind, from_sql, to_sql};
+use crate::files::FileStore;
 
 /// Largest encrypted body (`ciphertext`).
 pub const MAX_CIPHERTEXT: usize = 16 * 1024;
@@ -89,6 +91,8 @@ pub struct NewMessage {
     pub mentions: Vec<u64>,
     pub mls_message: Vec<u8>,
     pub ciphertext: Vec<u8>,
+    /// Files uploaded in the same channel (thumbnails included).
+    pub file_ids: Vec<u64>,
 }
 
 /// The new content of an edited message.
@@ -103,11 +107,20 @@ pub struct Payload {
 #[derive(Debug, Clone)]
 pub struct ChatStore {
     db: Db,
+    /// Where the files of deleted messages are erased; `None` in tests without files.
+    files: Option<Arc<FileStore>>,
 }
 
 impl ChatStore {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self { db, files: None }
+    }
+
+    pub(crate) fn with_files(db: Db, files: Arc<FileStore>) -> Self {
+        Self {
+            db,
+            files: Some(files),
+        }
     }
 
     /// Stores a message in an existing channel and returns its creation event.
@@ -166,8 +179,13 @@ impl ChatStore {
         id: u64,
         access: Access,
     ) -> Result<pb::MessageEvent, ChatError> {
-        self.transaction(move |conn| delete_in(conn, actor, id, &access))
-            .await
+        let (event, erased) = self
+            .transaction(move |conn| delete_in(conn, actor, id, &access))
+            .await?;
+        if let Some(files) = &self.files {
+            files.erase(erased).await;
+        }
+        Ok(event)
     }
 
     /// Events after `after_seq` in the channels of `visible` that the user is a member of,
@@ -303,7 +321,10 @@ fn decode_mentions(bytes: &[u8]) -> Vec<u64> {
 /// Columns read by [`message_from_row`], in order.
 const MESSAGE_COLUMNS: &str = "m.id, m.channel_id, m.author_id, m.author_device_id, \
      m.mls_message, m.ciphertext, m.reply_to, m.mentions, m.created_at, m.edited_at, \
-     m.deleted_at";
+     m.deleted_at, \
+     (SELECT group_concat(mf.file_id) FROM message_files mf WHERE mf.message_id = m.id)";
+/// Columns of [`MESSAGE_COLUMNS`].
+const MESSAGE_COLUMN_COUNT: usize = 12;
 
 fn message_from_row(row: &Row<'_>) -> rusqlite::Result<pb::ChatMessage> {
     message_at(row, 0)
@@ -315,6 +336,7 @@ fn message_at(row: &Row<'_>, first: usize) -> rusqlite::Result<pb::ChatMessage> 
     let reply_to: Option<i64> = row.get(first + 6)?;
     let edited_at: Option<i64> = row.get(first + 9)?;
     let deleted_at: Option<i64> = row.get(first + 10)?;
+    let file_ids: Option<String> = row.get(first + 11)?;
     Ok(pb::ChatMessage {
         id: from_sql(row.get(first)?),
         channel_id: from_sql(row.get(first + 1)?),
@@ -327,7 +349,7 @@ fn message_at(row: &Row<'_>, first: usize) -> rusqlite::Result<pb::ChatMessage> 
         created_at_ms: row.get(first + 8)?,
         edited_at_ms: edited_at.unwrap_or(0),
         deleted: deleted_at.is_some(),
-        file_ids: Vec::new(),
+        file_ids: decode_file_ids(file_ids.as_deref()),
         key_backup: Vec::new(),
     })
 }
@@ -405,6 +427,8 @@ fn send_in(conn: &Connection, author: u64, msg: NewMessage) -> Result<pb::Messag
         ],
     )?;
     let id = from_sql(conn.last_insert_rowid());
+    crate::files::attach(conn, id, msg.channel_id, &msg.file_ids)
+        .map_err(|e| ChatError::BadRequest(e.0))?;
     let event = record_change(conn, msg.channel_id, id, now)?;
     conn.execute(
         "UPDATE messages SET created_seq = last_seq WHERE id = ?1",
@@ -459,12 +483,13 @@ fn edit_in(
     record_change(conn, channel, id, now)
 }
 
+/// Returns the event and the files to erase.
 fn delete_in(
     conn: &Connection,
     actor: u64,
     id: u64,
     access: &Access,
-) -> Result<pb::MessageEvent, ChatError> {
+) -> Result<(pb::MessageEvent, Vec<Vec<u8>>), ChatError> {
     let (channel, owner) = visible_message(conn, id, access)?;
     if owner != actor && access.in_channel(channel) & MANAGE_MESSAGES == 0 {
         return Err(ChatError::Forbidden);
@@ -476,7 +501,19 @@ fn delete_in(
         params![to_sql(id), now],
     )?;
     crate::backups::forget(conn, id)?;
-    record_change(conn, channel, id, now)
+    let erased = crate::files::detach(conn, id).map_err(DbError::from)?;
+    Ok((record_change(conn, channel, id, now)?, erased))
+}
+
+/// The comma-separated ids of `group_concat`, in order.
+fn decode_file_ids(text: Option<&str>) -> Vec<u64> {
+    let mut ids: Vec<u64> = text
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    ids.sort_unstable();
+    ids
 }
 
 /// Encoded size of a message, to bound batches.
@@ -485,6 +522,7 @@ fn weight(message: &pb::ChatMessage) -> usize {
         + message.ciphertext.len()
         + message.key_backup.len()
         + message.mentions.len() * 8
+        + message.file_ids.len() * 8
         + 64
 }
 
@@ -611,7 +649,9 @@ fn history_in(
     let mut bytes = 0;
     while let Some(row) = rows.next()? {
         let mut message = message_from_row(row)?;
-        message.key_backup = row.get::<_, Option<Vec<u8>>>(11)?.unwrap_or_default();
+        message.key_backup = row
+            .get::<_, Option<Vec<u8>>>(MESSAGE_COLUMN_COUNT)?
+            .unwrap_or_default();
         bytes += weight(&message);
         if history.messages.len() == limit as usize
             || (bytes > BATCH_BYTES && !history.messages.is_empty())

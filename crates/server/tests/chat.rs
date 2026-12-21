@@ -298,6 +298,7 @@ async fn sync_returns_batches_of_500() {
                     mentions: Vec::new(),
                     mls_message: b"m".to_vec(),
                     ciphertext: i.to_be_bytes().to_vec(),
+                    file_ids: Vec::new(),
                 },
             )
             .await
@@ -632,6 +633,7 @@ async fn history_pages_backwards() {
                     mentions: Vec::new(),
                     mls_message: b"m".to_vec(),
                     ciphertext: vec![i],
+                    file_ids: Vec::new(),
                 },
             )
             .await

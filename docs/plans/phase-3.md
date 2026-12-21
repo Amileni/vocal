@@ -308,18 +308,18 @@ once checked. Keys `max_upload_mib` (25), `storage_quota_gib` (10) and
 `max_transfer_mib_per_s` (decision D9). The limit is one bucket shared by every download of
 the server.
 
-- [ ] `upload_checks_size_and_blake3`; a wrong hash or a short stream leaves no file.
-- [ ] `upload_requires_attach_files`; `download_requires_view_channel` of a message that
+- [x] `upload_checks_size_and_blake3`; a wrong hash or a short stream leaves no file.
+- [x] `upload_requires_attach_files`; `download_requires_view_channel` of a message that
       references the file, checked on every request.
-- [ ] `quota_refuses_with_too_large` before reading the body.
-- [ ] `unreferenced_file_is_erased` after the last message using it is deleted, and an
+- [x] `quota_refuses_with_too_large` before reading the body.
+- [x] `unreferenced_file_is_erased` after the last message using it is deleted, and an
       upload never sent in a message is erased after 24 hours.
-- [ ] `client_file_name_never_reaches_the_disk` (the server never gets one).
-- [ ] `transfer_is_paced`: a 4 MiB download with a 1 MiB/s limit takes 3.5 to 5 s (no fixed
+- [x] `client_file_name_never_reaches_the_disk` (the server never gets one).
+- [x] `transfer_is_paced`: a 4 MiB download with a 1 MiB/s limit takes 3.5 to 5 s (no fixed
       sleep, measured).
-- [ ] `concurrent_transfers_share_the_limit`: two downloads at once take as long together as
+- [x] `concurrent_transfers_share_the_limit`: two downloads at once take as long together as
       their total at the limit.
-- [ ] `voice_relay_unaffected_by_transfer` over loopback (relay p99 under 5 ms).
+- [x] `voice_relay_unaffected_by_transfer` over loopback (relay p99 under 5 ms).
 
 ## T3.8 Client: attachments and images
 

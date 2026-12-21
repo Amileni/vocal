@@ -9,11 +9,13 @@ mod config;
 pub mod db;
 mod devices;
 mod events;
+mod files;
 mod http;
 pub mod invites;
 pub mod limits;
 mod mls;
 mod net;
+mod pacing;
 pub mod perm;
 mod rate;
 mod relay;
@@ -64,6 +66,21 @@ pub struct LoginGate {
     pub release: tokio::sync::Notify,
 }
 
+/// How often uploads that no message uses are looked for.
+const SWEEP_PERIOD: Duration = Duration::from_secs(60 * 60);
+
+/// Erases, every [`SWEEP_PERIOD`], the uploads no message used within 24 hours.
+async fn sweep_files(files: Arc<files::FileStore>) {
+    let mut ticks = tokio::time::interval(SWEEP_PERIOD);
+    ticks.tick().await;
+    loop {
+        ticks.tick().await;
+        if let Err(error) = files.sweep(accounts::now_ms()).await {
+            tracing::warn!(%error, "cannot erase unused files");
+        }
+    }
+}
+
 /// How often the relay times are logged.
 const RELAY_LOG_PERIOD: Duration = Duration::from_secs(60);
 
@@ -80,6 +97,7 @@ pub struct ServerHandle {
     http_task: JoinHandle<()>,
     accept_task: JoinHandle<()>,
     log_task: JoinHandle<()>,
+    sweep_task: JoinHandle<()>,
 }
 
 /// Loads or creates the certificate, binds the QUIC endpoint and starts accepting connections.
@@ -116,6 +134,17 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
     );
 
     let sender = Arc::new(mls::ServerSender::load_or_create(&config.data_dir)?);
+    let files = Arc::new(
+        files::FileStore::open(
+            db.clone(),
+            &config.data_dir,
+            config.max_upload_mib,
+            config.storage_quota_gib,
+            config.max_transfer_mib_per_s,
+        )
+        .context("cannot prepare the files directory")?,
+    );
+    files.sweep(accounts::now_ms()).await?;
     let channel_list = db.call(|conn| channels::list(conn)).await?;
     let history_id = db.call(|conn| events::history_id(conn)).await?;
     let shared = Arc::new(session::Shared::new(
@@ -124,6 +153,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         channel_list,
         history_id,
         sender,
+        files.clone(),
         options,
     ));
     // Permissions may have changed while the server was stopped (`vocal-server channel`).
@@ -158,6 +188,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
 
     let accept_task = tokio::spawn(net::accept_loop(endpoint.clone(), shared.clone()));
     let log_task = tokio::spawn(relay::log_relay_times(shared.clone(), RELAY_LOG_PERIOD));
+    let sweep_task = tokio::spawn(sweep_files(files.clone()));
     Ok(ServerHandle {
         endpoint,
         local_addr,
@@ -170,6 +201,7 @@ pub async fn start(config: Config, options: ServerOptions) -> anyhow::Result<Ser
         http_task,
         accept_task,
         log_task,
+        sweep_task,
     })
 }
 
@@ -201,6 +233,19 @@ impl ServerHandle {
         self.fingerprint
     }
 
+    /// Tests only: erases the uploads no message used within 24 hours of `now_ms`, as the
+    /// hourly sweep does. Returns how many files went.
+    #[doc(hidden)]
+    pub async fn sweep_files(&self, now_ms: i64) -> usize {
+        match self.shared.files.sweep(now_ms).await {
+            Ok(count) => count,
+            Err(error) => {
+                tracing::warn!(%error, "cannot erase unused files");
+                0
+            }
+        }
+    }
+
     /// Relay counters, updated after each datagram; also lets callers wait for one to change.
     pub fn relay_counters(&self) -> watch::Receiver<RelayCounters> {
         self.shared.relay_stats.subscribe()
@@ -209,6 +254,7 @@ impl ServerHandle {
     /// Closes every connection and waits until the endpoint is idle.
     pub async fn shutdown(self) {
         self.log_task.abort();
+        self.sweep_task.abort();
         let _ = self.http_shutdown.send(());
         self.endpoint
             .close(session::CLOSE_SHUTDOWN, b"server shutting down");

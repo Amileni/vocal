@@ -239,6 +239,7 @@ async fn voice_keeps_working_while_a_catch_up_runs() {
                     mentions: Vec::new(),
                     mls_message: b"m".to_vec(),
                     ciphertext: i.to_be_bytes().to_vec(),
+                    file_ids: Vec::new(),
                 },
             )
             .await

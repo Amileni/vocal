@@ -24,7 +24,7 @@ mls_groups(channel_id PRIMARY KEY, group_id UNIQUE, epoch, group_info)
 mls_handshakes(id, channel_id, epoch, message, created_at)
 mls_public_state(group_id, key, value, PRIMARY KEY (group_id, key))
 key_backups(user_id, message_id, encrypted_key, PRIMARY KEY (user_id, message_id))
-files(id, blake3 UNIQUE, size, created_at)
+files(id, blake3 UNIQUE, size, channel_id, uploader_id, created_at)
 message_files(message_id, file_id, PRIMARY KEY (message_id, file_id))
 audit_log(id, actor_id, action, target, created_at)
 ```
@@ -50,7 +50,9 @@ Dates in Unix milliseconds. Phase 3 tables come from migrations 0002 (chat), 000
   `key_backups` rows go with their message, and an edit or a deletion removes them. Restoring a backup
   empties `mls_groups`, `mls_handshakes` and `mls_public_state` and writes a new `history_id`.
 - `files` hold encrypted bytes, named by their BLAKE3 in `data_dir/files/`; no file name or
-  type is stored.
+  type is stored. `channel_id` is where the file was uploaded: only messages of that channel
+  may refer to it. Uploads in progress are written to `data_dir/files/tmp/`, emptied at
+  start.
 
 The schema allows several groups per user from phase 2 on.
 

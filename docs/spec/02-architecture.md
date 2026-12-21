@@ -76,6 +76,7 @@ tls_key = ""
 download_url = ""                    # phase 2: releases page
 max_upload_mib = 25                  # phase 3
 storage_quota_gib = 10               # phase 3
+max_transfer_mib_per_s = 1           # phase 3: shared by every download, 0 = no limit
 web_dir = ""                         # phase 5: PWA files
 ```
 
