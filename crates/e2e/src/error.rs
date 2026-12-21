@@ -17,4 +17,14 @@ pub enum E2eError {
     Random,
     #[error("key derivation failed")]
     Derivation,
+    #[error("the local store cannot be read or written")]
+    Storage,
+    #[error("MLS: {0}")]
+    Mls(String),
+    #[error("no MLS group for this channel")]
+    UnknownGroup,
+    #[error("a member's device is not certified by its account's identity key")]
+    UncertifiedMember,
+    #[error("an identity change in this channel has not been accepted yet")]
+    IdentityChangePending,
 }

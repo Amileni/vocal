@@ -12,6 +12,11 @@ ignore = [
     # build with the pinned stable toolchain, so the serial or AVX2 backend is used.
     # Decision of 2026-12-20 (T3.3); drop once openmls moves to curve25519-dalek 5.
     { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend only, never enabled on stable Rust" },
+    # crypto-bigint 0.5.5 (through elliptic-curve 0.13, for P-256, P-384 and secp256k1 in
+    # openmls_rust_crypto 0.6 and hpke-rs-rust-crypto 0.7): no fixed 0.5 release. vocal uses
+    # only MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519, so no secret goes through these
+    # curves. Decision of 2026-12-20 (T3.4); drop once openmls moves to elliptic-curve 0.14.
+    { id = "RUSTSEC-2026-0387", reason = "NIST and secp256k1 curves only, never used by vocal's ciphersuite" },
 ]
 
 [licenses]
