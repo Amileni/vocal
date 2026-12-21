@@ -8,6 +8,8 @@ import { MemberMenu } from "./components/MemberMenu";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { initialState, reduce } from "./state";
+import { applyTheme } from "./theme/apply";
+import { loadSavedTheme } from "./theme/model";
 
 export function App() {
   const [state, dispatch] = useReducer(reduce, initialState);
@@ -17,6 +19,18 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
+  const [themeNotice, setThemeNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.getSettings().then(
+      (settings) => {
+        const { theme, notice } = loadSavedTheme(settings.theme);
+        applyTheme(theme);
+        setThemeNotice(notice);
+      },
+      () => {},
+    );
+  }, []);
 
   useEffect(() => {
     const unlisten = api.onEvent((event) => {
@@ -53,6 +67,7 @@ export function App() {
     return (
       <main className="login-page">
         <UpdateBanner />
+        {themeNotice && <p className="notice">{themeNotice}</p>}
         <Login notice={state.notice} onConnected={() => setConnected(true)} />
         <button className="link" onClick={() => setShowAbout(true)}>
           About vocal
@@ -98,6 +113,7 @@ export function App() {
         </button>
       </header>
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
+      {themeNotice && <p className="notice">{themeNotice}</p>}
       <ChannelTree
         state={state}
         onJoin={(id) => run(api.join(id))}

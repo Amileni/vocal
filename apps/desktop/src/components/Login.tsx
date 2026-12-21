@@ -120,7 +120,7 @@ export function Login({ notice, onConnected }: Props) {
         </p>
       )}
       {(error ?? notice) && <p className="notice">{error ?? notice}</p>}
-      <button type="submit" disabled={busy}>
+      <button type="submit" className="primary" disabled={busy}>
         {busy ? "Connecting…" : "Connect"}
       </button>
     </form>

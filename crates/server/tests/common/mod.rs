@@ -235,6 +235,15 @@ impl Control {
         .await;
     }
 
+    /// Sends `Hello` and returns `HelloOk`.
+    pub async fn hello_ok(&mut self) -> pb::HelloOk {
+        self.hello(PROTOCOL_VERSION).await;
+        match self.recv().await.and_then(|m| m.body) {
+            Some(server_message::Body::HelloOk(ok)) => ok,
+            other => panic!("expected HelloOk, got {other:?}"),
+        }
+    }
+
     /// `Hello` then a password authentication; returns the reply to the authentication.
     pub async fn hello_and_login(&mut self, username: &str, password: &str) -> pb::ServerMessage {
         self.hello(PROTOCOL_VERSION).await;

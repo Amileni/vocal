@@ -94,6 +94,8 @@ export type Settings = {
   /** Start hidden in the notification area, signed in, when Windows starts. */
   startWithWindows: boolean;
   backgroundNoticeShown: boolean;
+  /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
+  theme?: unknown;
   /** Keys from newer versions, kept as they are. */
   [unknown: string]: unknown;
 };

@@ -1,6 +1,8 @@
 //! One connection: control stream, `Hello`, authentication by password or token, then the
 //! session.
 
+mod chat;
+
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,10 +20,13 @@ use crate::ServerOptions;
 use crate::accounts::{self, SessionUser};
 use crate::auth::{self, PasswordPolicy, TOKEN_LEN};
 use crate::channels::{self, Access, Channel};
+use crate::chat::ChatStore;
 use crate::db::{Db, DbError};
+use crate::events;
 use crate::invites;
 use crate::limits::LoginLimiter;
 use crate::perm;
+use crate::rate::{MAX_CONTROL_PER_SECOND, RateWindow};
 use crate::relay::{self, RelayStats};
 use crate::router::Router;
 
@@ -61,6 +66,12 @@ pub(crate) struct Shared {
     limiter: Mutex<LoginLimiter>,
     options: ServerOptions,
     state: Mutex<State>,
+    chat: ChatStore,
+    /// Sent in `HelloOk` (decision D12 of the phase 3 plan).
+    history_id: Vec<u8>,
+    /// Held from a chat change in the database until its event is queued for every viewer,
+    /// so that each session receives events in `seq` order.
+    chat_order: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -86,6 +97,9 @@ struct Member {
     token_hash: [u8; 32],
     /// What the user may do, resolved at login and by `reload_permissions`.
     access: Access,
+    /// Set by the first `Sync` that returns `has_more = false`; live chat events go only to
+    /// sessions that have caught up, so that none arrives ahead of a batch.
+    live: bool,
 }
 
 impl State {
@@ -192,9 +206,13 @@ impl Shared {
         db: Db,
         base_url: String,
         channels: Vec<Channel>,
+        history_id: Vec<u8>,
         options: ServerOptions,
     ) -> Self {
         Self {
+            chat: ChatStore::new(db.clone()),
+            history_id,
+            chat_order: tokio::sync::Mutex::new(()),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             relay_stats: RelayStats::new(),
             db,
@@ -246,6 +264,7 @@ impl Shared {
             outbound,
             token_hash,
             access,
+            live: false,
         };
         state.broadcast(state.voice_state(id, &member, true), None);
         state.members.insert(id, member);
@@ -265,12 +284,17 @@ impl Shared {
         (state.generation, state.channels.clone())
     }
 
-    /// Reads a user's permissions; returns them with the generation they belong to.
+    /// Reads a user's permissions and records the channels the user can see; returns them
+    /// with the generation they belong to.
     async fn read_access(&self, user_id: u64) -> Result<(u64, Access), DbError> {
         let (generation, channel_list) = self.channels_snapshot();
         let access = self
             .db
-            .call(move |conn| channels::access(conn, user_id, &channel_list))
+            .call(move |conn| {
+                let access = channels::access(conn, user_id, &channel_list)?;
+                events::update_membership(conn, user_id, &access.visible())?;
+                Ok(access)
+            })
             .await?;
         Ok((generation, access))
     }
@@ -313,7 +337,9 @@ impl Shared {
                     let update = if channels::session_ended(conn, &token_hash, now)? {
                         None
                     } else {
-                        Some(channels::access(conn, user_id, &list)?)
+                        let access = channels::access(conn, user_id, &list)?;
+                        events::update_membership(conn, user_id, &access.visible())?;
+                        Some(access)
                     };
                     updates.push((id, update));
                 }
@@ -527,8 +553,7 @@ async fn authenticate(
             Out::HelloOk(pb::HelloOk {
                 protocol_version: PROTOCOL_VERSION,
                 server_version: env!("CARGO_PKG_VERSION").to_owned(),
-                // Filled from the database by the chat tasks (T3.2, decision D12).
-                history_id: Vec::new(),
+                history_id: shared.history_id.clone(),
             }),
         )
         .await?;
@@ -776,6 +801,8 @@ async fn serve(
     shared: &Shared,
     outbound: &mut mpsc::Receiver<pb::ServerMessage>,
 ) -> Result<(), Fail> {
+    let mut rate = RateWindow::with_max(MAX_CONTROL_PER_SECOND);
+    let mut typing = chat::TypingLimit::default();
     loop {
         tokio::select! {
             stream = conn.accept_bi() => {
@@ -789,6 +816,14 @@ async fn serve(
                 let Some(msg) = msg? else {
                     return Ok(());
                 };
+                if !rate.allow(std::time::Instant::now()) {
+                    // Typing gets no reply, even a refusal.
+                    if !matches!(msg.body, Some(In::Typing(_))) {
+                        let reply = error_body(pb::ErrorCode::RateLimited, "too many messages");
+                        control.send(msg.request_id, reply).await?;
+                    }
+                    continue;
+                }
                 if let Some(In::Logout(_)) = msg.body {
                     logout(control, msg.request_id, session, shared).await?;
                     return Ok(());
@@ -798,8 +833,15 @@ async fn serve(
                     control.send(msg.request_id, reply).await?;
                     continue;
                 }
-                let reply = handle(msg.body, session, shared);
-                control.send(msg.request_id, reply).await?;
+                let reply = match msg.body {
+                    Some(body) if chat::is_chat(&body) => {
+                        chat::respond(body, msg.request_id, session, shared, &mut typing).await
+                    }
+                    body => Some(handle(body, session, shared)),
+                };
+                if let Some(reply) = reply {
+                    control.send(msg.request_id, reply).await?;
+                }
             }
         }
     }
