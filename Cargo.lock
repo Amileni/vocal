@@ -7170,7 +7170,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vocal-audio"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "aec3",
  "cpal",
@@ -7188,7 +7188,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-cli"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -7205,7 +7205,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-client-core"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "aws-lc-rs",
  "blake3",
@@ -7230,7 +7230,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-desktop"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "device_query",
  "getrandom 0.4.4",
@@ -7262,7 +7262,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-e2e"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -7292,7 +7292,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-protocol"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "prost",
  "prost-build",
@@ -7303,7 +7303,7 @@ dependencies = [
 
 [[package]]
 name = "vocal-server"
-version = "0.2.0"
+version = "0.3.0-rc.1"
 dependencies = [
  "anyhow",
  "argon2",
