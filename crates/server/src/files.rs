@@ -23,6 +23,8 @@ pub const UNREFERENCED_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const MAX_FILES_PER_MESSAGE: usize = 20;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
+/// Directory of the files in `data_dir`.
+pub(crate) const FILES_DIR: &str = "files";
 const TEMP_DIR: &str = "tmp";
 
 #[derive(Debug, thiserror::Error)]
@@ -108,7 +110,7 @@ impl FileStore {
         quota_gib: u64,
         transfer_mib_per_s: u64,
     ) -> std::io::Result<Self> {
-        let dir = data_dir.join("files");
+        let dir = data_dir.join(FILES_DIR);
         let temp = dir.join(TEMP_DIR);
         if temp.exists() {
             std::fs::remove_dir_all(&temp)?;

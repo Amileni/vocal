@@ -51,6 +51,16 @@ impl std::fmt::Debug for Db {
     }
 }
 
+/// Applies every missing migration to a connection opened outside [`Db`] (restore).
+pub(crate) fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+    migrations::apply(conn)
+}
+
+/// The schema version of a database, read without writing anything.
+pub(crate) fn schema_version(conn: &Connection) -> Result<u32, DbError> {
+    migrations::version(conn)
+}
+
 impl Db {
     /// Opens or creates the database, refuses a newer schema without writing to the file,
     /// then turns on WAL and foreign keys and applies the missing migrations.

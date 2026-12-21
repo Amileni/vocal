@@ -16,6 +16,8 @@ usage: vocal-server [--config <path>]                 run the server (default: c
        vocal-server [--config <path>] channel add <name> [--parent <id>] [--profile <profile>]
        vocal-server [--config <path>] channel rename <id> <name>
        vocal-server [--config <path>] channel remove <id>
+       vocal-server [--config <path>] backup <dir>      while the server runs or not
+       vocal-server [--config <path>] restore <dir>     with the server stopped
 profiles: voice (default), low-latency, eco, music, lossy
 channel commands need the server stopped";
 
@@ -26,6 +28,8 @@ enum Action {
     Done,
     Serve(PathBuf),
     Channel(PathBuf, ChannelCommand),
+    Backup(PathBuf, PathBuf),
+    Restore(PathBuf, PathBuf),
 }
 
 #[tokio::main]
@@ -44,6 +48,27 @@ async fn main() -> anyhow::Result<()> {
             if !text.ends_with('\n') {
                 println!();
             }
+            Ok(())
+        }
+        Action::Backup(config_path, dir) => {
+            let config = Config::load(&config_path)?;
+            let manifest = vocal_server::backup::backup(&config.data_dir, &dir)?;
+            println!(
+                "backed up into {}: schema {}, {} file(s)",
+                dir.display(),
+                manifest.schema_version,
+                manifest.files
+            );
+            Ok(())
+        }
+        Action::Restore(config_path, dir) => {
+            let config = Config::load(&config_path)?;
+            let manifest = vocal_server::backup::restore(&config.data_dir, &dir)?;
+            println!(
+                "restored (schema {}, {} file(s)); clients start new encryption groups and \
+                 read older messages through their key backups",
+                manifest.schema_version, manifest.files
+            );
             Ok(())
         }
         Action::Serve(config_path) => {
@@ -84,6 +109,17 @@ fn parse_args(args: Vec<OsString>) -> anyhow::Result<Action> {
             "channel" => {
                 let command = parse_channel(words.collect())?;
                 return Ok(Action::Channel(config, command));
+            }
+            "backup" | "restore" => {
+                let (Some(dir), None) = (words.next(), words.next()) else {
+                    bail!("{word} takes one directory\n{USAGE}");
+                };
+                let dir = PathBuf::from(dir);
+                return Ok(if word == "backup" {
+                    Action::Backup(config, dir)
+                } else {
+                    Action::Restore(config, dir)
+                });
             }
             _ => bail!("unexpected argument {word:?}\n{USAGE}"),
         }
@@ -173,6 +209,20 @@ mod tests {
             parse(&["--config", "a.toml"]).unwrap(),
             Action::Serve("a.toml".into())
         );
+    }
+
+    #[test]
+    fn backup_commands_parse() {
+        assert_eq!(
+            parse(&["--config", "a.toml", "backup", "/srv/b"]).unwrap(),
+            Action::Backup("a.toml".into(), "/srv/b".into())
+        );
+        assert_eq!(
+            parse(&["restore", "b"]).unwrap(),
+            Action::Restore("config.toml".into(), "b".into())
+        );
+        assert!(parse(&["backup"]).is_err());
+        assert!(parse(&["restore", "a", "b"]).is_err());
     }
 
     #[test]
