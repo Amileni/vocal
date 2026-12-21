@@ -178,9 +178,25 @@ async fn identity_change_is_shown_and_must_be_accepted() {
     let mut bob = Chatter::join(&server, "bob", stores.path()).await;
     let hello = bob.say("hello").await;
     alice.hears(hello, "hello").await;
+    let bob_id = bob.user_id;
+    // Both see the same safety code for Bob, and Alice has nothing to accept.
+    let code = bob.client.safety_code(bob_id).await.unwrap().unwrap();
+    assert_eq!(code.split(' ').count(), 12);
+    assert_eq!(
+        alice.client.safety_code(bob_id).await.unwrap(),
+        Some(code.clone())
+    );
+    assert_eq!(alice.client.safety_code(999).await.unwrap(), None);
+    assert!(
+        alice
+            .client
+            .pending_identity_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
 
     // Bob lost his phrase: a reset revokes his other devices and warns everyone.
-    let bob_id = bob.user_id;
     bob.phrase = Some(bob.client.reset_identity().await.unwrap());
     wait_event(
         &mut alice.events,
@@ -204,7 +220,26 @@ async fn identity_change_is_shown_and_must_be_accepted() {
         ),
         "{refused:?}"
     );
+    // The new code is shown to compare before accepting.
+    assert_eq!(
+        alice.client.pending_identity_changes().await.unwrap(),
+        [bob_id]
+    );
+    let new_code = alice.client.safety_code(bob_id).await.unwrap().unwrap();
+    assert_ne!(new_code, code);
+    assert_eq!(
+        bob.client.safety_code(bob_id).await.unwrap(),
+        Some(new_code)
+    );
     alice.client.accept_identity_change(bob_id).await.unwrap();
+    assert!(
+        alice
+            .client
+            .pending_identity_changes()
+            .await
+            .unwrap()
+            .is_empty()
+    );
     let again = alice.say("still there?").await;
     bob.hears(again, "still there?").await;
     let back = bob.say("yes, new identity").await;
