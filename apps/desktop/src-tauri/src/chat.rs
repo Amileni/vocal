@@ -599,7 +599,7 @@ impl ChatShared {
 fn attachment_view(index: usize, a: &pb::ContentAttachment) -> AttachmentView {
     AttachmentView {
         index,
-        name: a.name.clone(),
+        name: display_file_name(&a.name),
         mime: a.mime.clone(),
         size: a.size,
         width: a.width,
@@ -620,13 +620,27 @@ pub fn is_hex_color(value: &str) -> bool {
     value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Unicode controls that reorder text: they can make `invoice\u{202E}fdp.exe` look like a PDF.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A received file name as the interface shows it: without bidirectional controls.
+pub fn display_file_name(name: &str) -> String {
+    name.chars().filter(|&c| !is_bidi_control(c)).collect()
+}
+
 /// A file name that is safe to create in a folder: the last component only, without
 /// characters Windows refuses, never a reserved device name, never empty.
 pub fn safe_file_name(name: &str) -> String {
     let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = last
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        .filter(|&c| {
+            !c.is_control()
+                && !is_bidi_control(c)
+                && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+        })
         .take(MAX_FILE_NAME)
         .collect();
     let cleaned = cleaned.trim_matches(|c: char| c == '.' || c.is_whitespace());
@@ -672,6 +686,8 @@ pub fn save_new_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<Pa
         {
             Ok(mut file) => {
                 file.write_all(bytes)?;
+                drop(file);
+                mark_downloaded(&candidate);
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -679,6 +695,25 @@ pub fn save_new_file(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<Pa
         }
     }
     Err(std::io::Error::other("too many files with this name"))
+}
+
+/// Content of the Mark of the Web: the file came from the Internet zone, so Windows warns
+/// (SmartScreen, Office's Protected View) before it is run or opened.
+pub const ZONE_IDENTIFIER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+/// Tags a saved file as downloaded, as browsers do. Ignored where the file system has no
+/// alternate streams (FAT) and on other systems.
+fn mark_downloaded(path: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Err(error) = std::fs::write(&stream, ZONE_IDENTIFIER) {
+            tracing::info!(%error, "cannot mark the saved file as downloaded");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
 }
 
 /// Decodes the `%XX` escapes of `encodeURIComponent`.
@@ -743,7 +778,13 @@ mod tests {
         assert_eq!(safe_file_name("con.txt"), "_con.txt");
         assert_eq!(safe_file_name("COM1"), "_COM1");
         assert_eq!(safe_file_name("COMPUTER.txt"), "COMPUTER.txt");
-        assert_eq!(safe_file_name("x\u{202e}y\n.txt"), "x\u{202e}y.txt");
+        assert_eq!(safe_file_name("x\u{202e}y\n.txt"), "xy.txt");
+        // Shown as "invoiceexe.pdf" with the right-to-left override.
+        assert_eq!(safe_file_name("invoice\u{202E}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(
+            display_file_name("a\u{200E}\u{200F}\u{202A}\u{2066}\u{2069}b.txt"),
+            "ab.txt"
+        );
         assert_eq!(safe_file_name(&"a".repeat(300)).len(), MAX_FILE_NAME);
     }
 
@@ -759,6 +800,16 @@ mod tests {
         assert_eq!(fourth, dir.path().join("noext (1)"));
         assert_eq!(std::fs::read(first).unwrap(), b"1");
         assert_eq!(std::fs::read(third).unwrap(), b"3");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_files_carry_the_mark_of_the_web() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_new_file(dir.path(), "tool.exe", b"MZ").unwrap();
+        let mut stream = saved.into_os_string();
+        stream.push(":Zone.Identifier");
+        assert_eq!(std::fs::read_to_string(stream).unwrap(), ZONE_IDENTIFIER);
     }
 
     #[test]
