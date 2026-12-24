@@ -99,6 +99,8 @@ pub struct ChannelView {
     pub name: String,
     pub position: u32,
     pub profile: String,
+    /// Voice bitrate; 0 = the profile's own.
+    pub bitrate_kbps: u32,
     pub can_send: bool,
     pub can_attach: bool,
     /// May delete others' messages.
@@ -162,6 +164,7 @@ impl From<&pb::Channel> for ChannelView {
             name: c.name.clone(),
             position: c.position,
             profile: profile_name(c.profile()).to_owned(),
+            bitrate_kbps: c.bitrate_kbps,
             can_send: c.my_permissions & perm::SEND_MESSAGES != 0,
             can_attach: c.my_permissions & perm::ATTACH_FILES != 0,
             can_manage_messages: c.my_permissions & perm::MANAGE_MESSAGES != 0,
@@ -699,11 +702,11 @@ impl Core {
     pub async fn join(&self, channel_id: u64) -> Result<(), CommandError> {
         let live = self.live.lock().await;
         let live = live.as_ref().ok_or(CommandError::NotConnected)?;
-        let profile = lock(&live.shared.channels)
+        let (profile, bitrate_kbps) = lock(&live.shared.channels)
             .iter()
             .find(|c| c.id == channel_id)
-            .map(pb::Channel::profile)
-            .unwrap_or(AudioProfile::Voice);
+            .map(|c| (c.profile(), c.bitrate_kbps))
+            .unwrap_or((AudioProfile::Voice, 0));
         live.client.join(channel_id).await?;
         stop_pipeline(&live.shared);
         *lock(&live.shared.joined) = Some(channel_id);
@@ -719,6 +722,7 @@ impl Core {
             &live.client,
             PipelineOptions {
                 profile,
+                bitrate_kbps,
                 capture: devices.capture,
                 playback: devices.playback,
                 processing: settings.processing_settings(),
@@ -789,24 +793,34 @@ impl Core {
         parent_id: u64,
         name: &str,
         profile: &str,
+        bitrate_kbps: u32,
     ) -> Result<(), CommandError> {
         let profile = parse_profile(profile)?;
         let live = self.live.lock().await;
         let live = live.as_ref().ok_or(CommandError::NotConnected)?;
-        channel_change(live.client.create_channel(parent_id, name, profile).await)
+        channel_change(
+            live.client
+                .create_channel(parent_id, name, profile, bitrate_kbps)
+                .await,
+        )
     }
 
-    /// Replaces a channel's name and profile.
+    /// Replaces a channel's name, profile and bitrate.
     pub async fn update_channel(
         &self,
         channel_id: u64,
         name: &str,
         profile: &str,
+        bitrate_kbps: u32,
     ) -> Result<(), CommandError> {
         let profile = parse_profile(profile)?;
         let live = self.live.lock().await;
         let live = live.as_ref().ok_or(CommandError::NotConnected)?;
-        channel_change(live.client.update_channel(channel_id, name, profile).await)
+        channel_change(
+            live.client
+                .update_channel(channel_id, name, profile, bitrate_kbps)
+                .await,
+        )
     }
 
     /// Deletes a channel with its sub-channels, messages and files.
@@ -1236,6 +1250,20 @@ impl Forward {
     }
 }
 
+/// The bitrate of the channel this session is in, if it changed during the call.
+fn follow_bitrate(shared: &LiveShared, session_id: Option<u32>, state: &pb::ServerState) {
+    let here = state
+        .members
+        .iter()
+        .find(|m| Some(m.session_id) == session_id)
+        .map_or(0, |m| m.channel_id);
+    if let Some(channel) = state.channels.iter().find(|c| c.id == here)
+        && let Some(pipeline) = lock(&shared.pipeline).as_ref()
+    {
+        pipeline.set_bitrate(channel.bitrate_kbps);
+    }
+}
+
 /// Gives voice to the pipeline and turns the rest into interface events.
 async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
     let session_id = || f.client.upgrade().and_then(|c| c.session_id());
@@ -1260,6 +1288,7 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                     // The voice channel was deleted, or hidden from the user.
                     stop_pipeline(&f.shared);
                 }
+                follow_bitrate(&f.shared, session_id(), &state);
                 if let Some(user_id) = f.client.upgrade().and_then(|c| c.user_id()) {
                     f.chat.set_user(user_id);
                 }

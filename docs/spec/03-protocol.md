@@ -217,9 +217,10 @@ group position; `color` is `#rrggbb` or empty.
 
 ## Channel administration
 
-`CreateChannel { parent_id, name, profile }`, `UpdateChannel { channel_id, name, profile }`
-(replaces both settings) and `DeleteChannel { channel_id }` need `MANAGE_CHANNELS` and reply
-`Ok`, `FORBIDDEN`, `NOT_FOUND` (unknown channel or parent) or `BAD_REQUEST` (name or profile).
+`CreateChannel { parent_id, name, profile, bitrate_kbps }`,
+`UpdateChannel { channel_id, name, profile, bitrate_kbps }` (replaces every setting) and `DeleteChannel { channel_id }` need `MANAGE_CHANNELS` and reply
+`Ok`, `FORBIDDEN`, `NOT_FOUND` (unknown channel or parent) or `BAD_REQUEST` (name, profile or
+bitrate).
 Every session then gets a new `ServerState` on the same connection: clients keep the chat they
 have loaded and drop the channels that are gone. Deleting a channel deletes its sub-channels,
 messages, events and encrypted group; members in voice there leave it, and the bytes of its

@@ -8,7 +8,7 @@ sessions(token_hash PRIMARY KEY, user_id, device_name, created_at, last_used_at,
 invites(token_hash PRIMARY KEY, created_by, group_id, expires_at, used_by, used_at)
 groups(id, name UNIQUE, color, icon, position, permissions INTEGER, builtin)
 user_groups(user_id, group_id, PRIMARY KEY (user_id, group_id))
-channels(id, parent_id, name, position, profile)
+channels(id, parent_id, name, position, profile, bitrate_kbps)
 channel_overrides(channel_id, group_id, allow INTEGER, deny INTEGER,
                   PRIMARY KEY (channel_id, group_id))
 server_meta(key PRIMARY KEY, value)                -- phase 3: history_id

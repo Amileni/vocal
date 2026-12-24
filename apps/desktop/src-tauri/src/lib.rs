@@ -129,8 +129,10 @@ async fn create_channel(
     parent_id: u64,
     name: String,
     profile: String,
+    bitrate_kbps: u32,
 ) -> Result<(), CommandError> {
-    core.create_channel(parent_id, &name, &profile).await
+    core.create_channel(parent_id, &name, &profile, bitrate_kbps)
+        .await
 }
 
 #[tauri::command]
@@ -139,8 +141,10 @@ async fn update_channel(
     channel_id: u64,
     name: String,
     profile: String,
+    bitrate_kbps: u32,
 ) -> Result<(), CommandError> {
-    core.update_channel(channel_id, &name, &profile).await
+    core.update_channel(channel_id, &name, &profile, bitrate_kbps)
+        .await
 }
 
 #[tauri::command]

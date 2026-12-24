@@ -39,6 +39,8 @@ function ChannelForm({ task, onClose }: { task: Exclude<ChannelTask, { kind: "de
   const current = task.kind === "edit" ? task.channel : null;
   const [name, setName] = useState(current?.name ?? "");
   const [profile, setProfile] = useState(current?.profile ?? "voice");
+  /** Empty: the profile's own. */
+  const [bitrate, setBitrate] = useState(current?.bitrateKbps ? String(current.bitrateKbps) : "");
   const { busy, error, run } = useChange(onClose);
   const parent = task.kind === "create" ? task.parent : null;
   const title = current ? "Edit channel" : parent ? `New channel in ${parent.name}` : "New channel";
@@ -50,8 +52,8 @@ function ChannelForm({ task, onClose }: { task: Exclude<ChannelTask, { kind: "de
           e.preventDefault();
           run(
             current
-              ? api.updateChannel(current.id, name.trim(), profile)
-              : api.createChannel(parent?.id ?? 0, name.trim(), profile),
+              ? api.updateChannel(current.id, name.trim(), profile, Number(bitrate))
+              : api.createChannel(parent?.id ?? 0, name.trim(), profile, Number(bitrate)),
           );
         }}
       >
@@ -68,6 +70,17 @@ function ChannelForm({ task, onClose }: { task: Exclude<ChannelTask, { kind: "de
               </option>
             ))}
           </select>
+        </label>
+        <label>
+          Bitrate in kb/s (16 to 384; empty: the profile&apos;s own)
+          <input
+            type="number"
+            min={16}
+            max={384}
+            placeholder="Profile's own"
+            value={bitrate}
+            onChange={(e) => setBitrate(e.target.value)}
+          />
         </label>
         {error && <p className="notice">{error}</p>}
         <div className="dialog-actions">

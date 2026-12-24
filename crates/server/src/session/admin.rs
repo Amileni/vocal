@@ -57,7 +57,7 @@ pub(super) async fn respond(body: In, session: u32, shared: &Shared) -> Out {
         Refusal::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
         Refusal::UnknownProfile => error_body(pb::ErrorCode::BadRequest, "unknown audio profile"),
         Refusal::Channel(ChannelError::Db(error)) => internal(&error),
-        Refusal::Channel(error @ ChannelError::InvalidName) => {
+        Refusal::Channel(error @ (ChannelError::InvalidName | ChannelError::InvalidBitrate)) => {
             error_body(pb::ErrorCode::BadRequest, &error.to_string())
         }
         Refusal::Channel(ChannelError::NotFound(_)) => {
@@ -78,9 +78,21 @@ fn change(conn: &Connection, user_id: u64, body: &In) -> Result<(), Refusal> {
     let profile = |value| pb::AudioProfile::try_from(value).map_err(|_| Refusal::UnknownProfile);
     match body {
         In::CreateChannel(c) => {
-            channels::add(conn, &c.name, c.parent_id, profile(c.profile)?)?;
+            channels::add(
+                conn,
+                &c.name,
+                c.parent_id,
+                profile(c.profile)?,
+                c.bitrate_kbps,
+            )?;
         }
-        In::UpdateChannel(c) => channels::update(conn, c.channel_id, &c.name, profile(c.profile)?)?,
+        In::UpdateChannel(c) => channels::update(
+            conn,
+            c.channel_id,
+            &c.name,
+            profile(c.profile)?,
+            c.bitrate_kbps,
+        )?,
         In::DeleteChannel(c) => channels::remove(conn, c.channel_id)?,
         _ => {}
     }

@@ -92,6 +92,7 @@ describe("message list", () => {
       name: "Lobby",
       position: 0,
       profile: "voice",
+      bitrateKbps: 0,
       canSend: true,
       canAttach: true,
       canManageMessages: false,

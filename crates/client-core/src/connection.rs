@@ -747,11 +747,13 @@ impl Client {
         parent_id: u64,
         name: &str,
         profile: pb::AudioProfile,
+        bitrate_kbps: u32,
     ) -> Result<(), ClientError> {
         let request = Out::CreateChannel(pb::CreateChannel {
             parent_id,
             name: name.to_owned(),
             profile: profile.into(),
+            bitrate_kbps,
         });
         expect_ok(self.live()?.request(request).await?)
     }
@@ -762,11 +764,13 @@ impl Client {
         channel_id: u64,
         name: &str,
         profile: pb::AudioProfile,
+        bitrate_kbps: u32,
     ) -> Result<(), ClientError> {
         let request = Out::UpdateChannel(pb::UpdateChannel {
             channel_id,
             name: name.to_owned(),
             profile: profile.into(),
+            bitrate_kbps,
         });
         expect_ok(self.live()?.request(request).await?)
     }

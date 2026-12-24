@@ -174,6 +174,7 @@ impl State {
                 position: c.position,
                 profile: c.profile.into(),
                 my_permissions: viewer.access.in_channel(c.id),
+                bitrate_kbps: c.bitrate_kbps,
             })
             .collect();
         let members = self

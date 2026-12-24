@@ -4,17 +4,23 @@ use opusic_c::{Application, Bitrate, Channels, InbandFec, SampleRate};
 use vocal_protocol::MAX_VOICE_PAYLOAD;
 
 use crate::AudioError;
-use crate::profile::{AudioProfile, OpusApplication, settings};
+use crate::profile::{AudioProfile, OpusApplication, bitrate, settings};
 
 /// Encodes frames of one profile.
 pub struct Encoder {
     inner: opusic_c::Encoder,
+    profile: AudioProfile,
     frame_len: usize,
 }
 
 impl Encoder {
     /// An encoder configured as in the profile table.
     pub fn new(profile: AudioProfile) -> Result<Self, AudioError> {
+        Self::with_bitrate(profile, 0)
+    }
+
+    /// Like [`Encoder::new`], at the channel's bitrate (`0`: the profile's own).
+    pub fn with_bitrate(profile: AudioProfile, kbps: u32) -> Result<Self, AudioError> {
         let s = settings(profile);
         let application = match s.application {
             OpusApplication::Voip => Application::Voip,
@@ -23,7 +29,7 @@ impl Encoder {
         };
         let mut inner =
             opusic_c::Encoder::new(opus_channels(s.channels)?, SampleRate::Hz48000, application)?;
-        inner.set_bitrate(Bitrate::Value(s.bitrate))?;
+        inner.set_bitrate(Bitrate::Value(bitrate(profile, kbps)))?;
         inner.set_vbr(s.vbr)?;
         inner.set_complexity(s.complexity)?;
         match s.fec_loss_percent {
@@ -35,8 +41,16 @@ impl Encoder {
         }
         Ok(Self {
             inner,
+            profile,
             frame_len: s.frame_samples * usize::from(s.channels),
         })
+    }
+
+    /// Changes the bitrate from the next frame on (`0`: the profile's own). No allocation.
+    pub fn set_bitrate(&mut self, kbps: u32) -> Result<(), AudioError> {
+        self.inner
+            .set_bitrate(Bitrate::Value(bitrate(self.profile, kbps)))?;
+        Ok(())
     }
 
     /// Encodes exactly one frame (interleaved) into `out`, replacing its content. The packet
@@ -108,6 +122,22 @@ mod tests {
     use opusic_c::{Application, Bitrate, InbandFec};
 
     use super::*;
+
+    #[test]
+    fn bitrate_follows_the_channel() {
+        let of = |e: &mut Encoder| e.inner.get_bitrate().unwrap();
+        let mut encoder = Encoder::with_bitrate(AudioProfile::Voice, 0).unwrap();
+        assert_eq!(of(&mut encoder), Bitrate::Value(96_000), "0: the profile's");
+        encoder.set_bitrate(160).unwrap();
+        assert_eq!(of(&mut encoder), Bitrate::Value(160_000));
+        encoder.set_bitrate(0).unwrap();
+        assert_eq!(of(&mut encoder), Bitrate::Value(96_000));
+        // Out of range (a newer server): the nearest limit.
+        encoder.set_bitrate(1).unwrap();
+        assert_eq!(of(&mut encoder), Bitrate::Value(16_000));
+        encoder.set_bitrate(u32::MAX).unwrap();
+        assert_eq!(of(&mut encoder), Bitrate::Value(384_000));
+    }
 
     /// Reads the settings back from libopus.
     #[test]

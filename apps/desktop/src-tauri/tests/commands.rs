@@ -621,7 +621,7 @@ async fn channels_are_managed_with_the_permission_only() {
         .await
         .unwrap();
     assert!(matches!(
-        alice.core.create_channel(0, "Games", "voice").await,
+        alice.core.create_channel(0, "Games", "voice", 0).await,
         Err(CommandError::Failed(_))
     ));
 
@@ -642,17 +642,21 @@ async fn channels_are_managed_with_the_permission_only() {
     assert!(can_manage_channels);
     assert!(new_connection);
     assert!(matches!(
-        admin.core.update_channel(1, "Lobby", "loud").await,
+        admin.core.update_channel(1, "Lobby", "loud", 0).await,
         Err(CommandError::Invalid(_))
     ));
     assert!(matches!(
-        admin.core.update_channel(1, " ", "voice").await,
+        admin.core.update_channel(1, " ", "voice", 0).await,
         Err(CommandError::Invalid(_))
     ));
-    admin.core.update_channel(1, "Hall", "eco").await.unwrap();
+    admin
+        .core
+        .update_channel(1, "Hall", "eco", 24)
+        .await
+        .unwrap();
     wait(&mut alice, |e| {
         matches!(e, UiEvent::State { channels, .. }
-            if channels.iter().any(|c| c.id == 1 && c.name == "Hall" && c.profile == "eco"))
+            if channels.iter().any(|c| c.id == 1 && c.name == "Hall" && c.profile == "eco" && c.bitrate_kbps == 24))
     })
     .await;
     alice.core.disconnect().await;

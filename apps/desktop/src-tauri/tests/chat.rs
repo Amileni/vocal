@@ -677,7 +677,7 @@ async fn the_chat_goes_on_when_channels_change() {
 
     admin
         .core
-        .create_channel(0, "Games", "lowLatency")
+        .create_channel(0, "Games", "lowLatency", 0)
         .await
         .unwrap();
     let event = wait(

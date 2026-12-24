@@ -106,7 +106,7 @@ hides the banner until the next start. Uninstall from Windows Settings > Apps; s
 
 The server starts with three channels: "Lobby", "Low latency" and "Music". An administrator
 changes them in the application, with a right-click on a channel or beside the list: new
-channel, new sub-channel, edit (name and audio profile), delete.
+channel, new sub-channel, edit (name, audio profile and bitrate), delete.
 
 The command line does the same **with the server stopped** (the commands refuse to run while a
 server uses the same `data_dir`):
@@ -115,12 +115,14 @@ server uses the same `data_dir`):
 sudo -u vocal vocal-server --config /etc/vocal/config.toml channel list
 sudo -u vocal vocal-server --config /etc/vocal/config.toml channel add "Games" --parent 1 --profile low-latency
 sudo -u vocal vocal-server --config /etc/vocal/config.toml channel rename 3 "Concerts"
+sudo -u vocal vocal-server --config /etc/vocal/config.toml channel bitrate 1 128
 sudo -u vocal vocal-server --config /etc/vocal/config.toml channel remove 4
 ```
 
-Profiles: `voice` (default), `low-latency`, `eco`, `music`, `lossy`. Removing a channel
-removes its sub-channels. With Docker, run the same commands in a one-off container with the
-same volume: `docker compose stop`, then `docker compose run --rm vocal-server channel list`
+Profiles: `voice` (default), `low-latency`, `eco`, `music`, `lossy`. The bitrate is 16 to
+384 kb/s (`default`: the profile's own, 96 for `voice`); `channel add` takes `--bitrate` too.
+Removing a channel removes its sub-channels. With Docker, run the same commands in a one-off
+container with the same volume: `docker compose stop`, then `docker compose run --rm vocal-server channel list`
 (the image already passes `--config /data/config.toml`), then `docker compose start`.
 
 ## With Docker
