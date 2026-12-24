@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Settings } from "./api";
-import { keyLabel, meterPercent, volumeOf, withProcessing } from "./settings";
+import { keyLabel, meterPercent, processingShown, volumeOf, withProcessing } from "./settings";
 
 const base = {
   server: "vocal.example.org:4433",
@@ -27,6 +27,15 @@ describe("settings helpers", () => {
     const next = withProcessing(base, { gainControl: true });
     expect(next.processing).toEqual({ ...base.processing, gainControl: true });
     expect(base.processing.gainControl).toBe(false);
+  });
+
+  it("shows every processing step as off while all are off, and the choices again after", () => {
+    const off = withProcessing(base, { enabled: false });
+    expect(processingShown(off, "noiseSuppression")).toBe(false);
+    expect(processingShown(off, "echoCancellation")).toBe(false);
+    const on = withProcessing(off, { enabled: true });
+    expect(processingShown(on, "noiseSuppression")).toBe(true);
+    expect(processingShown(on, "gainControl")).toBe(false);
   });
 
   it("names keys and mouse buttons for people", () => {

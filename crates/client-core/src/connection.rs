@@ -755,6 +755,47 @@ impl Client {
         }
     }
 
+    /// Creates a voice and chat channel under `parent_id` (0: at the top). Like the other
+    /// channel changes, it needs `MANAGE_CHANNELS` and arrives as a new state.
+    pub async fn create_channel(
+        &self,
+        parent_id: u64,
+        name: &str,
+        profile: pb::AudioProfile,
+        bitrate_kbps: u32,
+    ) -> Result<(), ClientError> {
+        let request = Out::CreateChannel(pb::CreateChannel {
+            parent_id,
+            name: name.to_owned(),
+            profile: profile.into(),
+            bitrate_kbps,
+        });
+        expect_ok(self.live()?.request(request).await?)
+    }
+
+    /// Replaces a channel's settings.
+    pub async fn update_channel(
+        &self,
+        channel_id: u64,
+        name: &str,
+        profile: pb::AudioProfile,
+        bitrate_kbps: u32,
+    ) -> Result<(), ClientError> {
+        let request = Out::UpdateChannel(pb::UpdateChannel {
+            channel_id,
+            name: name.to_owned(),
+            profile: profile.into(),
+            bitrate_kbps,
+        });
+        expect_ok(self.live()?.request(request).await?)
+    }
+
+    /// Deletes a channel with its sub-channels, messages and files.
+    pub async fn delete_channel(&self, channel_id: u64) -> Result<(), ClientError> {
+        let request = Out::DeleteChannel(pb::DeleteChannel { channel_id });
+        expect_ok(self.live()?.request(request).await?)
+    }
+
     pub(crate) fn live(&self) -> Result<Arc<Session>, ClientError> {
         lock(&self.shared.live)
             .clone()

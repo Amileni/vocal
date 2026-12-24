@@ -3,6 +3,7 @@
 // thumbnail shows until then.
 import { useEffect, useRef, useState } from "react";
 import type { Attachment } from "../api";
+import { useEscape } from "../components/Dialog";
 import { AUTOPLAY_GIF_BYTES, mediaUrl } from "./model";
 
 const WINDOWS = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
@@ -92,6 +93,7 @@ export function PictureViewer({
   attachment: Attachment;
   onClose: () => void;
 }) {
+  useEscape(onClose);
   return (
     <div className="overlay" role="dialog" aria-label={attachment.name} onClick={onClose}>
       <img

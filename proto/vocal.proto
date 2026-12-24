@@ -26,6 +26,9 @@ message ClientMessage {
     UploadRequest upload_request = 36;      // first frame of a file upload stream (0x02)
     DownloadRequest download_request = 37;  // first frame of a file download stream (0x03)
     CreateInvite create_invite = 40;    // phase 2, needs MANAGE_USERS
+    CreateChannel create_channel = 41;  // 41-43 need MANAGE_CHANNELS, reply Ok
+    UpdateChannel update_channel = 42;
+    DeleteChannel delete_channel = 43;
     // 200-249: end-to-end encryption and read state (phase 3).
     RegisterIdentity register_identity = 200;
     ResetIdentity reset_identity = 201;
@@ -144,6 +147,20 @@ message Logout {}
 
 // Invitation into the Member group, valid 7 days, single use.
 message CreateInvite {}
+// Channels. A change reaches every member as a new ServerState.
+message CreateChannel {
+  uint64 parent_id = 1;    // 0 = root; the channel goes after its siblings
+  string name = 2;
+  AudioProfile profile = 3;
+  uint32 bitrate_kbps = 4; // as in Channel
+}
+message UpdateChannel {    // replaces every setting below
+  uint64 channel_id = 1;
+  string name = 2;
+  AudioProfile profile = 3;
+  uint32 bitrate_kbps = 4; // as in Channel
+}
+message DeleteChannel { uint64 channel_id = 1; }  // with its sub-channels, messages and files
 message InviteCreated { string url = 1; int64 expires_at_ms = 2; }
 
 // Chat (phase 3). The server never receives a plaintext body, file name or file type:

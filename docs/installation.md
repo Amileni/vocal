@@ -104,9 +104,12 @@ hides the banner until the next start. Uninstall from Windows Settings > Apps; s
 
 ## Channels
 
-The server starts with three channels: "Lobby", "Low latency" and "Music". Until the
-administration screens of phase 4, change them from the command line, **with the server
-stopped** (the commands refuse to run while a server uses the same `data_dir`):
+The server starts with three channels: "Lobby", "Low latency" and "Music". An administrator
+changes them in the application, with a right-click on a channel or beside the list: new
+channel, new sub-channel, edit (name, audio profile and bitrate), delete.
+
+The command line does the same **with the server stopped** (the commands refuse to run while a
+server uses the same `data_dir`):
 
 ```bash
 sudo -u vocal vocal-server --config /etc/vocal/config.toml channel list

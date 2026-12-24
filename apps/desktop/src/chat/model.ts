@@ -75,9 +75,21 @@ export function reduceChat(state: ChatState, event: UiEvent, now: number): ChatS
   switch (event.type) {
     case "chat":
       return { ...state, status: event.status };
-    case "state":
-      // A new connection: what was loaded may be stale, counters come again.
-      return { ...initialChat, status: state.status };
+    case "state": {
+      if (event.newConnection) {
+        // What was loaded may be stale, counters come again.
+        return { ...initialChat, status: state.status };
+      }
+      const visible = new Set(event.channels.map((c) => c.id));
+      const keep = <T>(map: Map<number, T>) => new Map([...map].filter(([id]) => visible.has(id)));
+      return {
+        ...state,
+        channels: keep(state.channels),
+        notices: keep(state.notices),
+        typing: keep(state.typing),
+        unread: keep(state.unread),
+      };
+    }
     case "disconnected":
       return initialChat;
     case "message": {
@@ -142,8 +154,24 @@ export function setIdentityChanges(state: ChatState, changes: { userId: number; 
   return { ...state, identityChanges: new Map(changes.map((c) => [c.userId, c.name])) };
 }
 
+/** A longer pause between two messages of the same author names the author again. */
+export const GROUP_PAUSE_MS = 7 * 60 * 1000;
+
+export type TimelineItem =
+  /** `continued`: same author as the message just above, whose name is not repeated. */
+  | { kind: "message"; message: Message; continued: boolean }
+  | { kind: "notice"; notice: Notice };
+
+function continues(message: Message, above: Message): boolean {
+  return (
+    message.authorId === above.authorId &&
+    message.replyTo === 0 &&
+    message.createdAtMs - above.createdAtMs < GROUP_PAUSE_MS
+  );
+}
+
 /** Messages and notices of a channel in time order. */
-export function timeline(chat: ChannelChat, notices: Notice[] = []) {
+export function timeline(chat: ChannelChat, notices: Notice[] = []): TimelineItem[] {
   const items: ({ kind: "message"; message: Message } | { kind: "notice"; notice: Notice })[] = [
     ...chat.messages.map((message) => ({ kind: "message" as const, message })),
     ...notices.map((notice) => ({ kind: "notice" as const, notice })),
@@ -154,7 +182,14 @@ export function timeline(chat: ChannelChat, notices: Notice[] = []) {
   return items
     .map((item, index) => ({ item, index }))
     .sort((a, b) => at(a.item) - at(b.item) || a.index - b.index)
-    .map((x) => x.item);
+    .map(({ item }, i, sorted) => {
+      if (item.kind === "notice") {
+        return item;
+      }
+      const above = sorted[i - 1]?.item;
+      const continued = above?.kind === "message" && continues(item.message, above.message);
+      return { ...item, continued };
+    });
 }
 
 /** Adds a history page: older messages go before what is there. */

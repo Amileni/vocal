@@ -1,6 +1,7 @@
 //! One connection: control stream, `Hello`, authentication by password or token, then the
 //! session.
 
+mod admin;
 mod chat;
 mod e2e;
 mod files;
@@ -77,6 +78,9 @@ pub(crate) struct Shared {
     /// Held from a chat change in the database until its event is queued for every viewer,
     /// so that each session receives events in `seq` order.
     chat_order: tokio::sync::Mutex<()>,
+    /// Held during `reload_permissions`: the reload that read the database last is also the
+    /// last applied.
+    reloading: tokio::sync::Mutex<()>,
     /// The MLS external sender of every group.
     sender: Arc<ServerSender>,
     /// Encrypted files and the download pacing.
@@ -229,6 +233,7 @@ impl Shared {
             files,
             history_id,
             chat_order: tokio::sync::Mutex::new(()),
+            reloading: tokio::sync::Mutex::new(()),
             unauthenticated: Arc::new(Semaphore::new(MAX_UNAUTHENTICATED)),
             relay_stats: RelayStats::new(),
             db,
@@ -338,6 +343,7 @@ impl Shared {
 
     /// See `ServerHandle::reload_permissions`.
     pub(crate) async fn reload_permissions(&self) -> Result<(), DbError> {
+        let _reloading = self.reloading.lock().await;
         let sessions: Vec<(u32, u64, [u8; 32])> = self
             .state()
             .members
@@ -862,6 +868,9 @@ async fn serve(
                 let reply = match msg.body {
                     Some(body) if chat::is_chat(&body) => {
                         chat::respond(body, msg.request_id, session, shared, &mut typing).await
+                    }
+                    Some(body) if admin::is_admin(&body) => {
+                        Some(admin::respond(body, session, shared).await)
                     }
                     Some(body) if e2e::is_e2e(&body) => {
                         e2e::respond(body, msg.request_id, session, shared).await
