@@ -1,5 +1,6 @@
 //! QUIC connection, handshake, requests and reconnection (`docs/spec/03-protocol.md`).
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +23,7 @@ use vocal_protocol::{
 };
 
 use crate::chat::{Chat, ChatOptions, Inbox, Push};
+use crate::identity::LoginPassword;
 use crate::trust::Verifier;
 use crate::{ClientError, ClientEvent, ServerTrust};
 
@@ -716,7 +718,20 @@ impl Client {
     ) -> Result<(Client, mpsc::Receiver<ClientEvent>), ClientError> {
         let (events, receiver) = mpsc::channel(EVENT_QUEUE);
         let chat = match options.chat.take() {
-            Some(chat) => Some(Arc::new(Chat::open(chat, events.downgrade())?)),
+            Some(chat) => {
+                let login = LoginPassword::of(&options.credentials);
+                let mut known = BTreeSet::new();
+                known.extend(server_host(&options.server).map(str::to_owned));
+                if let Credentials::Password { username, .. } = &options.credentials {
+                    known.insert(username.clone());
+                }
+                Some(Arc::new(Chat::open(
+                    chat,
+                    login,
+                    known,
+                    events.downgrade(),
+                )?))
+            }
             None => None,
         };
         let dialer = Dialer::new(options, chat.as_ref().map(|c| c.inbox())).await?;

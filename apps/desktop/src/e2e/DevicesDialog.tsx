@@ -1,7 +1,8 @@
-// The account's devices, with revoke, and the user's own safety code (T3.10).
+// The account's devices, with revoke, the chat password and the user's own safety code.
 import { useEffect, useState } from "react";
 import { api, errorText, type Device } from "../api";
 import { Dialog } from "../components/Dialog";
+import { ChatPasswordSettings } from "./IdentityScreens";
 
 export function DevicesDialog({ userId, onClose }: { userId: number | undefined; onClose: () => void }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
@@ -51,6 +52,7 @@ export function DevicesDialog({ userId, onClose }: { userId: number | undefined;
           </li>
         ))}
       </ul>
+      <ChatPasswordSettings />
       {code && (
         <>
           <h3>Your safety code</h3>

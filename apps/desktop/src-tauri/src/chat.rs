@@ -42,9 +42,9 @@ pub enum ChatStatus {
     Off,
     /// Connected, catching up.
     Waiting,
-    /// The account has no identity yet (screens of T3.10).
+    /// The account has no identity yet.
     NeedsSetup,
-    /// This device needs the recovery phrase (screens of T3.10).
+    /// This device needs the chat password.
     NeedsRecovery,
     Ready,
 }

@@ -12,14 +12,15 @@ use vocal_desktop::background::NotificationRequest;
 use vocal_desktop::chat::{DraftView, MediaKind, MessageKind, SendRequest};
 use vocal_desktop::settings::{NotifyOn, Settings};
 use vocal_desktop::{
-    AudioDevices, AudioPair, ChatStatus, CommandError, ConnectRequest, Core, Emit, MemoryStore,
-    UiEvent,
+    AudioDevices, AudioPair, ChatPasswordStatus, ChatPasswordView, ChatStatus, CommandError,
+    ConnectRequest, Core, Emit, MemoryStore, UiEvent,
 };
 use vocal_server::perm::{ADMINISTRATOR, MEMBER};
 use vocal_server::{Config, ServerHandle, ServerOptions};
 
 const STEP: Duration = Duration::from_secs(20);
 const PASSWORD: &str = "correct horse battery";
+const CHAT_PASSWORD: &str = "marmotte 47 sous la neige";
 const LOBBY: u64 = 1;
 
 struct Server {
@@ -151,8 +152,7 @@ async fn sign_in(app: &mut App, server: &Server, name: &str, password: &str) {
             UiEvent::Chat {
                 status: ChatStatus::NeedsSetup,
             } => {
-                let phrase = app.core.create_identity().await.unwrap();
-                assert_eq!(phrase.split(' ').count(), 24);
+                app.core.create_identity(CHAT_PASSWORD).await.unwrap();
             }
             _ => {}
         }
@@ -504,14 +504,19 @@ async fn sign_in_waiting(app: &mut App, server: &Server, name: &str) -> ChatStat
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_device_recovers_with_the_phrase_and_old_devices_can_be_revoked() {
+async fn a_new_device_unlocks_with_the_chat_password_and_old_devices_can_be_revoked() {
     let server = Server::start().await;
     let mut first = app(0);
     assert_eq!(
         sign_in_waiting(&mut first, &server, "alice").await,
         ChatStatus::NeedsSetup
     );
-    let phrase = first.core.create_identity().await.unwrap();
+    // The account password is refused: the server receives it.
+    assert!(matches!(
+        first.core.create_identity(PASSWORD).await,
+        Err(CommandError::Invalid(_))
+    ));
+    first.core.create_identity(CHAT_PASSWORD).await.unwrap();
     wait(&mut first, |e| {
         matches!(
             e,
@@ -532,17 +537,28 @@ async fn a_new_device_recovers_with_the_phrase_and_old_devices_can_be_revoked() 
         sign_in_waiting(&mut second, &server, "alice").await,
         ChatStatus::NeedsRecovery
     );
-    // A wrong phrase is refused and changes nothing.
+    assert_eq!(
+        second.core.chat_password().await.unwrap(),
+        ChatPasswordView {
+            status: ChatPasswordStatus::Set,
+            needs_current: true,
+        }
+    );
+    // A wrong password or phrase is refused and changes nothing.
+    assert!(matches!(
+        second.core.unlock_identity("something else").await,
+        Err(CommandError::Invalid(_))
+    ));
     let wrong = "abandon ".repeat(23) + "art";
     assert!(matches!(
-        second.core.recover_identity(&wrong).await,
+        second.core.recover_identity(&wrong, "").await,
         Err(CommandError::Invalid(_))
     ));
     assert!(matches!(
-        second.core.recover_identity("not words").await,
+        second.core.recover_identity("not words", "").await,
         Err(CommandError::Invalid(_))
     ));
-    second.core.recover_identity(&phrase).await.unwrap();
+    second.core.unlock_identity(CHAT_PASSWORD).await.unwrap();
     wait(&mut second, |e| {
         matches!(
             e,
@@ -587,9 +603,11 @@ async fn an_identity_reset_blocks_sending_until_accepted() {
     message(&mut alice, hello, false).await;
     let old_code = alice.core.safety_code(bob.user_id).await.unwrap().unwrap();
 
-    // Bob lost his phrase.
-    let phrase = bob.core.reset_identity().await.unwrap();
-    assert_eq!(phrase.split(' ').count(), 24);
+    // Bob forgot his chat password.
+    bob.core
+        .reset_identity("sept renards bleus au quai")
+        .await
+        .unwrap();
     let changed = wait(&mut alice, |e| matches!(e, UiEvent::IdentityChanged { .. })).await;
     assert_eq!(
         changed,

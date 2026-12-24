@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, warn};
 use vocal_e2e::{
-    BackupKey, ContentKey, Device, E2eError, IdentityBook, LocalStore, RecoveryPhrase, body_hash,
-    decrypt_content, encrypt_content, open_backup, seal_backup,
+    AccountSecret, BackupKey, ContentKey, Device, E2eError, IdentityBook, LocalStore,
+    RecoveryPhrase, body_hash, decrypt_content, encrypt_content, open_backup, seal_backup,
 };
 use vocal_protocol::pacing::Pacer;
 use vocal_protocol::pb::{self, client_message::Body as Out, server_message::Body as In};
@@ -22,6 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::connection::{Client, Session, expect_ok, lock, server_error};
 use crate::files::{self, Expected, OutgoingFile, Progress, ReceivedFile};
+use crate::identity::{LoginPassword, PasswordStatus};
 use crate::{ClientError, ClientEvent};
 
 /// Attempts of an operation that the server can refuse with `CONFLICT` (another commit won the
@@ -61,8 +62,9 @@ pub enum IdentityStatus {
     Unknown,
     /// The account has no identity: [`Client::create_identity`].
     NeedsSetup,
-    /// The account has one this device does not hold: [`Client::recover_identity`] with the
-    /// recovery phrase, or [`Client::reset_identity`] without it.
+    /// The account has one this device does not hold: [`Client::unlock_identity`] with the
+    /// chat password, [`Client::recover_identity`] with the
+    /// recovery phrase of an older account, or [`Client::reset_identity`] without either.
     NeedsRecovery,
     Ready,
 }
@@ -178,6 +180,9 @@ pub(crate) struct LocalOwn {
     pub(crate) public_key: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     pub(crate) backup_key: Vec<u8>,
+    /// Empty on a device set up by 0.3.0-rc.1.
+    #[prost(bytes = "vec", tag = "4")]
+    pub(crate) secret: Vec<u8>,
 }
 
 /// What this device knows of one message.
@@ -223,6 +228,9 @@ pub(crate) struct Own {
     pub(crate) user_id: u64,
     pub(crate) public_key: [u8; 32],
     pub(crate) backup_key: BackupKey,
+    /// To set a new chat password without the old one; `None` on a device set up by
+    /// 0.3.0-rc.1, until its user types the words or the password.
+    pub(crate) secret: Option<AccountSecret>,
 }
 
 pub(crate) mod names {
@@ -241,6 +249,10 @@ pub(crate) mod names {
 pub(crate) struct ChatState {
     pub(crate) device: Device,
     pub(crate) device_name: String,
+    /// The password of this sign-in, refused as chat password.
+    pub(crate) login: Option<LoginPassword>,
+    /// The account's names and the server's host, too easy to guess in a chat password.
+    pub(crate) known: BTreeSet<String>,
     pub(crate) events: mpsc::WeakSender<ClientEvent>,
     pub(crate) status: Arc<Mutex<IdentityStatus>>,
     pub(crate) inbox: Arc<Inbox>,
@@ -283,6 +295,8 @@ pub(crate) struct Chat {
 impl Chat {
     pub(crate) fn open(
         options: ChatOptions,
+        login: Option<LoginPassword>,
+        known: BTreeSet<String>,
         events: mpsc::WeakSender<ClientEvent>,
     ) -> Result<Chat, ClientError> {
         let store = LocalStore::open(&options.store_path, &options.store_key)?;
@@ -293,6 +307,8 @@ impl Chat {
         let mut state = ChatState {
             device,
             device_name: options.device_name,
+            login,
+            known,
             events,
             status: status.clone(),
             inbox: inbox.clone(),
@@ -397,7 +413,14 @@ impl ChatState {
         if let Some(own) = self.get::<LocalOwn>(names::OWN)? {
             let public_key = key32(&own.public_key)?;
             let backup = Zeroizing::new(key32(&own.backup_key)?);
+            let secret = if own.secret.is_empty() {
+                None
+            } else {
+                let bytes = Zeroizing::new(key32(&own.secret)?);
+                Some(AccountSecret::from_bytes(&bytes))
+            };
             self.own = Some(Own {
+                secret,
                 user_id: own.user_id,
                 public_key,
                 backup_key: BackupKey::from_bytes(*backup),
@@ -465,6 +488,11 @@ impl ChatState {
                         user_id: own.user_id,
                         public_key: own.public_key.to_vec(),
                         backup_key: backup.to_vec(),
+                        secret: own
+                            .secret
+                            .as_ref()
+                            .map(|s| s.to_bytes().to_vec())
+                            .unwrap_or_default(),
                     },
                 )
             }
@@ -568,6 +596,13 @@ impl ChatState {
     ) -> Result<(), ClientError> {
         self.live = false;
         self.follow_history(&session.info.history_id)?;
+        self.known.extend(
+            server_state
+                .members
+                .iter()
+                .filter(|m| m.session_id == session.info.session_id)
+                .map(|m| m.display_name.clone()),
+        );
         self.session = Some(session);
         self.set_channels(server_state);
         self.set_status(IdentityStatus::Unknown);
@@ -1356,23 +1391,60 @@ impl Client {
         )
     }
 
-    /// Creates the account's identity on its first device. Show the phrase once.
-    pub async fn create_identity(&self) -> Result<RecoveryPhrase, ClientError> {
+    /// Creates the account's identity on its first device, protected by a chat password the
+    /// user chooses. The password never leaves the device; the account password is refused.
+    pub async fn create_identity(&self, password: &str) -> Result<(), ClientError> {
         let mut state = self.chat()?.state.lock().await;
-        state.create_identity().await
+        state.create_identity(password).await
     }
 
-    /// Restores the account's identity on this device from its recovery phrase.
-    pub async fn recover_identity(&self, phrase: &RecoveryPhrase) -> Result<(), ClientError> {
+    /// Restores the account's identity on this device from its chat password.
+    pub async fn unlock_identity(&self, password: &str) -> Result<(), ClientError> {
         let mut state = self.chat()?.state.lock().await;
-        state.recover_identity(phrase).await
+        state.unlock_identity(password).await
     }
 
-    /// Replaces the account's identity: its other devices are revoked and the history
-    /// sealed for the old identity is lost. Show the new phrase once.
-    pub async fn reset_identity(&self) -> Result<RecoveryPhrase, ClientError> {
+    /// With the recovery phrase of an older account: restores the identity on this device if
+    /// it needs it, and sets the chat password (`None` only for a server that cannot keep
+    /// one).
+    pub async fn recover_identity(
+        &self,
+        phrase: &RecoveryPhrase,
+        password: Option<&str>,
+    ) -> Result<(), ClientError> {
         let mut state = self.chat()?.state.lock().await;
-        state.reset_identity().await
+        state.recover_identity(phrase, password).await
+    }
+
+    /// Replaces the chat password. The identity, the history and the devices stay. `current`
+    /// is needed only where [`Client::keeps_account_secret`] is false.
+    pub async fn change_chat_password(
+        &self,
+        current: Option<&str>,
+        new: &str,
+    ) -> Result<(), ClientError> {
+        let mut state = self.chat()?.state.lock().await;
+        state.change_password(current, new).await
+    }
+
+    /// Whether this device can set a chat password without the current one: always, but for a
+    /// device set up by 0.3.0-rc.1.
+    pub async fn keeps_account_secret(&self) -> Result<bool, ClientError> {
+        let state = self.chat()?.state.lock().await;
+        Ok(state.own.as_ref().is_some_and(|own| own.secret.is_some()))
+    }
+
+    /// Whether the account has a chat password (asked to the server).
+    pub async fn chat_password(&self) -> Result<PasswordStatus, ClientError> {
+        let mut state = self.chat()?.state.lock().await;
+        state.password_status().await
+    }
+
+    /// Replaces the account's identity, under a new chat password: its other devices are
+    /// revoked and the history sealed for the old identity is lost.
+    pub async fn reset_identity(&self, password: &str) -> Result<(), ClientError> {
+        let mut state = self.chat()?.state.lock().await;
+        state.reset_identity(password).await
     }
 
     /// The safety code of an account's identity key, to compare with that person

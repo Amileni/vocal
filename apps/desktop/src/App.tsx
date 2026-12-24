@@ -12,7 +12,7 @@ import {
   type Drafts,
 } from "./chat/model";
 import { DevicesDialog } from "./e2e/DevicesDialog";
-import { IdentityRecovery, IdentitySetup, PhraseReveal } from "./e2e/IdentityScreens";
+import { IdentityRecovery, IdentitySetup } from "./e2e/IdentityScreens";
 import type { GifMode } from "./chat/Picture";
 import { About } from "./components/About";
 import { ChannelDialog, type ChannelTask } from "./components/ChannelDialog";
@@ -66,8 +66,8 @@ export function App() {
   const drafts = useRef<Drafts>(new Map());
   const [link, setLink] = useState<string | null>(null);
   const [gifMode, setGifMode] = useState<GifMode>(defaultGifMode);
-  /** A new recovery phrase, shown once until two of its words are typed back. */
-  const [phrase, setPhrase] = useState<string | null>(null);
+  /** The account only has the 24 words of 0.3.0-rc.1: offer a chat password. */
+  const [offerPassword, setOfferPassword] = useState(false);
   const [showDevices, setShowDevices] = useState(false);
   const [connected, setConnected] = useState(false);
   const [showAbout, setShowAbout] = useState(false);
@@ -163,6 +163,24 @@ export function App() {
 
   const ready = chat.status === "ready";
   const current = openChannel === null ? undefined : channelChat(chat, openChannel);
+
+  useEffect(() => {
+    if (!ready || showDevices) {
+      return;
+    }
+    let stale = false;
+    api.chatPassword().then(
+      (password) => {
+        if (!stale) {
+          setOfferPassword(password.status === "phraseOnly");
+        }
+      },
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, [ready, showDevices]);
 
   // The open channel, for notifications; its latest page once the chat is ready.
   useEffect(() => {
@@ -324,6 +342,13 @@ export function App() {
         <p className="notice">{state.kickedBy} removed you from the voice channel.</p>
       )}
       {themeNotice && <p className="notice">{themeNotice}</p>}
+      {ready && offerPassword && (
+        <p className="notice">
+          A chat password can now replace your 24 recovery words.{" "}
+          <button onClick={() => setShowDevices(true)}>Choose it</button>{" "}
+          <button onClick={() => setOfferPassword(false)}>Later</button>
+        </p>
+      )}
       <div className="workspace">
         <ChannelTree
           state={state}
@@ -335,11 +360,9 @@ export function App() {
           onChannelMenu={(channel, x, y) => setChannelMenu({ channel, x, y })}
           onTreeMenu={(x, y) => state.canManageChannels && setTreeMenu({ x, y })}
         />
-        {phrase !== null && <PhraseReveal phrase={phrase} onDone={() => setPhrase(null)} />}
-        {phrase === null && chat.status === "needsSetup" && <IdentitySetup onPhrase={setPhrase} />}
-        {phrase === null && chat.status === "needsRecovery" && <IdentityRecovery onPhrase={setPhrase} />}
-        {phrase === null &&
-          chat.status !== "needsSetup" &&
+        {chat.status === "needsSetup" && <IdentitySetup />}
+        {chat.status === "needsRecovery" && <IdentityRecovery />}
+        {chat.status !== "needsSetup" &&
           chat.status !== "needsRecovery" &&
           openChannel !== null &&
           current &&

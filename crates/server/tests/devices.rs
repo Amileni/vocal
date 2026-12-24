@@ -38,19 +38,24 @@ async fn register_identity_once() {
 
     let public_key = alice.identity.public_key().to_vec();
     let same = alice
-        .request(C::RegisterIdentity(pb::RegisterIdentity { public_key }))
+        .request(C::RegisterIdentity(pb::RegisterIdentity {
+            public_key,
+            sealed_secret: Vec::new(),
+        }))
         .await;
     assert_eq!(same, S::Ok(pb::Ok {}));
     let other = IdentityKey::generate().unwrap();
     let refused = alice
         .request(C::RegisterIdentity(pb::RegisterIdentity {
             public_key: other.public_key().to_vec(),
+            sealed_secret: Vec::new(),
         }))
         .await;
     assert_eq!(error_code(&refused), pb::ErrorCode::Conflict);
     let short = alice
         .request(C::RegisterIdentity(pb::RegisterIdentity {
             public_key: vec![1; 31],
+            sealed_secret: Vec::new(),
         }))
         .await;
     assert_eq!(error_code(&short), pb::ErrorCode::BadRequest);
@@ -60,6 +65,7 @@ async fn register_identity_once() {
     let reset = alice
         .request(C::ResetIdentity(pb::ResetIdentity {
             public_key: other.public_key().to_vec(),
+            sealed_secret: Vec::new(),
         }))
         .await;
     assert_eq!(reset, S::Ok(pb::Ok {}));
@@ -124,6 +130,7 @@ async fn register_device_checks_certificate() {
     carol
         .request(C::RegisterIdentity(pb::RegisterIdentity {
             public_key: identity.public_key().to_vec(),
+            sealed_secret: Vec::new(),
         }))
         .await;
 
@@ -200,4 +207,84 @@ async fn device_list_is_per_account() {
         panic!()
     };
     assert_eq!(list.devices.len(), 1);
+}
+
+async fn sealed(client: &mut Client) -> Vec<u8> {
+    match client
+        .request(C::GetSealedSecret(pb::GetSealedSecret {}))
+        .await
+    {
+        S::SealedSecret(reply) => reply.sealed_secret,
+        other => panic!("expected SealedSecret, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn sealed_secret_belongs_to_its_account_and_identity() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    assert!(sealed(&mut alice).await.is_empty());
+    let first = IdentityKey::generate().unwrap().public_key().to_vec();
+    let put = |public_key: &[u8], sealed_secret: Vec<u8>| {
+        C::PutSealedSecret(pb::PutSealedSecret {
+            public_key: public_key.to_vec(),
+            sealed_secret,
+        })
+    };
+    // No identity key yet.
+    let refused = alice.request(put(&first, vec![1; 77])).await;
+    assert_eq!(error_code(&refused), pb::ErrorCode::Conflict);
+    let too_large = alice
+        .request(C::RegisterIdentity(pb::RegisterIdentity {
+            public_key: first.clone(),
+            sealed_secret: vec![1; 257],
+        }))
+        .await;
+    assert_eq!(error_code(&too_large), pb::ErrorCode::TooLarge);
+
+    let registered = alice
+        .request(C::RegisterIdentity(pb::RegisterIdentity {
+            public_key: first.clone(),
+            sealed_secret: vec![1; 77],
+        }))
+        .await;
+    assert_eq!(registered, S::Ok(pb::Ok {}));
+    assert_eq!(sealed(&mut alice).await, vec![1; 77]);
+    // Never another account's.
+    assert!(sealed(&mut bob).await.is_empty());
+
+    // A change of password replaces it; an empty or oversized one does not.
+    assert_eq!(
+        alice.request(put(&first, vec![2; 77])).await,
+        S::Ok(pb::Ok {})
+    );
+    let empty = alice.request(put(&first, Vec::new())).await;
+    assert_eq!(error_code(&empty), pb::ErrorCode::BadRequest);
+    let large = alice.request(put(&first, vec![3; 257])).await;
+    assert_eq!(error_code(&large), pb::ErrorCode::TooLarge);
+    assert_eq!(sealed(&mut alice).await, vec![2; 77]);
+
+    // A reset replaces it with the key; a device still on the old identity cannot undo it.
+    let second = IdentityKey::generate().unwrap().public_key().to_vec();
+    let reset = alice
+        .request(C::ResetIdentity(pb::ResetIdentity {
+            public_key: second.clone(),
+            sealed_secret: vec![4; 77],
+        }))
+        .await;
+    assert_eq!(reset, S::Ok(pb::Ok {}));
+    let stale = alice.request(put(&first, vec![2; 77])).await;
+    assert_eq!(error_code(&stale), pb::ErrorCode::Conflict);
+    assert_eq!(sealed(&mut alice).await, vec![4; 77]);
+    // An older application resets without one: the old secret must not stay.
+    let third = IdentityKey::generate().unwrap().public_key().to_vec();
+    alice
+        .request(C::ResetIdentity(pb::ResetIdentity {
+            public_key: third,
+            sealed_secret: Vec::new(),
+        }))
+        .await;
+    assert!(sealed(&mut alice).await.is_empty());
 }

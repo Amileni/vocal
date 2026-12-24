@@ -43,6 +43,8 @@ message ClientMessage {
     PutKeyBackups put_key_backups = 209;
     MarkRead mark_read = 210;
     GetReadState get_read_state = 211;
+    GetSealedSecret get_sealed_secret = 212;
+    PutSealedSecret put_sealed_secret = 213;
   }
   // 30-39: chat. 40-99: administration (phase 4). 100-199: bots (phase 6).
   // 200-249: end-to-end encryption and read state (phase 3).
@@ -71,6 +73,7 @@ message ServerMessage {
     DeviceList device_list = 203;       // reply to ListDevices
     Identities identities = 205;        // reply to GetIdentities
     GroupInfo group_info = 207;         // reply to GetGroupInfo
+    SealedSecret sealed_secret = 212;   // reply to GetSealedSecret
     ReadState read_state = 210;         // reply to GetReadState; pushed to the user's other sessions after MarkRead
   }
 }
@@ -243,12 +246,21 @@ message Typing { uint64 channel_id = 1; }
 message TypingEvent { uint64 channel_id = 1; uint64 user_id = 2; }
 
 // Identities and devices (phase 3).
-// Ed25519 identity public key (32 bytes), derived from the recovery phrase. The first one
-// of an account is registered once; a different one needs ResetIdentity.
-message RegisterIdentity { bytes public_key = 1; }
+// Ed25519 identity public key (32 bytes), derived from the account secret. The first one
+// of an account is registered once; a different one needs ResetIdentity. sealed_secret: the
+// account secret sealed with the chat password (layout in 06-security.md), stored with the
+// key; empty for an account that only has a recovery phrase (0.3.0-rc.1).
+message RegisterIdentity { bytes public_key = 1; bytes sealed_secret = 2; }
 // Replaces the identity key: the account's other devices are revoked and every channel is
 // told with an IdentityChange event. The history of the old identity is lost.
-message ResetIdentity { bytes public_key = 1; }
+// sealed_secret replaces the stored one, also when empty.
+message ResetIdentity { bytes public_key = 1; bytes sealed_secret = 2; }
+// The account's own sealed secret, for a new device: only ever returned to that account.
+message GetSealedSecret {}
+message SealedSecret { bytes sealed_secret = 1; }   // empty: the account has no chat password
+// Sets or changes the chat password. public_key: the identity key the secret derives; another
+// key than the registered one is a CONFLICT.
+message PutSealedSecret { bytes public_key = 1; bytes sealed_secret = 2; }
 // Certificate of a device's MLS signature key by the account's identity key. It is the
 // identity of the device's MLS basic credential.
 message DeviceCertificate {

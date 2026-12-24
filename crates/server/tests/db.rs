@@ -55,7 +55,7 @@ async fn migrations_apply_on_empty_database() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
 
     let groups = db
         .call(|conn| {

@@ -152,14 +152,13 @@ async fn unread_and_mentions_follow_read_state() {
     let stores = tempfile::tempdir().unwrap();
     let alice = Chatter::join(&server, "alice", stores.path()).await;
     let mut bob = Chatter::join(&server, "bob", stores.path()).await;
-    let phrase = bob.phrase.take().unwrap();
     let laptop_dir = tempfile::tempdir().unwrap();
     let mut laptop = Chatter::connect(server.chat_options("bob", laptop_dir.path()).await).await;
     wait_event(&mut laptop.events, |e| {
         matches!(e, ClientEvent::IdentityNeeded(_))
     })
     .await;
-    laptop.client.recover_identity(&phrase).await.unwrap();
+    laptop.client.unlock_identity(CHAT_PASSWORD).await.unwrap();
 
     alice.say("one").await;
     alice

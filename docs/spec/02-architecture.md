@@ -6,7 +6,7 @@
 proto/vocal.proto        control protocol contract
 crates/protocol          generated types, frames, voice header, transfer pacing (no I/O)
 crates/audio             codec, jitter buffer, capture and playback backends
-crates/e2e               end-to-end encryption (phase 3): identity, recovery phrase,
+crates/e2e               end-to-end encryption (phase 3): identity, chat password,
                          MLS groups, content encryption, attachment images,
                          encrypted local store (no I/O besides the local store file)
 crates/client-core       QUIC connection, session, voice pipeline, chat (no UI)
@@ -43,7 +43,8 @@ client secrets (its integration tests use `e2e` as a dev-dependency, to act as c
 | Logs | `tracing` | 0.1 |
 | MLS (phase 3) | `openmls` (exact version pinned), `openmls_rust_crypto`, `openmls_traits` | 0.9 / 0.6 / 0.6 |
 | Identity signatures (phase 3) | `ed25519-dalek` | 2 |
-| Recovery phrase (phase 3) | `bip39` | 3 |
+| Chat password (phase 3) | `argon2`, `zxcvbn`, `unicode-normalization` | 0.6 / 3 / 0.1 |
+| Recovery phrase of older accounts (phase 3) | `bip39` | 3 |
 | Content encryption (phase 3) | `aes-gcm`, `hkdf`, `zeroize` | 0.11 / 0.13 / 1 |
 | File hashes (phase 3) | `blake3` | 1 |
 | Images (phase 3, client) | `infer`, `img-parts`, `gif`, `image` (PNG, JPEG, GIF, WebP only) | 0.22 / 0.4 / 0.14 / 0.25 |
