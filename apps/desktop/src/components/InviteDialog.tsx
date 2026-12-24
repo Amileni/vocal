@@ -19,8 +19,8 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     }
   };
   return (
-    // The link is shown once: a click beside the dialog must not lose it.
-    <Dialog title="Invite a friend" label="Invite" keepOnOutsideClick onClose={onClose}>
+    // The link is shown once: only the close buttons lose it.
+    <Dialog title="Invite a friend" label="Invite" keepOnOutsideClick ignoreEscape onClose={onClose}>
       {error && <p className="notice">{error}</p>}
       {invite && (
         <>
