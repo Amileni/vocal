@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { api, errorText, type Draft, type Member, type UiEvent } from "./api";
+import { api, errorText, type Channel, type Draft, type Member, type UiEvent } from "./api";
 import { ChatPane, LinkDialog } from "./chat/ChatPane";
 import {
   addPage,
@@ -15,7 +15,9 @@ import { DevicesDialog } from "./e2e/DevicesDialog";
 import { IdentityRecovery, IdentitySetup, PhraseReveal } from "./e2e/IdentityScreens";
 import type { GifMode } from "./chat/Picture";
 import { About } from "./components/About";
+import { ChannelMenu } from "./components/ChannelMenu";
 import { ChannelTree } from "./components/ChannelTree";
+import { listenForEscape } from "./components/Dialog";
 import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
@@ -24,6 +26,7 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { initialState, reduce } from "./state";
 import { applyTheme } from "./theme/apply";
 import { loadSavedTheme } from "./theme/model";
+import { nativeMenuAllowed } from "./ui";
 
 type ChatAction =
   | { kind: "event"; event: UiEvent }
@@ -70,7 +73,29 @@ export function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
+  const [channelMenu, setChannelMenu] = useState<{ channel: Channel; x: number; y: number } | null>(null);
   const [themeNotice, setThemeNotice] = useState<string | null>(null);
+
+  useEffect(listenForEscape, []);
+  // The webview is not a page to print: no browser menu, no print shortcut.
+  useEffect(() => {
+    const onMenu = (e: MouseEvent) => {
+      if (!nativeMenuAllowed(e.target instanceof Element ? e.target : null)) {
+        e.preventDefault();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("contextmenu", onMenu);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("contextmenu", onMenu);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
 
   useEffect(() => {
     api.getSettings().then(
@@ -287,6 +312,7 @@ export function App() {
           onOpen={open}
           onJoin={(id) => run(api.join(id))}
           onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
+          onChannelMenu={(channel, x, y) => setChannelMenu({ channel, x, y })}
         />
         {phrase !== null && <PhraseReveal phrase={phrase} onDone={() => setPhrase(null)} />}
         {phrase === null && chat.status === "needsSetup" && <IdentitySetup onPhrase={setPhrase} />}
@@ -342,6 +368,18 @@ export function App() {
       {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
       {showDevices && <DevicesDialog userId={me?.userId} onClose={() => setShowDevices(false)} />}
       {menu && <MemberMenu {...menu} chatReady={chat.status === "ready"} onClose={() => setMenu(null)} />}
+      {channelMenu && (
+        <ChannelMenu
+          {...channelMenu}
+          here={me?.channelId === channelMenu.channel.id}
+          unread={chat.unread.has(channelMenu.channel.id)}
+          onOpen={() => open(channelMenu.channel.id)}
+          onJoin={() => run(api.join(channelMenu.channel.id))}
+          onLeave={() => run(api.leave())}
+          onMarkRead={() => run(api.markRead(channelMenu.channel.id))}
+          onClose={() => setChannelMenu(null)}
+        />
+      )}
       {showSettings && (
         <SettingsDialog
           levelDb={state.levelDb}
