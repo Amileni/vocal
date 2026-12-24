@@ -1,158 +1,289 @@
-// The encryption screens (T3.10, decision D5): the recovery phrase shown once and checked,
-// recovery on a new device, and the reset when the phrase is lost.
-import { useMemo, useState } from "react";
-import { api, errorText } from "../api";
-import { checkPositions, wordCount, wordsMatch } from "./phrase";
+// The encryption screens: the chat password chosen at the first sign-in, asked on a new device,
+// and what to do when it is forgotten (the 24 words of an older account, or a reset).
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { api, errorText, type ChatPassword } from "../api";
+import { PHRASE_WORDS, normalizePhrase, passwordProblem, wordCount } from "./password";
 
-/** Shows a new phrase once, then asks for two of its words. */
-export function PhraseReveal({ phrase, onDone }: { phrase: string; onDone: () => void }) {
-  const [checking, setChecking] = useState(false);
-  const positions = useMemo(() => checkPositions(), []);
-  const [typed, setTyped] = useState(["", ""]);
-  const [wrong, setWrong] = useState(false);
-  const words = phrase.split(" ");
-  if (!checking) {
+/** A form around one action: its error, and its button disabled while it runs. */
+function ActionForm({
+  label,
+  danger = false,
+  disabled = false,
+  action,
+  onDone,
+  children,
+}: {
+  label: string;
+  danger?: boolean;
+  disabled?: boolean;
+  action: () => Promise<void>;
+  onDone?: () => void;
+  children: ReactNode;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    action()
+      .then(onDone, (e: unknown) => setError(errorText(e)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <form className="password-form" onSubmit={submit}>
+      {children}
+      {error && <p className="notice">{error.charAt(0).toUpperCase() + error.slice(1)}</p>}
+      <button type="submit" className={danger ? "danger" : "primary"} disabled={busy || disabled}>
+        {busy ? "Please wait…" : label}
+      </button>
+    </form>
+  );
+}
+
+function PasswordField({
+  label,
+  value,
+  isNew = false,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  isNew?: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label>
+      {label}
+      <input
+        type="password"
+        autoComplete={isNew ? "new-password" : "off"}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </label>
+  );
+}
+
+type NewPassword = { password: string; again: string };
+const EMPTY: NewPassword = { password: "", again: "" };
+
+/** A new chat password, typed twice, with the rules that matter. */
+function NewPasswordFields({ value, onChange }: { value: NewPassword; onChange: (v: NewPassword) => void }) {
+  const problem = passwordProblem(value.password, value.again);
+  return (
+    <>
+      <p>
+        At least 10 characters, and not your account password: the server receives that one. A few
+        unrelated words are easy to remember and hard to guess.
+      </p>
+      <PasswordField
+        label="New chat password"
+        isNew
+        value={value.password}
+        onChange={(password) => onChange({ ...value, password })}
+      />
+      <PasswordField
+        label="Same password again"
+        isNew
+        value={value.again}
+        onChange={(again) => onChange({ ...value, again })}
+      />
+      {value.again !== "" && problem && <p className="chat-time">{problem}</p>}
+    </>
+  );
+}
+
+const usable = (v: NewPassword) => passwordProblem(v.password, v.again) === null;
+
+/** First sign-in of the account: creates its identity. */
+export function IdentitySetup() {
+  const [next, setNext] = useState(EMPTY);
+  return (
+    <section className="chat identity">
+      <h2>Choose a chat password</h2>
+      <p>
+        Messages are encrypted on your devices: the server cannot read them. This password unlocks
+        your messages on a new device or after a reinstall. This device will not ask for it again.
+      </p>
+      <p className="notice warning">
+        Nobody can recover a forgotten chat password, not even the server's administrator: keep it
+        in a password manager or on paper.
+      </p>
+      <ActionForm
+        label="Start chatting"
+        disabled={!usable(next)}
+        action={() => api.createIdentity(next.password)}
+      >
+        <NewPasswordFields value={next} onChange={setNext} />
+      </ActionForm>
+    </section>
+  );
+}
+
+/** The 24 words of an account made with 0.3.0-rc.1; they also set a chat password. */
+function PhraseForm({ label, withPassword, onDone }: { label: string; withPassword: boolean; onDone?: () => void }) {
+  const [words, setWords] = useState("");
+  const [next, setNext] = useState(EMPTY);
+  const count = wordCount(words);
+  return (
+    <ActionForm
+      label={label}
+      disabled={count !== PHRASE_WORDS || (withPassword && !usable(next))}
+      action={() => api.recoverIdentity(normalizePhrase(words), withPassword ? next.password : "")}
+      onDone={onDone}
+    >
+      <label className="wide">
+        Your 24 words
+        <textarea
+          className="phrase-input"
+          rows={3}
+          autoComplete="off"
+          spellCheck={false}
+          value={words}
+          onChange={(e) => setWords(e.target.value)}
+        />
+      </label>
+      <p className="chat-time">
+        {count} of {PHRASE_WORDS} words
+      </p>
+      {withPassword && <NewPasswordFields value={next} onChange={setNext} />}
+    </ActionForm>
+  );
+}
+
+function ResetForm() {
+  const [next, setNext] = useState(EMPTY);
+  return (
+    <>
+      <ul>
+        <li>Messages you could read before cannot be read on this or any new device.</li>
+        <li>Your other devices are signed out of the chat.</li>
+        <li>Everyone in your channels sees a warning that your identity changed.</li>
+      </ul>
+      <ActionForm
+        label="Reset my identity"
+        danger
+        disabled={!usable(next)}
+        action={() => api.resetIdentity(next.password)}
+      >
+        <NewPasswordFields value={next} onChange={setNext} />
+      </ActionForm>
+    </>
+  );
+}
+
+/** A device without the account's identity: the chat password, the 24 words, or a reset. */
+export function IdentityRecovery() {
+  const [status, setStatus] = useState<ChatPassword | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [screen, setScreen] = useState<"unlock" | "phrase" | "reset">("unlock");
+  useEffect(() => {
+    api.chatPassword().then(setStatus, (e: unknown) => setError(errorText(e)));
+  }, []);
+  if (status === null) {
     return (
       <section className="chat identity">
-        <h2>Your recovery phrase</h2>
-        <p className="notice warning">
-          These 24 words are the only way back to your message history on a new device or after a
-          reinstall. Write them on paper and keep them safe. They are shown only now: vocal and the
-          server cannot show them again.
-        </p>
-        <ol className="phrase">
-          {words.map((w, i) => (
-            <li key={i}>{w}</li>
-          ))}
-        </ol>
-        <button className="primary" onClick={() => setChecking(true)}>
-          I wrote them down
-        </button>
+        <h2>Unlock the chat on this device</h2>
+        {error ? <p className="notice">{error}</p> : <p className="chat-placeholder">Loading…</p>}
       </section>
     );
   }
-  return (
-    <section className="chat identity">
-      <h2>Check your phrase</h2>
-      <p>Type two words from your paper. The phrase is no longer shown.</p>
-      {positions.map((p, i) => (
-        <label key={p}>
-          Word {p + 1}
-          <input
-            autoComplete="off"
-            spellCheck={false}
-            value={typed[i]}
-            onChange={(e) => {
-              const next = [...typed];
-              next[i] = e.target.value;
-              setTyped(next);
-              setWrong(false);
-            }}
-          />
-        </label>
-      ))}
-      {wrong && <p className="notice">These words do not match. Check your paper.</p>}
-      <p>
-        <button
-          className="primary"
-          onClick={() => (wordsMatch(phrase, positions, typed) ? onDone() : setWrong(true))}
-        >
-          Check
-        </button>{" "}
-        <button onClick={() => setChecking(false)}>Show the phrase again</button>
-      </p>
-    </section>
-  );
-}
-
-/** First sign-in of the account: creates its identity. */
-export function IdentitySetup({ onPhrase }: { onPhrase: (phrase: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  return (
-    <section className="chat identity">
-      <h2>Set up the encrypted chat</h2>
-      <p>
-        Messages are encrypted on your devices: the server cannot read them. vocal now creates your
-        identity and a recovery phrase of 24 words.
-      </p>
-      {error && <p className="notice">{error}</p>}
-      <button
-        className="primary"
-        disabled={busy}
-        onClick={() => {
-          setBusy(true);
-          api.createIdentity().then(onPhrase, (e: unknown) => {
-            setError(errorText(e));
-            setBusy(false);
-          });
-        }}
-      >
-        Create my recovery phrase
-      </button>
-    </section>
-  );
-}
-
-/** A device without the account's identity: the phrase, or a reset when it is lost. */
-export function IdentityRecovery({ onPhrase }: { onPhrase: (phrase: string) => void }) {
-  const [words, setWords] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [lost, setLost] = useState(false);
-  const run = (action: Promise<unknown>) => {
-    setBusy(true);
-    setError(null);
-    action.catch((e: unknown) => setError(errorText(e))).finally(() => setBusy(false));
-  };
-  if (lost) {
+  if (screen === "reset") {
     return (
       <section className="chat identity">
         <h2>Reset your identity?</h2>
-        <ul>
-          <li>Messages you could read before cannot be read on this or any new device.</li>
-          <li>Your other devices are signed out of the chat.</li>
-          <li>Everyone in your channels sees a warning that your identity changed.</li>
-        </ul>
-        {error && <p className="notice">{error}</p>}
-        <button
-          className="danger"
-          disabled={busy}
-          onClick={() => run(api.resetIdentity().then(onPhrase))}
-        >
-          Reset my identity
-        </button>{" "}
-        <button onClick={() => setLost(false)}>Back</button>
+        <ResetForm />
+        <button onClick={() => setScreen("unlock")}>Back</button>
       </section>
     );
   }
-  const count = wordCount(words);
+  if (status !== "set" || screen === "phrase") {
+    return (
+      <section className="chat identity">
+        <h2>{status === "set" ? "Use your 24 words" : "Unlock the chat on this device"}</h2>
+        <p>
+          {status === "unsupported"
+            ? "Type the 24 words of your recovery phrase to read your messages here."
+            : "Type the 24 words of your recovery phrase one last time, and choose the password that replaces them."}
+        </p>
+        <PhraseForm label="Unlock" withPassword={status !== "unsupported"} />
+        <p>
+          {status === "set" && <button onClick={() => setScreen("unlock")}>Back</button>}{" "}
+          {status !== "unsupported" && (
+            <button className="link" onClick={() => setScreen("reset")}>
+              I lost them
+            </button>
+          )}
+        </p>
+      </section>
+    );
+  }
   return (
     <section className="chat identity">
       <h2>Unlock the chat on this device</h2>
-      <p>Type the 24 words of your recovery phrase to read your messages here.</p>
-      <textarea
-        className="phrase-input"
-        rows={4}
-        autoComplete="off"
-        spellCheck={false}
-        value={words}
-        onChange={(e) => setWords(e.target.value)}
-      />
-      <p className="chat-time">{count} of 24 words</p>
-      {error && <p className="notice">{error}</p>}
+      <p>Type your chat password to read your messages here. It is not your account password.</p>
+      <ActionForm label="Unlock" disabled={password === ""} action={() => api.unlockIdentity(password)}>
+        <PasswordField label="Chat password" value={password} onChange={setPassword} />
+      </ActionForm>
       <p>
-        <button
-          className="primary"
-          disabled={busy || count !== 24}
-          onClick={() => run(api.recoverIdentity(words))}
-        >
-          Unlock
-        </button>{" "}
-        <button className="link" onClick={() => setLost(true)}>
-          I lost it
+        <button className="link" onClick={() => setScreen("phrase")}>
+          I have 24 recovery words
+        </button>
+        {" · "}
+        <button className="link" onClick={() => setScreen("reset")}>
+          I forgot it
         </button>
       </p>
     </section>
+  );
+}
+
+/** Changing the chat password, or setting it on an account that only has 24 words. */
+export function ChatPasswordSettings() {
+  const [status, setStatus] = useState<ChatPassword | null>(null);
+  const [open, setOpen] = useState(false);
+  const [done, setDone] = useState(false);
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState(EMPTY);
+  useEffect(() => {
+    api.chatPassword().then(setStatus, () => {});
+  }, []);
+  if (status === null || status === "unsupported") {
+    return null;
+  }
+  const finish = () => {
+    setStatus("set");
+    setDone(true);
+    setOpen(false);
+    setCurrent("");
+    setNext(EMPTY);
+  };
+  return (
+    <>
+      <h3>Chat password</h3>
+      {done && <p>Saved. Use it to unlock the chat on a new device.</p>}
+      {!open && (
+        <p>
+          {status === "phraseOnly" && "Replace your 24 recovery words with a password you choose. "}
+          <button onClick={() => setOpen(true)}>
+            {status === "set" ? "Change the chat password" : "Choose a chat password"}
+          </button>
+        </p>
+      )}
+      {open && status === "set" && (
+        <ActionForm
+          label="Change"
+          disabled={current === "" || !usable(next)}
+          action={() => api.changeChatPassword(current, next.password)}
+          onDone={finish}
+        >
+          <PasswordField label="Current chat password" value={current} onChange={setCurrent} />
+          <NewPasswordFields value={next} onChange={setNext} />
+        </ActionForm>
+      )}
+      {open && status === "phraseOnly" && <PhraseForm label="Save" withPassword onDone={finish} />}
+    </>
   );
 }

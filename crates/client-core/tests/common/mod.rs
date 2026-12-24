@@ -12,7 +12,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use vocal_client_core::{
     ChatBody, ChatItem, ChatOptions, Client, ClientEvent, ConnectOptions, Credentials, Draft,
-    IdentityStatus, Pacer, RecoveryPhrase, ServerTrust,
+    IdentityStatus, Pacer, ServerTrust,
 };
 use vocal_protocol::perm::VIEW_CHANNEL;
 use vocal_server::accounts::AccountError;
@@ -232,15 +232,15 @@ pub fn tone(freq: f32, amplitude: f32, seconds: f32) -> Vec<f32> {
 // ---------------------------------------------------------------- chat
 
 pub const LOBBY: u64 = 1;
+pub const CHAT_PASSWORD: &str = "marmotte 47 sous la neige";
 
-/// A chat client: its own encrypted local store, events, and the recovery phrase if it
-/// created the identity.
+/// A chat client: its own encrypted local store, events; its account uses
+/// [`CHAT_PASSWORD`].
 pub struct Chatter {
     pub client: Client,
     pub events: mpsc::Receiver<ClientEvent>,
     pub user_id: u64,
     pub options: ConnectOptions,
-    pub phrase: Option<RecoveryPhrase>,
 }
 
 impl TestServer {
@@ -326,7 +326,6 @@ impl Chatter {
             events,
             user_id,
             options,
-            phrase: None,
         }
     }
 
@@ -336,7 +335,7 @@ impl Chatter {
             match next_event(&mut self.events).await {
                 ClientEvent::ChatReady => return,
                 ClientEvent::IdentityNeeded(IdentityStatus::NeedsSetup) => {
-                    self.phrase = Some(self.client.create_identity().await.unwrap());
+                    self.client.create_identity(CHAT_PASSWORD).await.unwrap();
                 }
                 ClientEvent::IdentityNeeded(status) => panic!("identity needed: {status:?}"),
                 _ => {}

@@ -138,8 +138,10 @@ apart under the old value (decision D12 of the phase 3 plan).
 
 | Request | Reply |
 | --- | --- |
-| `RegisterIdentity { public_key }` | `Ok`; same key again: `Ok`; another key: `CONFLICT` |
-| `ResetIdentity { public_key }` | `Ok`; the account's other devices are revoked, an `IdentityChange` event is added |
+| `RegisterIdentity { public_key, sealed_secret }` | `Ok`; same key again: `Ok`; another key: `CONFLICT` |
+| `ResetIdentity { public_key, sealed_secret }` | `Ok`; the sealed secret is replaced, the account's other devices are revoked, an `IdentityChange` event is added |
+| `GetSealedSecret` | `SealedSecret`, the account's own; empty: no chat password |
+| `PutSealedSecret { public_key, sealed_secret }` | `Ok`; `public_key` is not the registered identity key: `CONFLICT`; empty: `BAD_REQUEST` |
 | `RegisterDevice { certificate, name }` | `DeviceRegistered`; certificate not signed by the account's identity key, or revoked: `FORBIDDEN` |
 | `ListDevices` / `RevokeDevice { device_id }` | `DeviceList` / `Ok` (own devices only) |
 | `GetIdentities { user_ids }` | `Identities` |
@@ -147,6 +149,11 @@ apart under the old value (decision D12 of the phase 3 plan).
 | `GetGroupInfo { channel_id }` | `GroupInfo`; no group yet: `NOT_FOUND` |
 | `Commit { channel_id, epoch, commit, group_info }` | `Ok`, and an `MlsHandshake` event; stale epoch, missing pending proposal or group info that does not match: `CONFLICT` |
 | `PutKeyBackups { backups }` | `Ok`; a backup replaces the user's previous one for that message; a backup of a message the user cannot read is skipped; more than 500 backups or one over 1 KiB: `TOO_LARGE` |
+
+A sealed secret is 256 bytes at most (`TOO_LARGE`). It is optional in `RegisterIdentity` and
+`ResetIdentity`, for clients of 0.3.0-rc.1. A server of that version answers
+`GetSealedSecret` with `BAD_REQUEST`; a client asks before it creates or resets an identity,
+since that server would drop the sealed secret silently, and refuses to go on.
 
 Every MLS request needs `VIEW_CHANNEL` in the channel and a registered, non-revoked device on
 the session: after each sign-in the client sends `RegisterDevice` with its certificate, which

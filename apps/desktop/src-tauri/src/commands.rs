@@ -10,8 +10,8 @@ use tracing::{info, warn};
 use vocal_audio::{AudioProfile, CaptureBackend, PlaybackBackend};
 use vocal_client_core::{
     ChatOptions, Client, ClientError, ClientEvent, ConnectOptions, Credentials, Draft,
-    IdentityStatus, MembershipChange, Pacer, Pipeline, PipelineOptions, Progress, RecoveryPhrase,
-    ServerTrust, VoiceInput, parse_fingerprint, server_host,
+    IdentityStatus, MembershipChange, Pacer, PasswordStatus, Pipeline, PipelineOptions, Progress,
+    RecoveryPhrase, ServerTrust, VoiceInput, parse_fingerprint, server_host,
 };
 use vocal_protocol::{pb, perm};
 
@@ -83,6 +83,13 @@ impl From<ClientError> for CommandError {
             ClientError::E2e(vocal_client_core::E2eError::BadPhrase) => {
                 CommandError::Invalid("not a valid 24-word recovery phrase".to_owned())
             }
+            ClientError::E2e(
+                e @ (vocal_client_core::E2eError::PasswordLength
+                | vocal_client_core::E2eError::WeakPassword),
+            ) => CommandError::Invalid(e.to_string()),
+            e @ (ClientError::WrongChatPassword
+            | ClientError::NoChatPassword
+            | ClientError::SamePassword) => CommandError::Invalid(e.to_string()),
             ClientError::WrongPhrase => {
                 CommandError::Invalid("this recovery phrase is not the account's".to_owned())
             }
@@ -783,6 +790,17 @@ pub struct DeviceView {
     pub current: bool,
 }
 
+/// How the account's chat is protected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatPasswordView {
+    Set,
+    /// Only the 24 words of an account created with 0.3.0-rc.1.
+    PhraseOnly,
+    /// The server is too old to keep a chat password.
+    Unsupported,
+}
+
 /// An identity change waiting for the user.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -850,25 +868,51 @@ impl Core {
         self.chat.summary()
     }
 
-    /// Creates the account's identity on its first device; returns the recovery phrase,
-    /// to show once (T3.10 adds its screens).
-    pub async fn create_identity(&self) -> Result<String, CommandError> {
-        let phrase = self.client().await?.create_identity().await?;
-        Ok(phrase.words().to_owned())
+    /// Creates the account's identity on its first device, under the chat password.
+    pub async fn create_identity(&self, password: &str) -> Result<(), CommandError> {
+        Ok(self.client().await?.create_identity(password).await?)
     }
 
-    /// Restores the account's identity on this device from its recovery phrase.
-    pub async fn recover_identity(&self, words: &str) -> Result<(), CommandError> {
+    /// Unlocks the chat on this device with the chat password.
+    pub async fn unlock_identity(&self, password: &str) -> Result<(), CommandError> {
+        Ok(self.client().await?.unlock_identity(password).await?)
+    }
+
+    /// With the 24 words of an older account: unlocks this device if it needs it, and sets
+    /// the chat password (empty: none, for a server that cannot keep one).
+    pub async fn recover_identity(&self, words: &str, password: &str) -> Result<(), CommandError> {
         let phrase = RecoveryPhrase::parse(words.trim())
             .map_err(|_| CommandError::Invalid("not a valid 24-word recovery phrase".to_owned()))?;
-        Ok(self.client().await?.recover_identity(&phrase).await?)
+        let password = (!password.is_empty()).then_some(password);
+        Ok(self
+            .client()
+            .await?
+            .recover_identity(&phrase, password)
+            .await?)
     }
 
-    /// Replaces a lost identity: the account's other devices are revoked, the history sealed
-    /// for the old identity is lost, and the others see a warning. Returns the new phrase.
-    pub async fn reset_identity(&self) -> Result<String, CommandError> {
-        let phrase = self.client().await?.reset_identity().await?;
-        Ok(phrase.words().to_owned())
+    /// Replaces the chat password; nothing else changes.
+    pub async fn change_chat_password(&self, current: &str, new: &str) -> Result<(), CommandError> {
+        Ok(self
+            .client()
+            .await?
+            .change_chat_password(current, new)
+            .await?)
+    }
+
+    /// How the account's chat is protected.
+    pub async fn chat_password(&self) -> Result<ChatPasswordView, CommandError> {
+        Ok(match self.client().await?.chat_password().await? {
+            PasswordStatus::Set => ChatPasswordView::Set,
+            PasswordStatus::PhraseOnly => ChatPasswordView::PhraseOnly,
+            PasswordStatus::Unsupported => ChatPasswordView::Unsupported,
+        })
+    }
+
+    /// Replaces a lost identity, under a new chat password: the account's other devices are
+    /// revoked, the history sealed for the old identity is lost, and the others see a warning.
+    pub async fn reset_identity(&self, password: &str) -> Result<(), CommandError> {
+        Ok(self.client().await?.reset_identity(password).await?)
     }
 
     /// The account's devices.

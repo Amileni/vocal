@@ -19,6 +19,7 @@ pub use connection::{Client, ConnectOptions, Credentials, VoiceSender, backoff, 
 pub use error::ClientError;
 pub use events::ClientEvent;
 pub use files::{OutgoingFile, Progress, ReceivedFile};
+pub use identity::PasswordStatus;
 pub use pipeline::{Pipeline, PipelineOptions, VoiceInput};
 pub use sim::LossSim;
 pub use transmit::TransmitMode;

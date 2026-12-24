@@ -249,8 +249,8 @@ their key backups. Messages sent after the backup are not on the server any more
 keeps the ones it had in its old local cache, apart from the new history.
 
 **A restore undoes every change made after the backup**, security changes included: a device
-revoked since then is active again, an account that reset its identity is back on its old
-recovery phrase and identity key, a disabled account or a revoked session works again. After
+revoked since then is active again, an account that changed its chat password or reset its
+identity is back on the old password and identity key, a disabled account or a revoked session works again. After
 a restore, revoke those devices and sessions again, and ask the people concerned to reset
 their identity again if they had to.
 

@@ -1,5 +1,5 @@
-//! Identities and encryption between real clients and a real server: recovery with the
-//! phrase, what the server keeps, removal, identity changes.
+//! Identities and encryption between real clients and a real server: new devices with
+//! the chat password or a recovery phrase, what the server keeps, removal, identity changes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,10 +9,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::*;
-use vocal_client_core::{ChatBody, ClientError, ClientEvent, IdentityStatus, RecoveryPhrase};
+use vocal_client_core::{
+    ChatBody, ClientError, ClientEvent, Credentials, IdentityStatus, PasswordStatus, RecoveryPhrase,
+};
 
 #[tokio::test]
-async fn new_device_recovers_history_with_phrase() {
+async fn new_device_reads_history_with_chat_password() {
     let server = TestServer::start().await;
     let stores = tempfile::tempdir().unwrap();
     let mut alice = Chatter::join(&server, "alice", stores.path()).await;
@@ -43,13 +45,23 @@ async fn new_device_recovers_history_with_phrase() {
         phone.client.identity_status(),
         IdentityStatus::NeedsRecovery
     );
+    assert_eq!(
+        phone.client.chat_password().await.unwrap(),
+        PasswordStatus::Set
+    );
+    assert!(matches!(
+        phone
+            .client
+            .unlock_identity("marmotte 48 sous la neige")
+            .await,
+        Err(ClientError::WrongChatPassword)
+    ));
     let wrong = RecoveryPhrase::generate().unwrap();
     assert!(matches!(
-        phone.client.recover_identity(&wrong).await,
+        phone.client.recover_identity(&wrong, None).await,
         Err(ClientError::WrongPhrase)
     ));
-    let phrase = alice.phrase.take().unwrap();
-    phone.client.recover_identity(&phrase).await.unwrap();
+    phone.client.unlock_identity(CHAT_PASSWORD).await.unwrap();
     assert_eq!(phone.client.identity_status(), IdentityStatus::Ready);
 
     let lobby = phone.lobby().await;
@@ -65,6 +77,163 @@ async fn new_device_recovers_history_with_phrase() {
     // The new device is in the group too.
     let after = bob.say("for both devices").await;
     phone.hears(after, "for both devices").await;
+}
+
+const NEW_PASSWORD: &str = "sept renards bleus au quai";
+
+/// Connects `name` with a new store and waits until the chat asks for its identity.
+async fn new_device(server: &TestServer, name: &str, store: &Path) -> Chatter {
+    let mut device = Chatter::connect(server.chat_options(name, store).await).await;
+    wait_event(&mut device.events, |e| {
+        matches!(e, ClientEvent::IdentityNeeded(_))
+    })
+    .await;
+    device
+}
+
+#[tokio::test]
+async fn chat_password_changes_without_losing_anything() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    let alice = Chatter::join(&server, "alice", stores.path()).await;
+    let id = alice.say("before the change").await;
+    let code = alice.client.safety_code(alice.user_id).await.unwrap();
+    assert!(matches!(
+        alice
+            .client
+            .change_chat_password("wrong one", NEW_PASSWORD)
+            .await,
+        Err(ClientError::WrongChatPassword)
+    ));
+    alice
+        .client
+        .change_chat_password(CHAT_PASSWORD, NEW_PASSWORD)
+        .await
+        .unwrap();
+    assert_eq!(alice.client.identity_status(), IdentityStatus::Ready);
+
+    let second = tempfile::tempdir().unwrap();
+    let phone = new_device(&server, "alice", second.path()).await;
+    assert!(matches!(
+        phone.client.unlock_identity(CHAT_PASSWORD).await,
+        Err(ClientError::WrongChatPassword)
+    ));
+    phone.client.unlock_identity(NEW_PASSWORD).await.unwrap();
+    let lobby = phone.lobby().await;
+    assert_eq!(
+        lobby.last().map(|i| (i.id, body_text(i))),
+        Some((id, Some("before the change")))
+    );
+    // Same identity: nobody has anything to accept.
+    assert_eq!(phone.client.safety_code(alice.user_id).await.unwrap(), code);
+}
+
+#[tokio::test]
+async fn weak_and_account_passwords_are_refused() {
+    let server = TestServer::start().await;
+    let store = tempfile::tempdir().unwrap();
+    let mut options = server.chat_options("alice", store.path()).await;
+    // Good enough for the chat, but the server receives it at each sign-in.
+    let Credentials::Password { password, .. } = &mut options.credentials else {
+        panic!("tests sign in with a password");
+    };
+    let account_password = password.clone();
+    let mut alice = Chatter::connect(options).await;
+    wait_event(&mut alice.events, |e| {
+        matches!(e, ClientEvent::IdentityNeeded(IdentityStatus::NeedsSetup))
+    })
+    .await;
+    assert!(matches!(
+        alice.client.create_identity(&account_password).await,
+        Err(ClientError::SamePassword)
+    ));
+    for weak in ["1234", "1234567890"] {
+        assert!(matches!(
+            alice.client.create_identity(weak).await,
+            Err(ClientError::E2e(_))
+        ));
+    }
+    assert_eq!(alice.client.identity_status(), IdentityStatus::NeedsSetup);
+    alice.client.create_identity(CHAT_PASSWORD).await.unwrap();
+}
+
+/// An account as 0.3.0-rc.1 made it: an identity key, no sealed secret.
+async fn phrase_account(server: &TestServer, user_id: u64) -> RecoveryPhrase {
+    let phrase = RecoveryPhrase::generate().unwrap();
+    let key = phrase.secret().derive().unwrap().identity.public_key();
+    server
+        .handle()
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "INSERT INTO identity_keys (user_id, public_key, changed_at) VALUES (?1, ?2, 0)",
+                (i64::try_from(user_id).unwrap(), key.as_slice()),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    phrase
+}
+
+#[tokio::test]
+async fn phrase_accounts_move_to_a_chat_password() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    // The account exists once it has signed in; its identity is then written as rc.1 did.
+    let alice = new_device(&server, "alice", stores.path()).await;
+    let phrase = phrase_account(&server, alice.user_id).await;
+    alice.close().await;
+
+    let first = new_device(&server, "alice", stores.path()).await;
+    assert_eq!(
+        first.client.identity_status(),
+        IdentityStatus::NeedsRecovery
+    );
+    assert_eq!(
+        first.client.chat_password().await.unwrap(),
+        PasswordStatus::PhraseOnly
+    );
+    assert!(matches!(
+        first.client.unlock_identity(CHAT_PASSWORD).await,
+        Err(ClientError::NoChatPassword)
+    ));
+    // The phrase still works alone, as in rc.1; then, on the unlocked device, it sets the
+    // password.
+    first.client.recover_identity(&phrase, None).await.unwrap();
+    let id = first.say("from the phrase account").await;
+    assert_eq!(
+        first.client.chat_password().await.unwrap(),
+        PasswordStatus::PhraseOnly
+    );
+    first
+        .client
+        .recover_identity(&phrase, Some(CHAT_PASSWORD))
+        .await
+        .unwrap();
+
+    let second_store = tempfile::tempdir().unwrap();
+    let second = new_device(&server, "alice", second_store.path()).await;
+    second.client.unlock_identity(CHAT_PASSWORD).await.unwrap();
+    assert_eq!(second.lobby().await.last().map(|i| i.id), Some(id));
+
+    // Password forgotten, phrase kept: a new device unlocks and gets a new password.
+    let third_store = tempfile::tempdir().unwrap();
+    let third = new_device(&server, "alice", third_store.path()).await;
+    third
+        .client
+        .recover_identity(&phrase, Some(NEW_PASSWORD))
+        .await
+        .unwrap();
+    assert_eq!(
+        body_text(third.lobby().await.last().unwrap()),
+        Some("from the phrase account")
+    );
+    second
+        .client
+        .change_chat_password(NEW_PASSWORD, CHAT_PASSWORD)
+        .await
+        .unwrap();
 }
 
 /// Every file under `dir`, read whole.
@@ -95,6 +264,7 @@ async fn database_alone_reveals_no_message() {
         "the eagle lands at midnight",
         "Zanzibar-7731 is the code",
         "an edited secret: periwinkle",
+        CHAT_PASSWORD,
     ];
     let first = alice.say(secrets[0]).await;
     let second = alice.say(secrets[1]).await;
@@ -196,8 +366,8 @@ async fn identity_change_is_shown_and_must_be_accepted() {
             .is_empty()
     );
 
-    // Bob lost his phrase: a reset revokes his other devices and warns everyone.
-    bob.phrase = Some(bob.client.reset_identity().await.unwrap());
+    // Bob forgot his chat password: a reset revokes his other devices and warns everyone.
+    bob.client.reset_identity(NEW_PASSWORD).await.unwrap();
     wait_event(
         &mut alice.events,
         |e| matches!(e, ClientEvent::IdentityChanged { user_id } if *user_id == bob_id),

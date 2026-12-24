@@ -1,4 +1,4 @@
-//! The account's Ed25519 identity key, derived from the recovery phrase.
+//! The account's Ed25519 identity key, derived from the account secret.
 
 use std::fmt;
 
@@ -16,7 +16,7 @@ impl IdentityKey {
         Self(SigningKey::from_bytes(seed))
     }
 
-    /// A random identity, for tests; accounts derive theirs from the phrase.
+    /// A random identity, for tests; accounts derive theirs from their secret.
     pub fn generate() -> Result<Self, E2eError> {
         let mut seed = Zeroizing::new([0u8; 32]);
         random::fill(seed.as_mut())?;

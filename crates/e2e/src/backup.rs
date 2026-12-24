@@ -10,12 +10,12 @@ use zeroize::Zeroizing;
 use crate::content::{open, seal};
 use crate::{E2eError, random};
 
-/// Derived from the recovery phrase; seals the account's key backups.
+/// Derived from the account secret; seals the account's key backups.
 #[derive(Clone)]
 pub struct BackupKey(Zeroizing<[u8; 32]>);
 
 impl BackupKey {
-    /// A key kept by the application (in its encrypted local store) since the phrase gave it.
+    /// A key kept by the application (in its encrypted local store) since the account secret gave it.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(Zeroizing::new(bytes))
     }
@@ -25,7 +25,7 @@ impl BackupKey {
         self.0.clone()
     }
 
-    /// A random key, for tests; accounts derive theirs from the phrase.
+    /// A random key, for tests; accounts derive theirs from their secret.
     pub fn generate() -> Result<Self, E2eError> {
         let mut key = Zeroizing::new([0u8; 32]);
         random::fill(key.as_mut())?;

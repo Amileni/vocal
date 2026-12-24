@@ -20,6 +20,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_notification::NotificationExt as _;
+use zeroize::Zeroizing;
 
 use background::{CloseOutcome, Launch};
 
@@ -28,8 +29,8 @@ use settings::{AudioSettings, PersonVolume, Settings};
 pub use about::{About, about_info};
 pub use chat::ChatStatus;
 pub use commands::{
-    AudioDevices, AudioPair, ChannelView, CommandError, ConnectRequest, Core, DeviceLists, Emit,
-    Invite, MemberView, UiEvent,
+    AudioDevices, AudioPair, ChannelView, ChatPasswordView, CommandError, ConnectRequest, Core,
+    DeviceLists, Emit, Invite, MemberView, UiEvent,
 };
 pub use tokens::{MemoryStore, TokenStore};
 
@@ -306,18 +307,45 @@ async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
 }
 
 #[tauri::command]
-async fn identity_create(core: State<'_, Arc<Core>>) -> Result<String, CommandError> {
-    core.create_identity().await
+async fn identity_create(core: State<'_, Arc<Core>>, password: String) -> Result<(), CommandError> {
+    core.create_identity(&Zeroizing::new(password)).await
 }
 
 #[tauri::command]
-async fn identity_recover(core: State<'_, Arc<Core>>, words: String) -> Result<(), CommandError> {
-    core.recover_identity(&words).await
+async fn identity_unlock(core: State<'_, Arc<Core>>, password: String) -> Result<(), CommandError> {
+    core.unlock_identity(&Zeroizing::new(password)).await
 }
 
 #[tauri::command]
-async fn identity_reset(core: State<'_, Arc<Core>>) -> Result<String, CommandError> {
-    core.reset_identity().await
+async fn identity_recover(
+    core: State<'_, Arc<Core>>,
+    words: String,
+    password: String,
+) -> Result<(), CommandError> {
+    core.recover_identity(&Zeroizing::new(words), &Zeroizing::new(password))
+        .await
+}
+
+#[tauri::command]
+async fn identity_reset(core: State<'_, Arc<Core>>, password: String) -> Result<(), CommandError> {
+    core.reset_identity(&Zeroizing::new(password)).await
+}
+
+#[tauri::command]
+async fn chat_password(
+    core: State<'_, Arc<Core>>,
+) -> Result<commands::ChatPasswordView, CommandError> {
+    core.chat_password().await
+}
+
+#[tauri::command]
+async fn change_chat_password(
+    core: State<'_, Arc<Core>>,
+    current: String,
+    new: String,
+) -> Result<(), CommandError> {
+    core.change_chat_password(&Zeroizing::new(current), &Zeroizing::new(new))
+        .await
 }
 
 #[tauri::command]
@@ -660,7 +688,10 @@ pub fn run() -> tauri::Result<()> {
             chat_save_attachment,
             open_link,
             identity_create,
+            identity_unlock,
             identity_recover,
+            chat_password,
+            change_chat_password,
             identity_reset,
             account_devices,
             revoke_device,

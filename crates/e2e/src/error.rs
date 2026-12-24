@@ -3,6 +3,10 @@
 pub enum E2eError {
     #[error("not a valid 24-word recovery phrase")]
     BadPhrase,
+    #[error("the chat password must have 10 to 128 characters")]
+    PasswordLength,
+    #[error("this chat password is too easy to guess")]
+    WeakPassword,
     #[error("the device certificate is not valid for this account")]
     BadCertificate,
     #[error("a key has the wrong length")]

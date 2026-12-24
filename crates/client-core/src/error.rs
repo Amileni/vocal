@@ -61,6 +61,14 @@ pub enum ClientError {
     IdentityNotReady(IdentityStatus),
     #[error("this recovery phrase is not the account's")]
     WrongPhrase,
+    #[error("wrong chat password")]
+    WrongChatPassword,
+    #[error("this account has no chat password yet, only a recovery phrase")]
+    NoChatPassword,
+    #[error("the chat password must differ from the account password, which the server receives")]
+    SamePassword,
+    #[error("the server is too old for the chat password: it must be updated first")]
+    NoPasswordSupport,
     #[error("the server kept refusing the change: other changes won the race")]
     Conflict,
     #[error("message {0} is unknown on this device, or not this account's")]

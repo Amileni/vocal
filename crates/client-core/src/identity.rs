@@ -1,27 +1,79 @@
 //! The account's identity on this device (`06-security.md`): created on the first device,
-//! recovered with the phrase on the others, reset when the phrase is lost; and the identity
-//! changes of other accounts.
+//! unlocked with the chat password (or the recovery phrase of an older account) on the
+//! others, reset when both are lost; and the identity changes of other accounts.
+
+use std::fmt;
 
 use tracing::{info, warn};
-use vocal_e2e::{AccountSecrets, RecoveryPhrase};
+use vocal_e2e::{AccountSecret, AccountSecrets, ChatPassword, E2eError, RecoveryPhrase};
 use vocal_protocol::pb::{self, client_message::Body as Out, server_message::Body as In};
 
 use crate::chat::{ChatState, IdentityStatus, Own, key32};
-use crate::connection::{expect_ok, server_error};
+use crate::connection::{Credentials, expect_ok, server_error};
 use crate::{ClientError, ClientEvent};
 
-/// The phrase's key derivation is slow on purpose: off the async threads.
-async fn derive(phrase: RecoveryPhrase) -> Result<(RecoveryPhrase, AccountSecrets), ClientError> {
-    tokio::task::spawn_blocking(move || {
-        let secrets = phrase.derive()?;
-        Ok((phrase, secrets))
-    })
-    .await
-    .map_err(|_| ClientError::Unexpected("key derivation stopped"))?
+/// Whether the account has a chat password, from [`crate::Client::chat_password`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasswordStatus {
+    /// The chat password unlocks a new device.
+    Set,
+    /// An account of 0.3.0-rc.1, with a recovery phrase only.
+    PhraseOnly,
+    /// The server is too old to keep a chat password.
+    Unsupported,
 }
 
-async fn new_phrase() -> Result<(RecoveryPhrase, AccountSecrets), ClientError> {
-    derive(RecoveryPhrase::generate()?).await
+/// Recognizes the password this client signed in with, without keeping it: the server
+/// receives that one, so it must not protect the chat.
+pub(crate) struct LoginPassword {
+    key: [u8; 32],
+    digest: blake3::Hash,
+}
+
+impl LoginPassword {
+    /// `None` for a sign-in with a token, or without randomness.
+    pub(crate) fn of(credentials: &Credentials) -> Option<Self> {
+        let Credentials::Password { password, .. } = credentials else {
+            return None;
+        };
+        let mut key = [0u8; 32];
+        aws_lc_rs::rand::fill(&mut key).ok()?;
+        Some(Self {
+            key,
+            digest: blake3::keyed_hash(&key, password.as_bytes()),
+        })
+    }
+
+    fn is(&self, password: &str) -> bool {
+        blake3::keyed_hash(&self.key, password.as_bytes()) == self.digest
+    }
+}
+
+impl fmt::Debug for LoginPassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LoginPassword(redacted)")
+    }
+}
+
+/// The key derivations are slow on purpose: off the async threads.
+async fn slow<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, E2eError> + Send + 'static,
+) -> Result<T, ClientError> {
+    Ok(tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| ClientError::Unexpected("key derivation stopped"))??)
+}
+
+/// A new account secret: its keys, and itself sealed with `password`.
+async fn new_secret(
+    password: ChatPassword,
+    user_id: u64,
+) -> Result<(AccountSecrets, Vec<u8>), ClientError> {
+    slow(move || {
+        let secret = AccountSecret::generate()?;
+        Ok((secret.derive()?, secret.seal(&password, user_id)?))
+    })
+    .await
 }
 
 impl ChatState {
@@ -60,7 +112,7 @@ impl ChatState {
             }
             Some(own) if own.user_id == user_id => {
                 // Reset elsewhere: this device was revoked with the old identity.
-                info!("the account's identity changed: this device needs the new phrase");
+                info!("the account's identity changed: this device must be unlocked again");
                 self.forget_own()?;
                 Ok(IdentityStatus::NeedsRecovery)
             }
@@ -77,7 +129,7 @@ impl ChatState {
     }
 
     /// `RegisterDevice` with the device's certificate. `Ok(false)`: the server revoked this
-    /// device, which now needs the phrase again.
+    /// device, which now needs the chat password again.
     pub(crate) async fn register_device(&mut self) -> Result<bool, ClientError> {
         let certificate = self
             .device
@@ -104,7 +156,7 @@ impl ChatState {
         }
     }
 
-    /// Keeps the secrets the phrase gave and certifies this device with them.
+    /// Keeps the account's secrets and certifies this device with them.
     fn adopt(&mut self, secrets: &AccountSecrets) -> Result<(), ClientError> {
         let user_id = self.user_id()?;
         let public_key = secrets.identity.public_key();
@@ -134,50 +186,172 @@ impl ChatState {
         Err(ClientError::IdentityNotReady(IdentityStatus::NeedsRecovery))
     }
 
-    pub(crate) async fn create_identity(&mut self) -> Result<RecoveryPhrase, ClientError> {
+    /// Checks a chat password the user chooses.
+    fn choose_password(&self, password: &str) -> Result<ChatPassword, ClientError> {
+        if self.login.as_ref().is_some_and(|login| login.is(password)) {
+            return Err(ClientError::SamePassword);
+        }
+        Ok(ChatPassword::choose(password)?)
+    }
+
+    /// The sealed account secret the server keeps, `None` if there is none.
+    async fn sealed_secret(&mut self) -> Result<Option<Vec<u8>>, ClientError> {
+        let reply = self
+            .request(Out::GetSealedSecret(pb::GetSealedSecret {}))
+            .await?;
+        match reply {
+            In::SealedSecret(reply) => {
+                Ok((!reply.sealed_secret.is_empty()).then_some(reply.sealed_secret))
+            }
+            // A server from before the chat password does not know the request.
+            In::Error(error) if error.code() == pb::ErrorCode::BadRequest => {
+                Err(ClientError::NoPasswordSupport)
+            }
+            In::Error(error) => Err(server_error(error)),
+            _ => Err(ClientError::Unexpected("expected SealedSecret")),
+        }
+    }
+
+    pub(crate) async fn password_status(&mut self) -> Result<PasswordStatus, ClientError> {
+        match self.sealed_secret().await {
+            Ok(Some(_)) => Ok(PasswordStatus::Set),
+            Ok(None) => Ok(PasswordStatus::PhraseOnly),
+            Err(ClientError::NoPasswordSupport) => Ok(PasswordStatus::Unsupported),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn put_sealed_secret(
+        &mut self,
+        public_key: [u8; 32],
+        sealed_secret: Vec<u8>,
+    ) -> Result<(), ClientError> {
+        expect_ok(
+            self.request(Out::PutSealedSecret(pb::PutSealedSecret {
+                public_key: public_key.to_vec(),
+                sealed_secret,
+            }))
+            .await?,
+        )
+    }
+
+    pub(crate) async fn create_identity(&mut self, password: &str) -> Result<(), ClientError> {
         match self.status() {
             IdentityStatus::NeedsSetup => {}
             status => return Err(ClientError::IdentityNotReady(status)),
         }
-        let (phrase, secrets) = new_phrase().await?;
+        let password = self.choose_password(password)?;
+        // An older server would drop the sealed secret without a word, and the history with
+        // it: ask first.
+        self.sealed_secret().await?;
+        let (secrets, sealed_secret) = new_secret(password, self.user_id()?).await?;
         expect_ok(
             self.request(Out::RegisterIdentity(pb::RegisterIdentity {
                 public_key: secrets.identity.public_key().to_vec(),
+                sealed_secret,
             }))
             .await?,
         )?;
         self.register_with(&secrets).await?;
-        self.start().await?;
-        Ok(phrase)
+        self.start().await
     }
 
-    pub(crate) async fn recover_identity(
-        &mut self,
-        phrase: &RecoveryPhrase,
-    ) -> Result<(), ClientError> {
+    /// The account secret behind the chat password.
+    async fn open_secret(&mut self, password: &str) -> Result<AccountSecret, ClientError> {
+        let sealed = self
+            .sealed_secret()
+            .await?
+            .ok_or(ClientError::NoChatPassword)?;
+        let user_id = self.user_id()?;
+        let password = ChatPassword::typed(password);
+        match slow(move || AccountSecret::open(&sealed, &password, user_id)).await {
+            Err(ClientError::E2e(E2eError::Decrypt)) => Err(ClientError::WrongChatPassword),
+            other => other,
+        }
+    }
+
+    pub(crate) async fn unlock_identity(&mut self, password: &str) -> Result<(), ClientError> {
         match self.status() {
             IdentityStatus::NeedsRecovery => {}
             status => return Err(ClientError::IdentityNotReady(status)),
         }
-        let phrase = RecoveryPhrase::parse(phrase.words())?;
-        let (_, secrets) = derive(phrase).await?;
+        let secret = self.open_secret(password).await?;
+        let secrets = slow(move || secret.derive()).await?;
         let user_id = self.user_id()?;
+        // The secret must give the identity others know, not one sealed before a reset.
         if self.server_identity(user_id).await? != Some(secrets.identity.public_key()) {
-            return Err(ClientError::WrongPhrase);
+            return Err(ClientError::WrongChatPassword);
         }
         self.register_with(&secrets).await?;
         self.start().await
     }
 
-    pub(crate) async fn reset_identity(&mut self) -> Result<RecoveryPhrase, ClientError> {
+    /// With the phrase: unlocks this device if it needs it, and sets the chat password if one
+    /// is given.
+    pub(crate) async fn recover_identity(
+        &mut self,
+        phrase: &RecoveryPhrase,
+        password: Option<&str>,
+    ) -> Result<(), ClientError> {
+        let locked = match self.status() {
+            IdentityStatus::NeedsRecovery => true,
+            IdentityStatus::Ready => false,
+            status => return Err(ClientError::IdentityNotReady(status)),
+        };
+        let password = password.map(|p| self.choose_password(p)).transpose()?;
+        let user_id = self.user_id()?;
+        let secret = phrase.secret();
+        let (secret, secrets) = slow(move || {
+            let secrets = secret.derive()?;
+            Ok((secret, secrets))
+        })
+        .await?;
+        let public_key = secrets.identity.public_key();
+        if self.server_identity(user_id).await? != Some(public_key) {
+            return Err(ClientError::WrongPhrase);
+        }
+        if let Some(password) = password {
+            self.sealed_secret().await?;
+            let sealed = slow(move || secret.seal(&password, user_id)).await?;
+            self.put_sealed_secret(public_key, sealed).await?;
+        }
+        if locked {
+            self.register_with(&secrets).await?;
+            self.start().await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn change_password(
+        &mut self,
+        current: &str,
+        new: &str,
+    ) -> Result<(), ClientError> {
+        self.require_ready()?;
+        let new = self.choose_password(new)?;
+        let user_id = self.user_id()?;
+        let secret = self.open_secret(current).await?;
+        let (public_key, sealed) = slow(move || {
+            let public_key = secret.derive()?.identity.public_key();
+            Ok((public_key, secret.seal(&new, user_id)?))
+        })
+        .await?;
+        // The server refuses it if the identity changed meanwhile.
+        self.put_sealed_secret(public_key, sealed).await
+    }
+
+    pub(crate) async fn reset_identity(&mut self, password: &str) -> Result<(), ClientError> {
         match self.status() {
             IdentityStatus::Ready | IdentityStatus::NeedsRecovery => {}
             status => return Err(ClientError::IdentityNotReady(status)),
         }
-        let (phrase, secrets) = new_phrase().await?;
+        let password = self.choose_password(password)?;
+        self.sealed_secret().await?;
+        let (secrets, sealed_secret) = new_secret(password, self.user_id()?).await?;
         expect_ok(
             self.request(Out::ResetIdentity(pb::ResetIdentity {
                 public_key: secrets.identity.public_key().to_vec(),
+                sealed_secret,
             }))
             .await?,
         )?;
@@ -186,8 +360,7 @@ impl ChatState {
         self.device.forget_groups()?;
         self.register_with(&secrets).await?;
         self.groups_dirty = true;
-        self.start().await?;
-        Ok(phrase)
+        self.start().await
     }
 
     /// An `IdentityChange` event.

@@ -51,7 +51,10 @@ impl E2e {
         let public_key = e2e.identity.public_key().to_vec();
         let reply = e2e
             .client
-            .request(C::RegisterIdentity(pb::RegisterIdentity { public_key }))
+            .request(C::RegisterIdentity(pb::RegisterIdentity {
+                public_key,
+                sealed_secret: Vec::new(),
+            }))
             .await;
         assert_eq!(reply, S::Ok(pb::Ok {}));
         e2e.register_device().await;

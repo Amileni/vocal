@@ -27,6 +27,8 @@ pub(super) fn is_e2e(body: &In) -> bool {
             | In::GetGroupInfo(_)
             | In::Commit(_)
             | In::PutKeyBackups(_)
+            | In::GetSealedSecret(_)
+            | In::PutSealedSecret(_)
     )
 }
 
@@ -81,7 +83,13 @@ async fn handle(
     match body {
         In::RegisterIdentity(register) => {
             transaction(&shared.db, move |conn| {
-                devices::register_identity(conn, user_id, &register.public_key, now_ms())
+                devices::register_identity(
+                    conn,
+                    user_id,
+                    &register.public_key,
+                    &register.sealed_secret,
+                    now_ms(),
+                )
             })
             .await?;
             Ok(ok)
@@ -92,8 +100,14 @@ async fn handle(
             let _order = shared.chat_order.lock().await;
             let events = transaction(&shared.db, move |conn| {
                 let now = now_ms();
-                let Some(seq) =
-                    devices::reset_identity(conn, user_id, &reset.public_key, keep, now)?
+                let Some(seq) = devices::reset_identity(
+                    conn,
+                    user_id,
+                    &reset.public_key,
+                    &reset.sealed_secret,
+                    keep,
+                    now,
+                )?
                 else {
                     return Ok(Vec::new());
                 };
@@ -110,6 +124,21 @@ async fn handle(
             shared.broadcast_events(&events);
             shared.queue_reply(session, request_id, Out::Ok(pb::Ok {}));
             Ok(None)
+        }
+        In::GetSealedSecret(_) => {
+            let sealed_secret = transaction(&shared.db, move |conn| {
+                devices::sealed_secret(conn, user_id)
+            })
+            .await?;
+            Ok(Some(Out::SealedSecret(pb::SealedSecret { sealed_secret })))
+        }
+        In::PutSealedSecret(put) => {
+            transaction(&shared.db, move |conn| {
+                devices::put_sealed_secret(conn, user_id, &put.public_key, &put.sealed_secret)
+            })
+            .await?;
+            info!(user_id, "chat password set");
+            Ok(ok)
         }
         In::RegisterDevice(register) => {
             let bound = transaction(&shared.db, move |conn| {

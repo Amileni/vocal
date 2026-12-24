@@ -18,7 +18,7 @@ events(seq INTEGER PRIMARY KEY AUTOINCREMENT, channel_id, kind, message_id, hand
        user_id, created_at)
 read_state(user_id, channel_id, last_read_seq, PRIMARY KEY (user_id, channel_id))
 channel_members(user_id, channel_id, joined_seq, PRIMARY KEY (user_id, channel_id))
-identity_keys(user_id PRIMARY KEY, public_key, changed_at)
+identity_keys(user_id PRIMARY KEY, public_key, changed_at, sealed_secret)
 devices(id, user_id, name, signature_key UNIQUE, certificate, created_at, revoked_at)
 mls_groups(channel_id PRIMARY KEY, group_id UNIQUE, epoch, group_info)
 mls_handshakes(id, channel_id, epoch, message, created_at)

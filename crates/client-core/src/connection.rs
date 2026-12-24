@@ -22,6 +22,7 @@ use vocal_protocol::{
 };
 
 use crate::chat::{Chat, ChatOptions, Inbox, Push};
+use crate::identity::LoginPassword;
 use crate::trust::Verifier;
 use crate::{ClientError, ClientEvent, ServerTrust};
 
@@ -682,7 +683,10 @@ impl Client {
     ) -> Result<(Client, mpsc::Receiver<ClientEvent>), ClientError> {
         let (events, receiver) = mpsc::channel(EVENT_QUEUE);
         let chat = match options.chat.take() {
-            Some(chat) => Some(Arc::new(Chat::open(chat, events.downgrade())?)),
+            Some(chat) => {
+                let login = LoginPassword::of(&options.credentials);
+                Some(Arc::new(Chat::open(chat, login, events.downgrade())?))
+            }
             None => None,
         };
         let dialer = Dialer::new(options, chat.as_ref().map(|c| c.inbox())).await?;

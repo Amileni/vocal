@@ -125,9 +125,19 @@ fn identity_and_device_messages_round_trip() {
     use pb::server_message::Body as S;
     round_trip_client(C::RegisterIdentity(pb::RegisterIdentity {
         public_key: vec![1; 32],
+        sealed_secret: vec![3; 77],
     }));
     round_trip_client(C::ResetIdentity(pb::ResetIdentity {
         public_key: vec![2; 32],
+        sealed_secret: vec![3; 77],
+    }));
+    round_trip_client(C::GetSealedSecret(pb::GetSealedSecret {}));
+    round_trip_client(C::PutSealedSecret(pb::PutSealedSecret {
+        public_key: vec![2; 32],
+        sealed_secret: vec![3; 77],
+    }));
+    round_trip_server(S::SealedSecret(pb::SealedSecret {
+        sealed_secret: vec![3; 77],
     }));
     round_trip_client(C::RegisterDevice(pb::RegisterDevice {
         certificate: pb::DeviceCertificate {

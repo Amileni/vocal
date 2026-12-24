@@ -16,6 +16,8 @@ use crate::mls::MlsError;
 pub const KEY_LEN: usize = 32;
 /// Longest device name, in characters.
 pub const MAX_DEVICE_NAME: usize = 64;
+/// Largest sealed account secret: 77 bytes in the first layout, with room for others.
+pub const MAX_SEALED_SECRET: usize = 256;
 /// Most user ids in one `GetIdentities`.
 pub const MAX_IDENTITY_QUERY: usize = 1000;
 
@@ -74,15 +76,58 @@ pub(crate) fn identity_key(conn: &Connection, user_id: u64) -> Result<Option<Vec
         .optional()?)
 }
 
-/// Registers the account's first identity key; the same key again is accepted, another one
-/// is a `Conflict`.
+/// The sealed secret as stored: `None` when the client sent none.
+fn sealed_of(sealed: &[u8]) -> Result<Option<&[u8]>, MlsError> {
+    if sealed.len() > MAX_SEALED_SECRET {
+        return Err(MlsError::TooLarge);
+    }
+    Ok((!sealed.is_empty()).then_some(sealed))
+}
+
+/// The account's sealed secret, empty if it has none.
+pub(crate) fn sealed_secret(conn: &Connection, user_id: u64) -> Result<Vec<u8>, MlsError> {
+    Ok(conn
+        .query_row(
+            "SELECT sealed_secret FROM identity_keys WHERE user_id = ?1",
+            [to_sql(user_id)],
+            |r| r.get::<_, Option<Vec<u8>>>(0),
+        )
+        .optional()?
+        .flatten()
+        .unwrap_or_default())
+}
+
+/// Replaces the account's sealed secret; `public_key` must be the registered identity key, so
+/// that a device still on an old identity cannot overwrite the secret of the new one.
+pub(crate) fn put_sealed_secret(
+    conn: &Connection,
+    user_id: u64,
+    public_key: &[u8],
+    sealed: &[u8],
+) -> Result<(), MlsError> {
+    let key = key_of(public_key)?;
+    let sealed = sealed_of(sealed)?.ok_or(MlsError::BadRequest("empty sealed secret"))?;
+    let changed = conn.execute(
+        "UPDATE identity_keys SET sealed_secret = ?3 WHERE user_id = ?1 AND public_key = ?2",
+        params![to_sql(user_id), key.as_slice(), sealed],
+    )?;
+    if changed == 0 {
+        return Err(MlsError::Conflict("not the account's identity key"));
+    }
+    Ok(())
+}
+
+/// Registers the account's first identity key with its sealed secret; the same key again is
+/// accepted and changes nothing, another one is a `Conflict`.
 pub(crate) fn register_identity(
     conn: &Connection,
     user_id: u64,
     public_key: &[u8],
+    sealed: &[u8],
     now: i64,
 ) -> Result<(), MlsError> {
     let key = key_of(public_key)?;
+    let sealed = sealed_of(sealed)?;
     match identity_key(conn, user_id)? {
         Some(existing) if existing == key => Ok(()),
         Some(_) => Err(MlsError::Conflict(
@@ -90,36 +135,40 @@ pub(crate) fn register_identity(
         )),
         None => {
             conn.execute(
-                "INSERT INTO identity_keys (user_id, public_key, changed_at) VALUES (?1, ?2, ?3)",
-                params![to_sql(user_id), key.as_slice(), now],
+                "INSERT INTO identity_keys (user_id, public_key, changed_at, sealed_secret)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![to_sql(user_id), key.as_slice(), now, sealed],
             )?;
             Ok(())
         }
     }
 }
 
-/// Replaces the account's identity key and revokes its devices except `keep` (the device of
+/// Replaces the account's identity key and sealed secret, and revokes its devices except `keep` (the device of
 /// the session asking). Returns the `seq` of the identity change event, `None` if the key was
 /// already this one or the account had none (then it is simply registered).
 pub(crate) fn reset_identity(
     conn: &Connection,
     user_id: u64,
     public_key: &[u8],
+    sealed: &[u8],
     keep: Option<u64>,
     now: i64,
 ) -> Result<Option<u64>, MlsError> {
     let key = key_of(public_key)?;
+    let new_sealed = sealed_of(sealed)?;
     match identity_key(conn, user_id)? {
         None => {
-            register_identity(conn, user_id, &key, now)?;
+            register_identity(conn, user_id, &key, sealed, now)?;
             return Ok(None);
         }
         Some(existing) if existing == key => return Ok(None),
         Some(_) => {}
     }
     conn.execute(
-        "UPDATE identity_keys SET public_key = ?2, changed_at = ?3 WHERE user_id = ?1",
-        params![to_sql(user_id), key.as_slice(), now],
+        "UPDATE identity_keys SET public_key = ?2, changed_at = ?3, sealed_secret = ?4
+         WHERE user_id = ?1",
+        params![to_sql(user_id), key.as_slice(), now, new_sealed],
     )?;
     conn.execute(
         "UPDATE devices SET revoked_at = ?3

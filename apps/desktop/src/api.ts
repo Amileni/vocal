@@ -116,6 +116,9 @@ export type Device = {
   current: boolean;
 };
 
+/** How the account's chat is protected; `phraseOnly`: an account made with 0.3.0-rc.1. */
+export type ChatPassword = "set" | "phraseOnly" | "unsupported";
+
 export type IdentityChange = { userId: number; name: string };
 
 /// A `vocal://connect` link from the invitation page: fills in the sign-in form.
@@ -266,11 +269,18 @@ export const api = {
     invoke<string>("chat_save_attachment", { messageId, index }),
   /** Opens an http(s) link in the system browser. */
   openLink: (url: string) => invoke<void>("open_link", { url }),
-  /** Creates the account's identity; returns the recovery phrase, shown once. */
-  createIdentity: () => invoke<string>("identity_create"),
-  recoverIdentity: (words: string) => invoke<void>("identity_recover", { words }),
-  /** Replaces a lost identity; returns the new phrase, shown once. */
-  resetIdentity: () => invoke<string>("identity_reset"),
+  /** Creates the account's identity, under the chat password. */
+  createIdentity: (password: string) => invoke<void>("identity_create", { password }),
+  /** Unlocks the chat on this device with the chat password. */
+  unlockIdentity: (password: string) => invoke<void>("identity_unlock", { password }),
+  /** The 24 words of an older account: unlock if needed, and set the password (empty: none). */
+  recoverIdentity: (words: string, password: string) =>
+    invoke<void>("identity_recover", { words, password }),
+  /** Replaces a lost identity, under a new chat password. */
+  resetIdentity: (password: string) => invoke<void>("identity_reset", { password }),
+  chatPassword: () => invoke<ChatPassword>("chat_password"),
+  changeChatPassword: (current: string, next: string) =>
+    invoke<void>("change_chat_password", { current, new: next }),
   devices: () => invoke<Device[]>("account_devices"),
   revokeDevice: (deviceId: number) => invoke<void>("revoke_device", { deviceId }),
   safetyCode: (userId: number) => invoke<string | null>("safety_code", { userId }),
