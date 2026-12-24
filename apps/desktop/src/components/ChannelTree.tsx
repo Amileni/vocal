@@ -1,6 +1,6 @@
 import { buildTree, isSpeaking, type TreeNode, type ViewState } from "../state";
 
-import type { Member } from "../api";
+import type { Channel, Member } from "../api";
 
 type Props = {
   state: ViewState;
@@ -12,6 +12,8 @@ type Props = {
   onJoin: (channelId: number) => void;
   /** Right-click on another member. */
   onMemberMenu: (member: Member, x: number, y: number) => void;
+  /** Right-click on a channel. */
+  onChannelMenu: (channel: Channel, x: number, y: number) => void;
 };
 
 const PROFILE_LABELS: Record<string, string> = {
@@ -35,7 +37,7 @@ export function ChannelTree(props: Props) {
 }
 
 function ChannelNode(props: { node: TreeNode } & Props) {
-  const { node, state, onJoin, onMemberMenu, onOpen } = props;
+  const { node, state, onChannelMenu, onJoin, onMemberMenu, onOpen } = props;
   const here = state.sessionId !== null && state.members.get(state.sessionId)?.channelId === node.channel.id;
   const unread = props.unread.get(node.channel.id);
   const classes = ["channel", here && "current", props.openChannel === node.channel.id && "open"]
@@ -48,6 +50,10 @@ function ChannelNode(props: { node: TreeNode } & Props) {
         title="Click to open the chat, double-click to join"
         onClick={() => onOpen(node.channel.id)}
         onDoubleClick={() => onJoin(node.channel.id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onChannelMenu(node.channel, e.clientX, e.clientY);
+        }}
       >
         {node.channel.name}
         <span className="profile">{PROFILE_LABELS[node.channel.profile] ?? node.channel.profile}</span>

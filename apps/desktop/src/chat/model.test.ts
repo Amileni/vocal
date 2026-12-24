@@ -86,6 +86,42 @@ describe("message list", () => {
   });
 });
 
+describe("message groups", () => {
+  const minute = 60_000;
+  /** Which messages continue the one above, and so do not repeat its author. */
+  const continued = (messages: Message[], notices?: Parameters<typeof timeline>[1]) =>
+    timeline({ messages, hasMore: false, loaded: true }, notices)
+      .filter((i) => i.kind === "message")
+      .map((i) => i.continued);
+
+  it("name the author once for messages in a row", () => {
+    expect(continued([message(1, "a"), message(2, "b"), message(3, "c")])).toEqual([false, true, true]);
+  });
+
+  it("start again with another author", () => {
+    expect(continued([message(1, "a"), message(2, "b", { authorId: 8 }), message(3, "c")])).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("start again after a pause of seven minutes", () => {
+    const at = (id: number, createdAtMs: number) => message(id, "x", { createdAtMs });
+    expect(continued([at(1, 0), at(2, 6 * minute), at(3, 13 * minute)])).toEqual([false, true, false]);
+  });
+
+  it("start again with a reply, and after a notice", () => {
+    expect(continued([message(1, "a"), message(2, "b", { replyTo: 1 })])).toEqual([false, false]);
+    expect(
+      continued(
+        [message(1, "a", { createdAtMs: 100 }), message(2, "b", { createdAtMs: 300 })],
+        [{ key: 1, atMs: 200, text: "Bob joined" }],
+      ),
+    ).toEqual([false, false]);
+  });
+});
+
 describe("unread counters", () => {
   it("follow the unread events and disappear at zero", () => {
     let state = run([

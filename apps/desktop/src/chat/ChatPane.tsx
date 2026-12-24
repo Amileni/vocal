@@ -2,6 +2,9 @@
 // mentions, attachments and the typing indicator (T3.9).
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message } from "../api";
+import { ContextMenu, MenuItem } from "../components/ContextMenu";
+import { Dialog } from "../components/Dialog";
+import { nativeMenuAllowed } from "../ui";
 import { MessageText } from "./Markdown";
 import {
   applyMention,
@@ -52,6 +55,14 @@ export function ChatPane(props: Props) {
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
   const [viewer, setViewer] = useState<{ messageId: number; attachment: Attachment } | null>(null);
+  const [menu, setMenu] = useState<{
+    message: Message;
+    x: number;
+    y: number;
+    /** Text selected, and the link under the pointer, when the menu opened. */
+    selection: string;
+    link: string | null;
+  } | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
   // The typing indicator expires on its own.
@@ -182,11 +193,31 @@ export function ChatPane(props: Props) {
     });
   };
 
-  const renderMessage = (m: Message) => {
+  const renderMessage = (m: Message, continued: boolean) => {
     const parent = m.replyTo ? byId.get(m.replyTo) : undefined;
     const mayDelete = m.own || channel.canManageMessages;
+    const edited = m.editedAtMs !== 0 && m.kind === "content";
+    const classes = ["chat-message", m.mentionsMe && "mention", continued && "continued"];
     return (
-      <article key={m.id} className={m.mentionsMe ? "chat-message mention" : "chat-message"}>
+      <article
+        key={m.id}
+        className={classes.filter(Boolean).join(" ")}
+        aria-label={`${m.authorName}, ${time(m.createdAtMs)}`}
+        onContextMenu={(e) => {
+          const target = e.target as Element;
+          if (m.kind !== "content" || nativeMenuAllowed(target)) {
+            return;
+          }
+          e.preventDefault();
+          setMenu({
+            message: m,
+            x: e.clientX,
+            y: e.clientY,
+            selection: window.getSelection()?.toString() ?? "",
+            link: target.closest("a")?.getAttribute("href") ?? null,
+          });
+        }}
+      >
         {m.replyTo !== 0 && (
           <blockquote className="chat-quote">
             {parent
@@ -195,8 +226,8 @@ export function ChatPane(props: Props) {
           </blockquote>
         )}
         <header>
-          <span className="chat-author">{m.authorName}</span>
-          {m.authorBadges.map((b) => (
+          {!continued && <span className="chat-author">{m.authorName}</span>}
+          {(continued ? [] : m.authorBadges).map((b) => (
             <span
               key={b.name}
               className="chat-badge"
@@ -211,7 +242,7 @@ export function ChatPane(props: Props) {
             </span>
           ))}
           <time className="chat-time">{time(m.createdAtMs)}</time>
-          {m.editedAtMs !== 0 && m.kind === "content" && <span className="chat-time">(edited)</span>}
+          {edited && !continued && <span className="chat-time">(edited)</span>}
           <span className="spacer" />
           {m.kind === "content" && channel.canSend && (
             <button className="link" onClick={() => onComposer({ ...composer, replyTo: m.id })}>
@@ -270,6 +301,7 @@ export function ChatPane(props: Props) {
           ) : (
             m.text && <MessageText text={m.text} onLink={props.onLink} />
           ))}
+        {edited && continued && <span className="chat-time">(edited)</span>}
         {m.attachments.length > 0 && (
           <div className="chat-attachments">
             {m.attachments.map((a) =>
@@ -337,7 +369,7 @@ export function ChatPane(props: Props) {
         )}
         {timeline(chat, state.notices.get(channel.id)).map((item) =>
           item.kind === "message" ? (
-            renderMessage(item.message)
+            renderMessage(item.message, item.continued)
           ) : (
             <p key={`n${item.notice.key}`} className="chat-placeholder chat-notice">
               {item.notice.text}
@@ -445,7 +477,57 @@ export function ChatPane(props: Props) {
         </button>
       </div>
       {viewer && <PictureViewer {...viewer} onClose={() => setViewer(null)} />}
+      {menu && (
+        <MessageMenu
+          {...menu}
+          canReply={channel.canSend}
+          canDelete={menu.message.own || channel.canManageMessages}
+          onCopy={(text) =>
+            navigator.clipboard.writeText(text).catch(() => setError("Cannot copy the text."))
+          }
+          onReply={() => onComposer({ ...composer, replyTo: menu.message.id })}
+          onEdit={() => setEditing({ id: menu.message.id, text: menu.message.text })}
+          onDelete={() => setConfirmDelete(menu.message.id)}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </section>
+  );
+}
+
+/** Right-click on a message. */
+function MessageMenu(props: {
+  message: Message;
+  x: number;
+  y: number;
+  selection: string;
+  link: string | null;
+  canReply: boolean;
+  canDelete: boolean;
+  onCopy: (text: string) => void;
+  onReply: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onClose: () => void;
+}) {
+  const { message, selection, link } = props;
+  const pick = (action: () => void) => () => {
+    props.onClose();
+    action();
+  };
+  return (
+    <ContextMenu x={props.x} y={props.y} label={message.authorName} onClose={props.onClose}>
+      {selection && <MenuItem onClick={pick(() => props.onCopy(selection))}>Copy selection</MenuItem>}
+      {link && <MenuItem onClick={pick(() => props.onCopy(link))}>Copy link</MenuItem>}
+      {message.text && <MenuItem onClick={pick(() => props.onCopy(message.text))}>Copy message</MenuItem>}
+      {props.canReply && <MenuItem onClick={pick(props.onReply)}>Reply</MenuItem>}
+      {message.own && <MenuItem onClick={pick(props.onEdit)}>Edit</MenuItem>}
+      {props.canDelete && (
+        <MenuItem danger onClick={pick(props.onDelete)}>
+          Delete
+        </MenuItem>
+      )}
+    </ContextMenu>
   );
 }
 
@@ -453,22 +535,19 @@ export function ChatPane(props: Props) {
 export function LinkDialog({ href, onClose }: { href: string; onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
   return (
-    <div className="overlay" role="dialog" aria-label="Open link">
-      <div className="dialog">
-        <h2>Open this link?</h2>
-        <p className="chat-link-target">{href}</p>
-        {error && <p className="notice">{error}</p>}
-        <button
-          className="primary"
-          onClick={() =>
-            api.openLink(href).then(onClose, (e: unknown) => setError(errorText(e)))
-          }
-        >
-          Open in the browser
-        </button>{" "}
-        <button onClick={onClose}>Cancel</button>
-      </div>
-    </div>
+    <Dialog title="Open this link?" label="Open link" onClose={onClose}>
+      <p className="chat-link-target">{href}</p>
+      {error && <p className="notice">{error}</p>}
+      <button
+        className="primary"
+        onClick={() =>
+          api.openLink(href).then(onClose, (e: unknown) => setError(errorText(e)))
+        }
+      >
+        Open in the browser
+      </button>{" "}
+      <button onClick={onClose}>Cancel</button>
+    </Dialog>
   );
 }
 

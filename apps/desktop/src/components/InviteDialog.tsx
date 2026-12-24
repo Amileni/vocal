@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorText, type Invite } from "../api";
+import { Dialog } from "./Dialog";
 
 /** Creates a single-use invitation link and shows it, ready to copy. */
 export function InviteDialog({ onClose }: { onClose: () => void }) {
@@ -18,21 +19,19 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
     }
   };
   return (
-    <div className="overlay" role="dialog" aria-label="Invite">
-      <div className="dialog">
-        <h2>Invite a friend</h2>
-        {error && <p className="notice">{error}</p>}
-        {invite && (
-          <>
-            <p>Send this link to one person. It works once, until {new Date(invite.expiresAtMs).toLocaleDateString()}.</p>
-            <input className="invite-url" readOnly value={invite.url} onFocus={(e) => e.target.select()} />
-            <p>
-              <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
-            </p>
-          </>
-        )}
-        <button onClick={onClose}>Close</button>
-      </div>
-    </div>
+    // The link is shown once: a click beside the dialog must not lose it.
+    <Dialog title="Invite a friend" label="Invite" keepOnOutsideClick onClose={onClose}>
+      {error && <p className="notice">{error}</p>}
+      {invite && (
+        <>
+          <p>Send this link to one person. It works once, until {new Date(invite.expiresAtMs).toLocaleDateString()}.</p>
+          <input className="invite-url" readOnly value={invite.url} onFocus={(e) => e.target.select()} />
+          <p>
+            <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+          </p>
+        </>
+      )}
+      <button onClick={onClose}>Close</button>
+    </Dialog>
   );
 }

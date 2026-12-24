@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText, type Member, type PersonVolume } from "../api";
 import { volumeOf } from "../settings";
+import { ContextMenu } from "./ContextMenu";
 
 type Props = { member: Member; x: number; y: number; chatReady?: boolean; onClose: () => void };
 
@@ -22,52 +23,49 @@ export function MemberMenu({ member, x, y, chatReady, onClose }: Props) {
   };
 
   return (
-    <div className="menu-backdrop" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()}>
-        <strong>{member.displayName}</strong>
-        {error && <p className="notice">{error}</p>}
-        {volume && (
-          <>
-            <label>
-              Volume: {Math.round(volume.volume * 100)} %
-              <input
-                type="range"
-                min={0}
-                max={200}
-                step={5}
-                value={Math.round(volume.volume * 100)}
-                onChange={(e) => apply({ ...volume, volume: Number(e.target.value) / 100 })}
-              />
-            </label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={volume.muted}
-                onChange={(e) => apply({ ...volume, muted: e.target.checked })}
-              />
-              Mute for me
-            </label>
-          </>
-        )}
-        {chatReady &&
-          (code === null ? (
-            <button
-              className="link"
-              onClick={() =>
-                api.safetyCode(member.userId).then(
-                  (c) => setCode(c ?? "Not met in the chat yet."),
-                  (e: unknown) => setError(errorText(e)),
-                )
-              }
-            >
-              Safety code
-            </button>
-          ) : (
-            <p className="safety-code" title="Compare it with the code their vocal shows for them">
-              {code}
-            </p>
-          ))}
-      </div>
-    </div>
+    <ContextMenu x={x} y={y} label={member.displayName} onClose={onClose}>
+      {error && <p className="notice">{error}</p>}
+      {volume && (
+        <>
+          <label>
+            Volume: {Math.round(volume.volume * 100)} %
+            <input
+              type="range"
+              min={0}
+              max={200}
+              step={5}
+              value={Math.round(volume.volume * 100)}
+              onChange={(e) => apply({ ...volume, volume: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={volume.muted}
+              onChange={(e) => apply({ ...volume, muted: e.target.checked })}
+            />
+            Mute for me
+          </label>
+        </>
+      )}
+      {chatReady &&
+        (code === null ? (
+          <button
+            className="link"
+            onClick={() =>
+              api.safetyCode(member.userId).then(
+                (c) => setCode(c ?? "Not met in the chat yet."),
+                (e: unknown) => setError(errorText(e)),
+              )
+            }
+          >
+            Safety code
+          </button>
+        ) : (
+          <p className="safety-code" title="Compare it with the code their vocal shows for them">
+            {code}
+          </p>
+        ))}
+    </ContextMenu>
   );
 }
