@@ -421,6 +421,98 @@ async fn voice_activity_opens_and_closes() {
     bob.client.close().await;
 }
 
+/// Word starts are weaker than the threshold: what comes just before it opens is sent too.
+#[tokio::test(flavor = "multi_thread")]
+async fn voice_activity_sends_the_start_of_words() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    // 0.5 s of silence, 30 ms of a tone under the threshold (−45 dBFS), 0.3 s above it.
+    let mut samples = vec![0.0; RATE / 2];
+    samples.extend(tone(440.0, 0.004, 0.03));
+    samples.extend(tone(440.0, 0.3, 0.3));
+    samples.extend(vec![0.0; RATE]);
+    write_samples(&input, &samples);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let output = dir.path().join("out.wav");
+    let listener = listen(&mut bob, &output, None);
+    let (pipeline, finished) = talk_with(&alice, &input, TransmitMode::VoiceActivity, vad_only());
+    while !finished.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pipeline.stop();
+    listener.stop();
+
+    let heard = read_mono(&output);
+    let loud = heard.iter().position(|s| s.abs() > 0.1).unwrap();
+    // 5 to 25 ms before the loud part, the weak start of the word is there.
+    let start = &heard[loud - 25 * RATE / 1000..loud - 5 * RATE / 1000];
+    let peak = start.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+    assert!(peak > 0.002, "the start of the word is missing: {peak}");
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_channel_bitrate_applies_and_changes_during_a_call() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    let mut seed = 1u32;
+    let noise: Vec<f32> = (0..2 * RATE)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 131_072.0 - 0.25
+        })
+        .collect();
+    write_samples(&input, &noise);
+
+    let alice = member(&server, "alice").await;
+    let mut bob = member(&server, "bob").await;
+    let sizes: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let mut events = bob.events.take().unwrap();
+    let sink = sizes.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let ClientEvent::Voice { payload, .. } = event {
+                sink.lock().unwrap().push(payload.len());
+            }
+        }
+    });
+    let capture = FileCapture::open(&input).unwrap();
+    let finished = capture.finished();
+    let pipeline = Pipeline::start(
+        &alice.client,
+        PipelineOptions {
+            capture: Some(Box::new(capture)),
+            processing: off(),
+            bitrate_kbps: 32,
+            ..PipelineOptions::default()
+        },
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let before = sizes.lock().unwrap().len();
+    pipeline.set_bitrate(192);
+    while !finished.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    pipeline.stop();
+
+    let sizes = sizes.lock().unwrap().clone();
+    let mean = |s: &[usize]| s.iter().sum::<usize>() / s.len().max(1);
+    let (low, high) = (mean(&sizes[..before]), mean(&sizes[before + 10..]));
+    // 10 ms frames: 32 kb/s is 40 bytes, 192 kb/s is 240 bytes.
+    assert!((25..=60).contains(&low), "{low} bytes at 32 kb/s");
+    assert!((180..=300).contains(&high), "{high} bytes at 192 kb/s");
+    alice.client.close().await;
+    bob.client.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn user_volume_scales_and_mutes() {
     let mut server = TestServer::start().await;
