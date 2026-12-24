@@ -35,8 +35,12 @@ design share the member list and the messages.
   concerned. It still loads nothing from another site and follows the light or dark preference
   of the browser.
 - **Application design.** Spacing, typography, icons, empty states and short transitions, for
-  the channel tree, the chat, the settings and the sign-in screens. Mock-ups are approved before
-  any code. Every color stays a theme variable, so the built-in, customized and imported themes
+  the channel tree, the chat, the settings and the sign-in screens. The style is "glass and
+  gloss", inspired by the messengers and desktops of about 2007: translucent window frame,
+  glossy buttons, framed profile pictures with a green glow while speaking, and a column with
+  large pictures of the people in the channel. It exists in light and dark, and the invitation
+  page shares it. Every drawing is original: nothing is taken from another product. Mock-ups of
+  the remaining screens are approved before any code. Every color stays a theme variable, so the built-in, customized and imported themes
   of phase 3 keep working; transitions follow the system's reduced motion setting.
 
 Already done in phase 3, not planned again: themes with accent colors, full color editor, JSON
