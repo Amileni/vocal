@@ -20,6 +20,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 /// ALPN identifier negotiated on the QUIC connection.
 pub const ALPN: &[u8] = b"vocal/1";
 
+/// Lowest voice bitrate a channel can be set to (`Channel.bitrate_kbps`).
+pub const MIN_BITRATE_KBPS: u32 = 16;
+/// Highest one: with 20 ms frames, what fits in [`MAX_VOICE_PAYLOAD`].
+pub const MAX_BITRATE_KBPS: u32 = 384;
+
 /// Messages generated from `proto/vocal.proto` (package `vocal.v1`).
 #[allow(clippy::all, clippy::pedantic, missing_docs)]
 pub mod pb {
