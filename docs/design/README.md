@@ -1,0 +1,25 @@
+# Mock-ups: glass and gloss
+
+The style chosen for phase 3.5 ([roadmap](../plans/roadmap.md)), in light and dark. These are
+drawings of the intended result, not screenshots: the plan of the phase fixes the details.
+Every drawing is original.
+
+- The top bar keeps the frequent actions. Chat devices and About move into the settings, and
+  Sign out into the profile window, opened by a click on one's own picture.
+- The settings are split into tabs instead of one long page.
+- The dialogs not drawn here (invite, edit channel, chat password) take the same window frame,
+  fields and buttons.
+
+| | Light | Dark |
+| --- | --- | --- |
+| Main window | ![Main window, light](glass/main-light.webp) | ![Main window, dark](glass/main-dark.webp) |
+| Invitation page | ![Invitation page, light](glass/signup-light.webp) | ![Invitation page, dark](glass/signup-dark.webp) |
+| Sign-in | ![Sign-in, light](glass/sign-in-light.webp) | ![Sign-in, dark](glass/sign-in-dark.webp) |
+| Profile: picture and personal message | ![Profile: picture and personal message, light](glass/profile-light.webp) | ![Profile: picture and personal message, dark](glass/profile-dark.webp) |
+| Right click on a person | ![Right click on a person, light](glass/menu-member-light.webp) | ![Right click on a person, dark](glass/menu-member-dark.webp) |
+| Right click on a channel | ![Right click on a channel, light](glass/menu-channel-light.webp) | ![Right click on a channel, dark](glass/menu-channel-dark.webp) |
+| Settings: voice | ![Settings: voice, light](glass/settings-voice-light.webp) | ![Settings: voice, dark](glass/settings-voice-dark.webp) |
+| Settings: notification sounds | ![Settings: notification sounds, light](glass/settings-sounds-light.webp) | ![Settings: notification sounds, dark](glass/settings-sounds-dark.webp) |
+| Settings: keyboard shortcuts | ![Settings: keyboard shortcuts, light](glass/settings-shortcuts-light.webp) | ![Settings: keyboard shortcuts, dark](glass/settings-shortcuts-dark.webp) |
+| Settings: appearance | ![Settings: appearance, light](glass/settings-appearance-light.webp) | ![Settings: appearance, dark](glass/settings-appearance-dark.webp) |
+| Notification area icon, its menu and a notification | ![Notification area icon, its menu and a notification, light](glass/tray-light.webp) | ![Notification area icon, its menu and a notification, dark](glass/tray-dark.webp) |
