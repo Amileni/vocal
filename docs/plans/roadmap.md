@@ -6,7 +6,7 @@ Before each phase, detail `docs/plans/phase-N.md` in the format of phase 1.
 | --- | --- | --- |
 | 2 Usable voice | link to the source code in "About" and on the invitation page (AGPL); SQLite and migrations; accounts, sessions, invitations, web page; persistent channels; Administrator, Everyone, Member groups; Tauri application (channels, who is speaking, PTT and voice activity detection, audio settings, per-person volume); audio processing; signed installer and updates; removal of `DevAuth` and of the `0x7F` sink | a friend installs and talks in less than 5 min; M-03 < 60 ms |
 | 3 Full chat | messages, editing, deletion, replies, mentions, unread; `Sync` catch-up; images and files with quota; end-to-end encryption (MLS, device verification, recovery phrase); backup and restore | an absent member gets everything back; a new device gets the history back with the recovery phrase; the database alone reveals no message; restore tested. **Friends switch over** |
-| 3.5 Look and feel | profile pictures; redesigned invitation page and application; notification sounds; animated notification area icon (details below) | a friend signs up on the new page, picks a picture and the others see it; with the window hidden, joins and leaves are heard and the icon shows one's own state (in voice, speaking, muted) |
+| 3.5 Look and feel | profile pictures and personal messages; redesigned invitation page and application; notification sounds; animated notification area icon (details below) | a friend signs up on the new page, picks a picture and the others see it; with the window hidden, joins and leaves are heard and the icon shows one's own state (in voice, speaking, muted) |
 | 4 Groups and administration | cumulative groups with badges, per-channel permissions, administration panel (protobuf messages 40 to 99), audit log, Moderator and Guest | every case of `05` passes; no action possible without the permission, tested on the server side |
 | 5 Android | PWA (chat and photos, MLS compiled to WebAssembly, keys not extractable from the browser), WebSocket carrying the same protobuf messages, Web Push with an all / mentions (default) / nothing setting | message and notification received on a real phone |
 | 6 Bots | bots are MLS members of their channels with their own device; incoming webhooks (shown as not end-to-end encrypted), token API, Rust SDK, "/" commands, own identity and permissions, rate limits | a sample bot in a separate container answers a command |
@@ -29,7 +29,9 @@ design share the member list and the messages.
 - **Profile pictures.** Chosen and cropped in the application, resized and stripped of their
   metadata like chat images; shown in the member list, the channel tree and the messages, with
   the speaking halo around them. Initials on a color when there is none. Still pictures only at
-  first.
+  first. A few drawings made for the project can be picked instead of a file.
+- **Personal message.** A short text (80 characters at most) that each person writes under their
+  name; shown in the channel tree and the member menu. Empty by default.
 - **Invitation page.** The page where a friend creates an account gets the application's icon
   and colors, clear steps (account, download, open in vocal) and errors next to the field
   concerned. It still loads nothing from another site and follows the light or dark preference
@@ -39,9 +41,10 @@ design share the member list and the messages.
   gloss", inspired by the messengers and desktops of about 2007: translucent window frame,
   glossy buttons, framed profile pictures with a green glow while speaking, and a column with
   large pictures of the people in the channel. It exists in light and dark, and the invitation
-  page shares it. Every drawing is original: nothing is taken from another product. Mock-ups of
-  the remaining screens are approved before any code. Every color stays a theme variable, so the built-in, customized and imported themes
-  of phase 3 keep working; transitions follow the system's reduced motion setting.
+  page shares it. Every drawing is original: nothing is taken from another product. The
+  [mock-ups](../design/README.md) show the main screens; those still missing are approved
+  before any code. Every color stays a theme variable, so the built-in, customized and imported
+  themes of phase 3 keep working; transitions follow the system's reduced motion setting.
 
 Already done in phase 3, not planned again: themes with accent colors, full color editor, JSON
 import and export; animated GIFs in the chat; running in the background.
@@ -58,7 +61,7 @@ import and export; animated GIFs in the chat; running in the background.
 ## Open questions before the phase concerned
 
 - Phase 2: final name, icon, update signing keys.
-- Phase 3.5: may the server read the profile pictures? Proposed: yes, as it already does for
+- Phase 3.5: may the server read the profile pictures and personal messages? Proposed: yes, as it already does for
   usernames, so that they show everywhere without waiting for the chat keys; chat messages and
   files stay end-to-end encrypted.
 - Phase 4: should the channels and permissions of the current TeamSpeak server be carried over?
