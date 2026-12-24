@@ -67,7 +67,7 @@ async fn new_device_recovers_history_with_phrase() {
     phone.hears(after, "for both devices").await;
 }
 
-/// Every file under `dir`, read whole.
+/// Every file under `dir`, read whole; a file removed meanwhile is skipped.
 fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -75,7 +75,14 @@ fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
         if path.is_dir() {
             found.extend(files(&path));
         } else {
-            found.push((path.display().to_string(), std::fs::read(&path).unwrap()));
+            match std::fs::read(&path) {
+                Ok(bytes) => found.push((path.display().to_string(), bytes)),
+                // SQLite removes its `-wal` and `-shm` files when the database thread closes,
+                // which may still be happening after the server has stopped: what they held is
+                // in the database file by then.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("cannot read {}: {error}", path.display()),
+            }
         }
     }
     found
