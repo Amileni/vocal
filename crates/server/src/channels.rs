@@ -264,6 +264,13 @@ impl Access {
         self.in_channel(channel_id) & VIEW_CHANNEL != 0
     }
 
+    /// Member of the built-in Administrator group.
+    pub fn is_administrator(&self) -> bool {
+        self.badges
+            .iter()
+            .any(|badge| badge.group_id == perm::ADMINISTRATOR)
+    }
+
     /// Every channel the user can see.
     pub fn visible(&self) -> std::collections::BTreeSet<u64> {
         self.channels

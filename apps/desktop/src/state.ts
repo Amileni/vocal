@@ -7,6 +7,8 @@ export interface ViewState {
   sessionId: number | null;
   /** May create invitation links. */
   canInvite: boolean;
+  /** May remove people from a channel or from the server. */
+  canKick: boolean;
   /** May create, edit and delete channels. */
   canManageChannels: boolean;
   channels: Channel[];
@@ -19,11 +21,14 @@ export interface ViewState {
   connection: Connection;
   /** Last problem worth showing, if any. */
   notice: string | null;
+  /** Who removed the user from the voice channel, until they join one again. */
+  kickedBy: string | null;
 }
 
 export const initialState: ViewState = {
   sessionId: null,
   canInvite: false,
+  canKick: false,
   canManageChannels: false,
   channels: [],
   members: new Map(),
@@ -32,6 +37,7 @@ export const initialState: ViewState = {
   levelDb: -100,
   connection: "disconnected",
   notice: null,
+  kickedBy: null,
 };
 
 export function reduce(state: ViewState, event: UiEvent): ViewState {
@@ -42,6 +48,7 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
         ...state,
         sessionId: event.sessionId ?? state.sessionId,
         canInvite: event.canInvite,
+        canKick: event.canKick,
         canManageChannels: event.canManageChannels,
         channels: event.channels,
         members,
@@ -59,7 +66,8 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
         members.delete(event.member.sessionId);
         speaking.delete(event.member.sessionId);
       }
-      return { ...state, members, speaking };
+      const joined = event.member.sessionId === state.sessionId && event.member.channelId !== 0;
+      return { ...state, members, speaking, kickedBy: joined ? null : state.kickedBy };
     }
     case "speaking": {
       const speaking = new Set(state.speaking);
@@ -76,6 +84,8 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
       return { ...state, connection: "reconnecting", speaking: new Set() };
     case "reconnected":
       return { ...state, connection: "connected", sessionId: event.sessionId ?? state.sessionId };
+    case "kicked":
+      return { ...state, kickedBy: event.by };
     case "disconnected":
       return { ...initialState, notice: event.reason };
     case "audioUnavailable":

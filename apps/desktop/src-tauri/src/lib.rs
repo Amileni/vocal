@@ -29,7 +29,7 @@ pub use about::{About, about_info};
 pub use chat::ChatStatus;
 pub use commands::{
     AudioDevices, AudioPair, ChannelView, CommandError, ConnectRequest, Core, DeviceLists, Emit,
-    Invite, MemberView, UiEvent,
+    Invite, KickScope, MemberView, UiEvent,
 };
 pub use tokens::{MemoryStore, TokenStore};
 
@@ -121,6 +121,15 @@ async fn set_voice_state(
 #[tauri::command]
 async fn create_invite(core: State<'_, Arc<Core>>) -> Result<Invite, CommandError> {
     core.create_invite().await
+}
+
+#[tauri::command]
+async fn kick(
+    core: State<'_, Arc<Core>>,
+    session_id: u32,
+    scope: KickScope,
+) -> Result<(), CommandError> {
+    core.kick(session_id, scope).await
 }
 
 #[tauri::command]
@@ -662,6 +671,7 @@ pub fn run() -> tauri::Result<()> {
             leave,
             set_voice_state,
             create_invite,
+            kick,
             create_channel,
             update_channel,
             delete_channel,

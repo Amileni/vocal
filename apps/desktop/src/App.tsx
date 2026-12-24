@@ -320,6 +320,9 @@ export function App() {
         </button>
       </header>
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
+      {state.kickedBy !== null && (
+        <p className="notice">{state.kickedBy} removed you from the voice channel.</p>
+      )}
       {themeNotice && <p className="notice">{themeNotice}</p>}
       <div className="workspace">
         <ChannelTree
@@ -385,7 +388,14 @@ export function App() {
       </div>
       {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
       {showDevices && <DevicesDialog userId={me?.userId} onClose={() => setShowDevices(false)} />}
-      {menu && <MemberMenu {...menu} chatReady={chat.status === "ready"} onClose={() => setMenu(null)} />}
+      {menu && (
+        <MemberMenu
+          {...menu}
+          chatReady={chat.status === "ready"}
+          canKick={state.canKick}
+          onClose={() => setMenu(null)}
+        />
+      )}
       {channelMenu && (
         <ChannelMenu
           {...channelMenu}
