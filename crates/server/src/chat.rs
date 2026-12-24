@@ -412,9 +412,11 @@ fn send_in(conn: &Connection, author: u64, msg: NewMessage) -> Result<pb::Messag
     }
     let now = now_ms();
     conn.execute(
-        "INSERT INTO messages (channel_id, author_id, author_device_id, mls_message, ciphertext,
-                               reply_to, mentions, created_seq, last_seq, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
+        "INSERT INTO messages (id, channel_id, author_id, author_device_id, mls_message,
+                               ciphertext, reply_to, mentions, created_seq, last_seq, created_at)
+         VALUES (1 + MAX(COALESCE((SELECT MAX(id) FROM messages), 0),
+                         COALESCE((SELECT value FROM server_meta WHERE key = ?9), 0)),
+                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 0, ?8)",
         params![
             to_sql(msg.channel_id),
             to_sql(author),
@@ -423,7 +425,8 @@ fn send_in(conn: &Connection, author: u64, msg: NewMessage) -> Result<pb::Messag
             msg.ciphertext,
             (msg.reply_to != 0).then(|| to_sql(msg.reply_to)),
             encode_mentions(&msg.mentions),
-            now
+            now,
+            crate::channels::LAST_REMOVED_MESSAGE
         ],
     )?;
     let id = from_sql(conn.last_insert_rowid());

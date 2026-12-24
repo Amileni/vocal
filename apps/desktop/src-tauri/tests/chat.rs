@@ -15,7 +15,7 @@ use vocal_desktop::{
     AudioDevices, AudioPair, ChatStatus, CommandError, ConnectRequest, Core, Emit, MemoryStore,
     UiEvent,
 };
-use vocal_server::perm::MEMBER;
+use vocal_server::perm::{ADMINISTRATOR, MEMBER};
 use vocal_server::{Config, ServerHandle, ServerOptions};
 
 const STEP: Duration = Duration::from_secs(20);
@@ -662,4 +662,72 @@ async fn joins_and_removals_reach_the_chat() {
         |e| matches!(e, UiEvent::Membership { joined: false, name, .. } if name == "bob"),
     )
     .await;
+}
+
+/// A channel created, changed or deleted by an administrator while people chat: the chat
+/// stays ready, and the new channel is usable at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_chat_goes_on_when_channels_change() {
+    let (server, mut alice, mut bob) = two().await;
+    vocal_server::accounts::create_user(server.handle.db(), "admin", PASSWORD, &[ADMINISTRATOR])
+        .await
+        .unwrap();
+    let mut admin = app(0);
+    sign_in(&mut admin, &server, "admin", PASSWORD).await;
+
+    admin
+        .core
+        .create_channel(0, "Games", "lowLatency")
+        .await
+        .unwrap();
+    let event = wait(
+        &mut alice,
+        |e| matches!(e, UiEvent::State { channels, .. } if channels.len() == 4),
+    )
+    .await;
+    let UiEvent::State {
+        channels,
+        new_connection,
+        can_manage_channels,
+        ..
+    } = event
+    else {
+        unreachable!()
+    };
+    assert!(!new_connection);
+    assert!(!can_manage_channels);
+    let games = channels.iter().find(|c| c.name == "Games").unwrap();
+    assert_eq!(games.profile, "lowLatency");
+
+    // Alice's device enters the new channel's group in the background.
+    let id = tokio::time::timeout(STEP, async {
+        loop {
+            match alice.core.send_message(text(games.id, "first")).await {
+                Ok(id) => return id,
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(message(&mut alice, id, false).await.text, "first");
+
+    admin.core.delete_channel(games.id).await.unwrap();
+    // From the creation to the deletion, no event sent the chat back to waiting.
+    wait(&mut bob, |e| {
+        assert!(!matches!(e, UiEvent::Chat { status } if *status != ChatStatus::Ready));
+        matches!(e, UiEvent::State { channels, .. } if channels.len() == 4)
+    })
+    .await;
+    wait(&mut bob, |e| {
+        assert!(!matches!(e, UiEvent::Chat { status } if *status != ChatStatus::Ready));
+        matches!(e, UiEvent::State { channels, .. } if channels.len() == 3)
+    })
+    .await;
+    let id = alice
+        .core
+        .send_message(text(LOBBY, "still here"))
+        .await
+        .unwrap();
+    assert_eq!(message(&mut bob, id, false).await.text, "still here");
 }

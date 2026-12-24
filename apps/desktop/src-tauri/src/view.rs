@@ -14,6 +14,7 @@ pub struct View {
 struct State {
     session_id: Option<u32>,
     can_invite: bool,
+    can_manage_channels: bool,
     channels: Vec<ChannelView>,
     members: Vec<MemberView>,
 }
@@ -25,12 +26,15 @@ impl View {
             UiEvent::State {
                 session_id,
                 can_invite,
+                can_manage_channels,
                 channels,
                 members,
+                new_connection: _,
             } => {
                 self.state = Some(State {
                     session_id: *session_id,
                     can_invite: *can_invite,
+                    can_manage_channels: *can_manage_channels,
                     channels: channels.clone(),
                     members: members.clone(),
                 });
@@ -75,6 +79,8 @@ impl View {
         self.state.as_ref().map(|s| UiEvent::State {
             session_id: s.session_id,
             can_invite: s.can_invite,
+            can_manage_channels: s.can_manage_channels,
+            new_connection: true,
             channels: s.channels.clone(),
             members: s.members.clone(),
         })
@@ -112,6 +118,8 @@ mod tests {
         UiEvent::State {
             session_id: Some(1),
             can_invite: true,
+            can_manage_channels: false,
+            new_connection: true,
             channels: Vec::new(),
             members,
         }
