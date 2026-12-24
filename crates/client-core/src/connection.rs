@@ -451,7 +451,14 @@ async fn resolve(server: &str, ipv4: Option<bool>) -> Result<SocketAddr, ClientE
 
 // ---------------------------------------------------------------- one connection
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<In>>>>;
+type Pending = Arc<Mutex<HashMap<u64, Waiter>>>;
+
+/// A request waiting for its reply.
+struct Waiter {
+    reply: oneshot::Sender<In>,
+    /// The channel an `Ok` puts the client in (`JoinVoice`).
+    joins: Option<u64>,
+}
 
 /// What the server said about the session at login.
 pub(crate) struct SessionInfo {
@@ -542,7 +549,11 @@ impl Session {
     pub(crate) async fn request(&self, body: Out) -> Result<In, ClientError> {
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(request_id, tx);
+        let joins = match &body {
+            Out::JoinVoice(join) => Some(join.channel_id),
+            _ => None,
+        };
+        lock(&self.pending).insert(request_id, Waiter { reply: tx, joins });
         let result = self.exchange(request_id, body, rx).await;
         lock(&self.pending).remove(&request_id);
         result
@@ -603,7 +614,12 @@ async fn read_control(
             if msg.request_id != 0 {
                 let waiter = lock(&pending).remove(&msg.request_id);
                 if let Some(waiter) = waiter {
-                    let _ = waiter.send(body);
+                    // Here rather than in `Client::join`, which wakes up later: a `Kicked`
+                    // read after this reply must win.
+                    if let (Some(id), In::Ok(_)) = (waiter.joins, &body) {
+                        *lock(&channel) = Some(id);
+                    }
+                    let _ = waiter.reply.send(body);
                 }
                 continue;
             }
@@ -778,16 +794,21 @@ impl Client {
             .ok_or(ClientError::NotConnected)
     }
 
-    /// Joins a voice channel; it is joined again after a reconnection.
+    /// Joins a voice channel; it is joined again after a reconnection. A kick may already have
+    /// undone it: see [`Client::current_channel`].
     pub async fn join(&self, channel_id: u64) -> Result<(), ClientError> {
         let session = self.live()?;
         expect_ok(
             session
                 .request(Out::JoinVoice(pb::JoinVoice { channel_id }))
                 .await?,
-        )?;
-        *lock(&self.shared.channel) = Some(channel_id);
-        Ok(())
+        )
+    }
+
+    /// The voice channel this client is in, in the server's order of joins and kicks; while
+    /// reconnecting, the one it will join again.
+    pub fn current_channel(&self) -> Option<u64> {
+        *lock(&self.shared.channel)
     }
 
     /// Leaves the voice channel.

@@ -208,7 +208,8 @@ the person may join or sign in again.
 
 - `KICK_SCOPE_CHANNEL`: the session leaves its voice channel (`VoiceState` with
   `channel_id = 0`) and gets a `Kicked { by }` event; its client stops the audio and does not
-  rejoin after a reconnection. Outside voice, or in a channel the kicker cannot see:
+  rejoin after a reconnection. The `Ok` of a `JoinVoice` and `Kicked` arrive in the order the
+  server applied them, so the last one read says whether the client is in. Outside voice, or in a channel the kicker cannot see:
   `NOT_FOUND`.
 - `KICK_SCOPE_SERVER`: the connection is closed with code 7, the reason being the kicker's
   display name. The session token stays valid; the client does not reconnect by itself.

@@ -450,3 +450,42 @@ async fn kicked_from_the_server_does_not_reconnect() {
     alice.close().await;
     admin.close().await;
 }
+
+/// Joins and kicks sent at the same time: whatever order the server takes them in, the client
+/// ends up knowing whether it is in the channel.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kick_racing_a_join_leaves_client_and_server_agreeing() {
+    let server = TestServer::start().await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    let (admin, _admin_events) = connect_admin(&server).await;
+    let session = alice.session_id().unwrap();
+    for round in 0..40 {
+        alice.join(1).await.unwrap();
+        // The kick lands before, during or after the second join.
+        let (joined, kicked) = tokio::join!(
+            async {
+                tokio::time::sleep(Duration::from_micros(round % 10 * 40)).await;
+                alice.join(2).await
+            },
+            admin.kick(session, pb::KickScope::Channel)
+        );
+        joined.unwrap();
+        kicked.unwrap();
+        // Muting ends the round: its event comes after every join and kick.
+        let muted = round % 2 == 0;
+        alice.set_voice_state(muted, false).await.unwrap();
+        let last = wait_event(
+            &mut events,
+            |e| matches!(e, ClientEvent::Member(m) if m.session_id == session && m.muted == muted),
+        )
+        .await;
+        let ClientEvent::Member(last) = last else {
+            unreachable!()
+        };
+        let on_server = (last.channel_id != 0).then_some(last.channel_id);
+        assert_eq!(alice.current_channel(), on_server, "round {round}");
+        tokio::time::sleep(Duration::from_millis(110)).await;
+    }
+    alice.close().await;
+    admin.close().await;
+}

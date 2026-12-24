@@ -430,7 +430,9 @@ impl Shared {
         self.state().members.get(&session).map(|m| m.token_hash)
     }
 
-    fn join(&self, session: u32, channel: u64) -> Join {
+    /// Joins a channel. On success the reply goes through the event queue, under the lock, so
+    /// that the client reads it in order with a `Kicked`.
+    fn join(&self, session: u32, channel: u64, request_id: u64) -> Join {
         let mut state = self.state();
         let Some(member) = state.members.get(&session) else {
             return Join::NotFound;
@@ -442,6 +444,11 @@ impl Shared {
         if !member.access.can_join(channel) {
             return Join::Forbidden;
         }
+        let reply = pb::ServerMessage {
+            request_id,
+            body: Some(Out::Ok(pb::Ok {})),
+        };
+        send_event(session, member, reply);
         state.router.join(session, channel);
         state.announce(session);
         Join::Joined
@@ -928,7 +935,7 @@ async fn serve(
                     Some(body) if e2e::is_e2e(&body) => {
                         e2e::respond(body, msg.request_id, session, shared).await
                     }
-                    body => Some(handle(body, session, shared)),
+                    body => handle(body, msg.request_id, session, shared),
                 };
                 if let Some(reply) = reply {
                     control.send(msg.request_id, reply).await?;
@@ -998,14 +1005,14 @@ async fn create_invite(session: u32, shared: &Shared) -> Out {
     }
 }
 
-/// Reply to one control message of an authenticated session.
-fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
-    match body {
+/// Reply to one control message of an authenticated session; `None` if it is already queued.
+fn handle(body: Option<In>, request_id: u64, session: u32, shared: &Shared) -> Option<Out> {
+    let reply = match body {
         Some(In::Ping(ping)) => Out::Pong(pb::Pong {
             client_time_ms: ping.client_time_ms,
         }),
-        Some(In::JoinVoice(join)) => match shared.join(session, join.channel_id) {
-            Join::Joined => Out::Ok(pb::Ok {}),
+        Some(In::JoinVoice(join)) => match shared.join(session, join.channel_id, request_id) {
+            Join::Joined => return None,
             Join::NotFound => error_body(pb::ErrorCode::NotFound, "unknown channel"),
             Join::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
         },
@@ -1027,7 +1034,8 @@ fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
             error_body(pb::ErrorCode::BadRequest, "already authenticated")
         }
         _ => error_body(pb::ErrorCode::BadRequest, "not supported"),
-    }
+    };
+    Some(reply)
 }
 
 /// Waits for the client's control stream; streams of any other type are reset.

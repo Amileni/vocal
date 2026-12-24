@@ -740,6 +740,11 @@ impl Core {
                 // lock after us and applies it to this pipeline. A release is never lost.
                 pipeline.set_ptt(self.ptt_pressed.load(std::sync::atomic::Ordering::Acquire));
                 drop(slot);
+                // Kicked since the server's reply: `forward` may have looked for a pipeline
+                // before this one was there. Any later kick finds it.
+                if live.client.current_channel().is_none() {
+                    stop_pipeline(&live.shared);
+                }
                 if let Some(reason) = missing {
                     (self.emit)(UiEvent::AudioUnavailable {
                         reason: reason.to_owned(),
@@ -1285,7 +1290,11 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 session_id: session_id(),
             },
             ClientEvent::Kicked { by } => {
-                stop_pipeline(&f.shared);
+                // Unless the user has joined again since.
+                let rejoined = f.client.upgrade().and_then(|c| c.current_channel());
+                if rejoined.is_none() {
+                    stop_pipeline(&f.shared);
+                }
                 UiEvent::Kicked { by }
             }
             ClientEvent::Disconnected(error) => {
