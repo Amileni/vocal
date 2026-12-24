@@ -1,6 +1,7 @@
 //! Audio profiles, set per channel (`docs/spec/04-audio.md`).
 
 pub use vocal_protocol::pb::AudioProfile;
+use vocal_protocol::{MAX_BITRATE_KBPS, MIN_BITRATE_KBPS};
 
 /// Sample rate used everywhere.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -49,6 +50,16 @@ pub fn settings(profile: AudioProfile) -> ProfileSettings {
         fec_loss_percent,
         vbr: true,
         complexity: 10,
+    }
+}
+
+/// Opus bitrate in bits per second for a channel's `bitrate_kbps`: `0` is the profile's own,
+/// anything else is brought into the allowed range.
+pub fn bitrate(profile: AudioProfile, kbps: u32) -> u32 {
+    if kbps == 0 {
+        settings(profile).bitrate
+    } else {
+        kbps.clamp(MIN_BITRATE_KBPS, MAX_BITRATE_KBPS) * 1000
     }
 }
 

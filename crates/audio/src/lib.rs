@@ -21,7 +21,7 @@ mod vad;
 #[allow(unsafe_code)] // MMCSS registration only; see the SAFETY comments.
 mod wasapi;
 
-pub use agc::{AGC_MAX_GAIN_DB, AGC_TARGET_DB};
+pub use agc::{AGC_CEILING, AGC_MAX_GAIN_DB, AGC_TARGET_DB};
 pub use backend::{CaptureBackend, PlaybackBackend};
 pub use codec::{Decoder, Encoder};
 pub use device::{
@@ -33,7 +33,8 @@ pub use file::{FileCapture, FileSink};
 pub use jitter::{JitterBuffer, Playout, VoicePacket};
 pub use process::{Activity, AudioStage, BLOCK, ProcessingSettings, Processor, StageChain};
 pub use profile::{
-    AudioProfile, OpusApplication, ProfileSettings, SAMPLE_RATE, channels, frame_samples, settings,
+    AudioProfile, OpusApplication, ProfileSettings, SAMPLE_RATE, bitrate, channels, frame_samples,
+    settings,
 };
 pub use resample::Resampler;
 pub use vad::{SILENCE_DB, VAD_HOLD_MS, level_db};

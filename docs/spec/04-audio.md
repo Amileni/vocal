@@ -12,6 +12,9 @@
 | `Music` | 2 | 192 kb/s | 20 ms | AUDIO | no | no |
 | `Lossy` | 1 | 48 kb/s | 20 ms | VOIP | yes, 20 % loss | later phase |
 
+A channel may set its own bitrate (`Channel.bitrate_kbps`, 16 to 384 kb/s; `0` = the value of
+the table); the rest of the profile is unchanged. A change applies during calls.
+
 VBR, complexity 10. Maximum packet payload: 1000 bytes (datagram limit); so at most
 384 kb/s with 20 ms frames.
 
@@ -53,12 +56,15 @@ Backends: `FileCapture` / `FileSink` (WAV, for tests and CI); `Wasapi*` and `Cpa
 
 Noise suppression (`nnnoiseless`), automatic gain, echo cancellation: each can be turned off,
 all are disabled by a single button and always disabled in the `Music` profile. Voice activity
-detection with adjustable threshold and 200 ms hold. Push-to-talk with a global shortcut.
+detection with adjustable threshold and 200 ms hold; when it opens, the 30 ms before are sent too, so
+that the start of a word is not cut. Push-to-talk with a global shortcut.
 
 Order on the capture side, on 10 ms mono blocks: echo cancellation (`aec3`, with what the
 speakers played as reference), noise suppression, automatic gain (towards −18 dBFS, at most
 +20 dB, adapting only during voice activity), then custom `AudioStage`s; voice activity is
-measured before the gain. Noise suppression adds 10 ms and echo
+measured before the gain. The gain moves at most 6 dB/s up and 10 dB/s down, and a limiter keeps peaks under
+−1 dBFS. Echo cancellation is off by default: it is for loudspeakers, and with a headset it
+removes parts of the voice while someone else talks. Noise suppression adds 10 ms and echo
 cancellation about 9 ms; while either is on, 5 ms frames also wait 5 ms to fill a block. With
 both off, the rest adds no delay. The playback side runs its own stage chain on the mix before
 the limiter.

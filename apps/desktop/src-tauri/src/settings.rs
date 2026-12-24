@@ -115,7 +115,8 @@ impl Default for Processing {
             enabled: true,
             noise_suppression: true,
             gain_control: true,
-            echo_cancellation: true,
+            // Only for loudspeakers: without echo it still cuts into the voice.
+            echo_cancellation: false,
         }
     }
 }
@@ -155,9 +156,16 @@ impl PersonVolume {
     }
 }
 
+/// Raised when saved settings must be adapted ([`Settings::load`]).
+const SETTINGS_VERSION: u32 = 1;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    /// Version of the defaults this file was written with ([`SETTINGS_VERSION`]); 0 in files
+    /// from before the field existed.
+    #[serde(default)]
+    pub settings_version: u32,
     /// Last sign-in, to fill the form (never the password).
     pub server: String,
     pub username: String,
@@ -196,6 +204,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            settings_version: SETTINGS_VERSION,
             server: String::new(),
             username: String::new(),
             fingerprint: String::new(),
@@ -231,7 +240,7 @@ impl Settings {
             }
         };
         match serde_json::from_str::<Settings>(&text) {
-            Ok(settings) => settings.sanitized(),
+            Ok(settings) => settings.migrated().sanitized(),
             Err(error) => {
                 warn!(%error, path = %path.display(), "invalid settings, using the defaults");
                 let _ = std::fs::rename(path, bad_path(path));
@@ -249,6 +258,17 @@ impl Settings {
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, text)?;
         std::fs::rename(&tmp, path)
+    }
+
+    /// Applies the defaults that changed since the file was written.
+    fn migrated(mut self) -> Settings {
+        if self.settings_version < 1 {
+            // Echo cancellation used to be on for everyone, so a saved `true` says nothing
+            // about what the user wants.
+            self.processing.echo_cancellation = false;
+        }
+        self.settings_version = self.settings_version.max(SETTINGS_VERSION);
+        self
     }
 
     /// Values out of range are brought back into it.
@@ -409,6 +429,24 @@ mod tests {
         }
         .sanitized();
         assert_eq!(settings.theme, Value::Null);
+    }
+
+    #[test]
+    fn echo_cancellation_is_turned_off_once_in_older_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{ "processing": { "noiseSuppression": false, "echoCancellation": true } }"#,
+        )
+        .unwrap();
+        let mut settings = Settings::load(&path);
+        assert!(!settings.processing.echo_cancellation);
+        assert!(!settings.processing.noise_suppression, "others are kept");
+        // Turned on again by the user: it stays on.
+        settings.processing.echo_cancellation = true;
+        settings.save(&path).unwrap();
+        assert!(Settings::load(&path).processing.echo_cancellation);
     }
 
     #[test]
