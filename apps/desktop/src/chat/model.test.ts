@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Message, UiEvent } from "../api";
+import type { Channel, Message, UiEvent } from "../api";
 import { MessageText } from "./Markdown";
 import {
   addPage,
@@ -79,10 +79,35 @@ describe("message list", () => {
     const state = run([
       { type: "chat", status: "ready" },
       { type: "message", message: message(1, "x") },
-      { type: "state", sessionId: 1, canInvite: false, channels: [], members: [] },
+      { type: "state", sessionId: 1, canInvite: false, canManageChannels: false, newConnection: true, channels: [], members: [] },
     ]);
     expect(state.status).toBe("ready");
     expect(state.channels.size).toBe(0);
+  });
+
+  it("stays when only the channels changed, without the deleted ones", () => {
+    const kept: Channel = {
+      id: 1,
+      parentId: 0,
+      name: "Lobby",
+      position: 0,
+      profile: "voice",
+      bitrateKbps: 0,
+      canSend: true,
+      canAttach: true,
+      canManageMessages: false,
+    };
+    const state = run([
+      { type: "chat", status: "ready" },
+      { type: "message", message: message(1, "x") },
+      { type: "message", message: message(2, "y", { channelId: 2 }) },
+      { type: "unread", channelId: 1, count: 1, mentions: 0 },
+      { type: "unread", channelId: 2, count: 1, mentions: 0 },
+      { type: "state", sessionId: 1, canInvite: false, canManageChannels: false, newConnection: false, channels: [kept], members: [] },
+    ]);
+    expect(channelChat(state, 1).messages).toHaveLength(1);
+    expect([...state.channels.keys()]).toEqual([1]);
+    expect([...state.unread.keys()]).toEqual([1]);
   });
 });
 

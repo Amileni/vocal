@@ -485,3 +485,148 @@ async fn channel_bitrate_reaches_the_members() {
     assert_eq!(bitrates, vec![(1, 128), (2, 0), (3, 0), (4, 256)]);
     server.shutdown().await;
 }
+
+/// Sends an administration request; `None` for `Ok`, else the error code.
+async fn admin_request(client: &mut Client, body: client_message::Body) -> Option<pb::ErrorCode> {
+    match client.request(body).await {
+        server_message::Body::Ok(_) => None,
+        server_message::Body::Error(error) => Some(error.code()),
+        other => panic!("unexpected reply {other:?}"),
+    }
+}
+
+fn create(parent_id: u64, name: &str, profile: pb::AudioProfile) -> client_message::Body {
+    client_message::Body::CreateChannel(pb::CreateChannel {
+        parent_id,
+        name: name.to_owned(),
+        profile: profile.into(),
+        bitrate_kbps: 96,
+    })
+}
+
+/// An update that leaves the profile's own bitrate.
+fn update(channel_id: u64, name: &str, profile: i32) -> client_message::Body {
+    client_message::Body::UpdateChannel(pb::UpdateChannel {
+        channel_id,
+        name: name.to_owned(),
+        profile,
+        bitrate_kbps: 0,
+    })
+}
+
+fn delete(channel_id: u64) -> client_message::Body {
+    client_message::Body::DeleteChannel(pb::DeleteChannel { channel_id })
+}
+
+#[tokio::test]
+async fn managing_channels_needs_manage_channels() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut member = Client::login(&endpoint, &server, "member").await;
+    for body in [
+        create(0, "Games", pb::AudioProfile::Voice),
+        update(1, "Mine", 0),
+        delete(1),
+    ] {
+        assert_eq!(
+            admin_request(&mut member, body).await,
+            Some(pb::ErrorCode::Forbidden)
+        );
+    }
+    let state = login_state(&server, "member").await;
+    assert_eq!(state.channels.len(), 3);
+    assert!(state.channels.iter().any(|c| c.name == "Lobby"));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_changes_reach_everyone_at_once() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut member = Client::login(&endpoint, &server, "member").await;
+    create_admin(&server, "admin").await;
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+
+    let body = create(1, " Games ", pb::AudioProfile::LowLatency);
+    assert_eq!(admin_request(&mut admin, body).await, None);
+    let state = next_server_state(&mut member).await;
+    let games = state.channels.iter().find(|c| c.name == "Games").unwrap();
+    assert_eq!(games.parent_id, 1);
+    assert_eq!(games.profile(), pb::AudioProfile::LowLatency);
+    assert_eq!(games.my_permissions, MEMBER_BITS);
+    assert_eq!(games.bitrate_kbps, 96);
+
+    let body = update(games.id, "Movies", pb::AudioProfile::Music.into());
+    assert_eq!(admin_request(&mut admin, body).await, None);
+    let state = next_server_state(&mut member).await;
+    let movies = state.channels.iter().find(|c| c.id == games.id).unwrap();
+    assert_eq!(movies.name, "Movies");
+    assert_eq!(movies.profile(), pb::AudioProfile::Music);
+    assert_eq!(movies.parent_id, 1);
+    assert_eq!(movies.bitrate_kbps, 0);
+
+    // Deleting the parent deletes the sub-channel, and whoever is there leaves voice.
+    member.join(games.id).await;
+    let session = member.session_id;
+    assert_eq!(admin_request(&mut admin, delete(1)).await, None);
+    member
+        .wait_voice_state(session, |s| s.channel_id == 0)
+        .await;
+    let state = next_server_state(&mut member).await;
+    assert!(state.channels.iter().all(|c| c.id != 1 && c.id != games.id));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn invalid_channel_changes_are_refused() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    create_admin(&server, "admin").await;
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    let voice = pb::AudioProfile::Voice;
+    let too_much = client_message::Body::UpdateChannel(pb::UpdateChannel {
+        channel_id: 1,
+        name: "Lobby".to_owned(),
+        profile: voice.into(),
+        bitrate_kbps: 385,
+    });
+    for (body, code) in [
+        (too_much, pb::ErrorCode::BadRequest),
+        (create(0, "  ", voice), pb::ErrorCode::BadRequest),
+        (create(99, "Games", voice), pb::ErrorCode::NotFound),
+        (update(1, "a\nb", 0), pb::ErrorCode::BadRequest),
+        (update(1, "Lobby", 42), pb::ErrorCode::BadRequest),
+        (update(99, "Games", 0), pb::ErrorCode::NotFound),
+        (delete(99), pb::ErrorCode::NotFound),
+    ] {
+        assert_eq!(admin_request(&mut admin, body).await, Some(code));
+    }
+    server.shutdown().await;
+}
+
+/// An id used again would show a new channel the events of the old one, and leave offline
+/// devices in the old one's encrypted group.
+#[tokio::test]
+async fn a_deleted_channel_id_is_never_used_again() {
+    let (_dir, server) = start_server().await;
+    let (first, second, events) = server
+        .db()
+        .call(|conn| {
+            let voice = pb::AudioProfile::Voice;
+            let first = channels::add(conn, "Games", 0, voice, 0).unwrap();
+            conn.execute(
+                "INSERT INTO events (channel_id, kind, message_id, created_at)
+                 VALUES (?1, 'message', 1, 0)",
+                [i64::try_from(first).unwrap()],
+            )?;
+            channels::remove(conn, first).unwrap();
+            let second = channels::add(conn, "Movies", 0, voice, 0).unwrap();
+            let events: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
+            Ok((first, second, events))
+        })
+        .await
+        .unwrap();
+    assert!(second > first, "{second} after {first}");
+    assert_eq!(events, 0);
+    server.shutdown().await;
+}

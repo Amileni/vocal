@@ -1,3 +1,4 @@
+import { profileLabel } from "../profiles";
 import { buildTree, isSpeaking, type TreeNode, type ViewState } from "../state";
 
 import type { Channel, Member } from "../api";
@@ -14,21 +15,24 @@ type Props = {
   onMemberMenu: (member: Member, x: number, y: number) => void;
   /** Right-click on a channel. */
   onChannelMenu: (channel: Channel, x: number, y: number) => void;
-};
-
-const PROFILE_LABELS: Record<string, string> = {
-  voice: "Voice",
-  lowLatency: "Low latency",
-  eco: "Eco",
-  music: "Music",
-  lossy: "Lossy",
+  /** Right-click beside the channels. */
+  onTreeMenu: (x: number, y: number) => void;
 };
 
 export function ChannelTree(props: Props) {
   const { state } = props;
   const tree = buildTree(state.channels, state.members.values());
   return (
-    <ul className="tree" role="tree">
+    <ul
+      className="tree"
+      role="tree"
+      onContextMenu={(e) => {
+        if (!e.defaultPrevented) {
+          e.preventDefault();
+          props.onTreeMenu(e.clientX, e.clientY);
+        }
+      }}
+    >
       {tree.map((node) => (
         <ChannelNode key={node.channel.id} node={node} {...props} />
       ))}
@@ -56,7 +60,7 @@ function ChannelNode(props: { node: TreeNode } & Props) {
         }}
       >
         {node.channel.name}
-        <span className="profile">{PROFILE_LABELS[node.channel.profile] ?? node.channel.profile}</span>
+        <span className="profile">{profileLabel(node.channel.profile)}</span>
         {unread && unread.mentions > 0 && (
           <span className="unread mentions" aria-label={`${unread.mentions} mentions`}>
             @{unread.mentions}

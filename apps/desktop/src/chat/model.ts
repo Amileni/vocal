@@ -75,9 +75,21 @@ export function reduceChat(state: ChatState, event: UiEvent, now: number): ChatS
   switch (event.type) {
     case "chat":
       return { ...state, status: event.status };
-    case "state":
-      // A new connection: what was loaded may be stale, counters come again.
-      return { ...initialChat, status: state.status };
+    case "state": {
+      if (event.newConnection) {
+        // What was loaded may be stale, counters come again.
+        return { ...initialChat, status: state.status };
+      }
+      const visible = new Set(event.channels.map((c) => c.id));
+      const keep = <T>(map: Map<number, T>) => new Map([...map].filter(([id]) => visible.has(id)));
+      return {
+        ...state,
+        channels: keep(state.channels),
+        notices: keep(state.notices),
+        typing: keep(state.typing),
+        unread: keep(state.unread),
+      };
+    }
     case "disconnected":
       return initialChat;
     case "message": {

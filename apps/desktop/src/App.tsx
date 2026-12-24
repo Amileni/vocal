@@ -15,15 +15,17 @@ import { DevicesDialog } from "./e2e/DevicesDialog";
 import { IdentityRecovery, IdentitySetup, PhraseReveal } from "./e2e/IdentityScreens";
 import type { GifMode } from "./chat/Picture";
 import { About } from "./components/About";
+import { ChannelDialog, type ChannelTask } from "./components/ChannelDialog";
 import { ChannelMenu } from "./components/ChannelMenu";
 import { ChannelTree } from "./components/ChannelTree";
+import { ContextMenu, MenuItem } from "./components/ContextMenu";
 import { listenForEscape } from "./components/Dialog";
 import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
-import { initialState, reduce } from "./state";
+import { initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
 import { applyTheme } from "./theme/apply";
 import { loadSavedTheme } from "./theme/model";
 import { nativeMenuAllowed } from "./ui";
@@ -74,6 +76,8 @@ export function App() {
   const [showInvite, setShowInvite] = useState(false);
   const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
   const [channelMenu, setChannelMenu] = useState<{ channel: Channel; x: number; y: number } | null>(null);
+  const [treeMenu, setTreeMenu] = useState<{ x: number; y: number } | null>(null);
+  const [channelTask, setChannelTask] = useState<ChannelTask | null>(null);
   const [themeNotice, setThemeNotice] = useState<string | null>(null);
 
   useEffect(listenForEscape, []);
@@ -126,6 +130,8 @@ export function App() {
         setOpenChannel(null);
         drafts.current = new Map();
       } else if (event.type === "state") {
+        const visible = new Set(event.channels.map((c) => c.id));
+        setOpenChannel((open) => (open !== null && visible.has(open) ? open : null));
         // Also signed in by the start with Windows, without the form.
         setConnected(true);
       }
@@ -247,6 +253,17 @@ export function App() {
   };
 
   const me = state.sessionId === null ? undefined : state.members.get(state.sessionId);
+
+  // An administrator changed the profile of the channel the user talks in.
+  const voiceChannel = ownVoiceChannel(state);
+  const lastVoiceChannel = useRef(voiceChannel);
+  useEffect(() => {
+    const again = voiceRestart(lastVoiceChannel.current, voiceChannel);
+    lastVoiceChannel.current = voiceChannel;
+    if (again !== null) {
+      api.join(again).catch((e: unknown) => setError(errorText(e)));
+    }
+  }, [voiceChannel]);
   const run = (action: Promise<unknown>) => {
     setError(null);
     action.catch((e: unknown) => setError(errorText(e)));
@@ -313,6 +330,7 @@ export function App() {
           onJoin={(id) => run(api.join(id))}
           onMemberMenu={(member, x, y) => setMenu({ member, x, y })}
           onChannelMenu={(channel, x, y) => setChannelMenu({ channel, x, y })}
+          onTreeMenu={(x, y) => state.canManageChannels && setTreeMenu({ x, y })}
         />
         {phrase !== null && <PhraseReveal phrase={phrase} onDone={() => setPhrase(null)} />}
         {phrase === null && chat.status === "needsSetup" && <IdentitySetup onPhrase={setPhrase} />}
@@ -377,9 +395,23 @@ export function App() {
           onJoin={() => run(api.join(channelMenu.channel.id))}
           onLeave={() => run(api.leave())}
           onMarkRead={() => run(api.markRead(channelMenu.channel.id))}
+          onManage={state.canManageChannels ? setChannelTask : undefined}
           onClose={() => setChannelMenu(null)}
         />
       )}
+      {treeMenu && (
+        <ContextMenu {...treeMenu} label="Channels" onClose={() => setTreeMenu(null)}>
+          <MenuItem
+            onClick={() => {
+              setTreeMenu(null);
+              setChannelTask({ kind: "create", parent: null });
+            }}
+          >
+            New channel
+          </MenuItem>
+        </ContextMenu>
+      )}
+      {channelTask && <ChannelDialog task={channelTask} onClose={() => setChannelTask(null)} />}
       {showSettings && (
         <SettingsDialog
           levelDb={state.levelDb}

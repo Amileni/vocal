@@ -143,6 +143,19 @@ fn profile_name(profile: AudioProfile) -> &'static str {
     }
 }
 
+fn parse_profile(name: &str) -> Result<AudioProfile, CommandError> {
+    [
+        AudioProfile::Voice,
+        AudioProfile::LowLatency,
+        AudioProfile::Eco,
+        AudioProfile::Music,
+        AudioProfile::Lossy,
+    ]
+    .into_iter()
+    .find(|&p| profile_name(p) == name)
+    .ok_or_else(|| CommandError::Invalid("unknown audio profile".to_owned()))
+}
+
 impl From<&pb::Channel> for ChannelView {
     fn from(c: &pb::Channel) -> Self {
         Self {
@@ -171,13 +184,18 @@ pub struct Invite {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum UiEvent {
-    /// Full state: after connecting and after each reconnection. Replaces everything. The own
+    /// Full state: after connecting, after each reconnection, and when channels or permissions
+    /// change. Replaces everything. The own
     /// session id is known here after connecting, and with `Reconnected` after a reconnection.
     #[serde(rename_all = "camelCase")]
     State {
         session_id: Option<u32>,
         /// The user may create invitations (`MANAGE_USERS`, decision D4).
         can_invite: bool,
+        /// The user may create, edit and delete channels (`MANAGE_CHANNELS`).
+        can_manage_channels: bool,
+        /// First state of a connection: the chat starts again. Otherwise it goes on.
+        new_connection: bool,
         channels: Vec<ChannelView>,
         members: Vec<MemberView>,
     },
@@ -301,6 +319,8 @@ struct Live {
 /// Read by the event task.
 struct LiveShared {
     channels: Mutex<Vec<pb::Channel>>,
+    /// The voice channel the pipeline runs for.
+    joined: Mutex<Option<u64>>,
     voice: Mutex<Option<VoiceInput>>,
     pipeline: Mutex<Option<Pipeline>>,
 }
@@ -620,6 +640,7 @@ impl Core {
         let session_id = client.session_id().ok_or(CommandError::NotConnected)?;
         let shared = Arc::new(LiveShared {
             channels: Mutex::new(Vec::new()),
+            joined: Mutex::new(None),
             voice: Mutex::new(None),
             pipeline: Mutex::new(None),
         });
@@ -688,6 +709,7 @@ impl Core {
             .unwrap_or((AudioProfile::Voice, 0));
         live.client.join(channel_id).await?;
         stop_pipeline(&live.shared);
+        *lock(&live.shared.joined) = Some(channel_id);
         let settings = self.settings();
         let devices = self.audio.open(&settings.audio);
         let missing = match (&devices.capture, &devices.playback) {
@@ -763,6 +785,49 @@ impl Core {
             )),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Creates a channel under `parent_id` (0: at the top); needs `MANAGE_CHANNELS`.
+    pub async fn create_channel(
+        &self,
+        parent_id: u64,
+        name: &str,
+        profile: &str,
+        bitrate_kbps: u32,
+    ) -> Result<(), CommandError> {
+        let profile = parse_profile(profile)?;
+        let live = self.live.lock().await;
+        let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        channel_change(
+            live.client
+                .create_channel(parent_id, name, profile, bitrate_kbps)
+                .await,
+        )
+    }
+
+    /// Replaces a channel's name, profile and bitrate.
+    pub async fn update_channel(
+        &self,
+        channel_id: u64,
+        name: &str,
+        profile: &str,
+        bitrate_kbps: u32,
+    ) -> Result<(), CommandError> {
+        let profile = parse_profile(profile)?;
+        let live = self.live.lock().await;
+        let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        channel_change(
+            live.client
+                .update_channel(channel_id, name, profile, bitrate_kbps)
+                .await,
+        )
+    }
+
+    /// Deletes a channel with its sub-channels, messages and files.
+    pub async fn delete_channel(&self, channel_id: u64) -> Result<(), CommandError> {
+        let live = self.live.lock().await;
+        let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        channel_change(live.client.delete_channel(channel_id).await)
     }
 
     /// Own mute and deafen, as others see them.
@@ -1102,7 +1167,25 @@ fn binding(settings: &Settings) -> Option<Binding> {
     settings.ptt_key.as_deref().and_then(|k| k.parse().ok())
 }
 
+/// The server's refusal of a channel change, in words for the user.
+fn channel_change(result: Result<(), ClientError>) -> Result<(), CommandError> {
+    result.map_err(|error| match error {
+        ClientError::Server { code, message } => match code {
+            pb::ErrorCode::Forbidden => {
+                CommandError::Failed("you are not allowed to change channels".to_owned())
+            }
+            pb::ErrorCode::NotFound => {
+                CommandError::Failed("this channel no longer exists".to_owned())
+            }
+            pb::ErrorCode::BadRequest => CommandError::Invalid(message),
+            code => ClientError::Server { code, message }.into(),
+        },
+        other => other.into(),
+    })
+}
+
 fn stop_pipeline(shared: &LiveShared) {
+    lock(&shared.joined).take();
     lock(&shared.voice).take();
     if let Some(pipeline) = lock(&shared.pipeline).take() {
         pipeline.stop();
@@ -1184,13 +1267,14 @@ fn follow_bitrate(shared: &LiveShared, session_id: Option<u32>, state: &pb::Serv
 /// Gives voice to the pipeline and turns the rest into interface events.
 async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
     let session_id = || f.client.upgrade().and_then(|c| c.session_id());
-    let can_invite = || {
+    let may = |permission: u32| {
         f.client
             .upgrade()
             .and_then(|c| c.global_permissions())
-            .is_some_and(|p| p & perm::MANAGE_USERS != 0)
+            .is_some_and(|p| p & permission != 0)
     };
     let mut remembered = false;
+    let mut new_connection = true;
     while let Some(event) = events.recv().await {
         if let Some(voice) = lock(&f.shared.voice).as_ref() {
             voice.observe(&event);
@@ -1199,6 +1283,11 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
             ClientEvent::Voice { .. } => continue,
             ClientEvent::State(state) => {
                 *lock(&f.shared.channels) = state.channels.clone();
+                let joined = *lock(&f.shared.joined);
+                if joined.is_some_and(|id| state.channels.iter().all(|c| c.id != id)) {
+                    // The voice channel was deleted, or hidden from the user.
+                    stop_pipeline(&f.shared);
+                }
                 follow_bitrate(&f.shared, session_id(), &state);
                 if let Some(user_id) = f.client.upgrade().and_then(|c| c.user_id()) {
                     f.chat.set_user(user_id);
@@ -1213,10 +1302,16 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 }
                 (f.emit)(UiEvent::State {
                     session_id: session_id(),
-                    can_invite: can_invite(),
+                    can_invite: may(perm::MANAGE_USERS),
+                    can_manage_channels: may(perm::MANAGE_CHANNELS),
+                    new_connection,
                     channels: state.channels.iter().map(ChannelView::from).collect(),
                     members: state.members.iter().map(MemberView::from).collect(),
                 });
+                if !std::mem::take(&mut new_connection) {
+                    // Only channels or permissions changed: the chat goes on.
+                    continue;
+                }
                 let status = if chat_on {
                     ChatStatus::Waiting
                 } else {
@@ -1244,6 +1339,7 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 UiEvent::LocalActivity { speaking, level_db }
             }
             ClientEvent::Reconnecting => {
+                new_connection = true;
                 f.chat.set_status(ChatStatus::Waiting);
                 UiEvent::Reconnecting
             }
