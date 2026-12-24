@@ -31,6 +31,7 @@ Priorities, in order: ease of use for the friends, audio quality, low latency.
 | F13 | Notification sounds for voice and mentions, each can be turned off | 3.5 |
 | F14 | Notification area icon showing voice, speaking and muted states | 3.5 |
 | F15 | Redesigned invitation page and application, compatible with the themes | 3.5 |
+| F16 | Keyboard shortcuts set by the user, in the game or in the application | 3.5 |
 | N1 | Relaying a voice packet: < 1 ms at the 99th percentile | 1 |
 | N2 | Mouth-to-ear latency: < 60 ms median (fiber) | 1 |
 | N3 | Voice and chat without any external service (except notifications) | 1 |

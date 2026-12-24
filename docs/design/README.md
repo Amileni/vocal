@@ -20,5 +20,6 @@ Every drawing is original.
 | Right click on a channel | ![Right click on a channel, light](glass/menu-channel-light.webp) | ![Right click on a channel, dark](glass/menu-channel-dark.webp) |
 | Settings: voice | ![Settings: voice, light](glass/settings-voice-light.webp) | ![Settings: voice, dark](glass/settings-voice-dark.webp) |
 | Settings: notification sounds | ![Settings: notification sounds, light](glass/settings-sounds-light.webp) | ![Settings: notification sounds, dark](glass/settings-sounds-dark.webp) |
+| Settings: keyboard shortcuts | ![Settings: keyboard shortcuts, light](glass/settings-shortcuts-light.webp) | ![Settings: keyboard shortcuts, dark](glass/settings-shortcuts-dark.webp) |
 | Settings: appearance | ![Settings: appearance, light](glass/settings-appearance-light.webp) | ![Settings: appearance, dark](glass/settings-appearance-dark.webp) |
 | Notification area icon, its menu and a notification | ![Notification area icon, its menu and a notification, light](glass/tray-light.webp) | ![Notification area icon, its menu and a notification, dark](glass/tray-dark.webp) |
