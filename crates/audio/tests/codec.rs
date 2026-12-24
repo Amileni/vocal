@@ -6,7 +6,7 @@
 use vocal_audio::{
     AudioError, AudioProfile, Decoder, Encoder, OpusApplication, channels, frame_samples, settings,
 };
-use vocal_protocol::MAX_VOICE_PAYLOAD;
+use vocal_protocol::{MAX_BITRATE_KBPS, MAX_VOICE_PAYLOAD, MIN_BITRATE_KBPS};
 
 const RATE: usize = 48_000;
 const PROFILES: [AudioProfile; 5] = [
@@ -179,4 +179,33 @@ fn concealment_and_fec_fill_a_frame() {
     );
     // Packet 7 is lost with nothing after it: concealment.
     assert_eq!(decoder.decode(None, false, &mut out).unwrap(), frame);
+}
+
+/// Every profile at every limit: packets fit in a datagram and the size follows the bitrate.
+#[test]
+fn channel_bitrate_changes_the_packet_size() {
+    for profile in PROFILES {
+        let size = |kbps| {
+            let frame = frame_samples(profile) * usize::from(channels(profile));
+            let mut encoder = Encoder::with_bitrate(profile, kbps).unwrap();
+            let mut seed = 1u32;
+            let noise: Vec<f32> = (0..frame * 50)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (seed >> 16) as f32 / 65_536.0 - 0.5
+                })
+                .collect();
+            let mut packet = Vec::new();
+            noise
+                .chunks_exact(frame)
+                .map(|pcm| {
+                    encoder.encode(pcm, &mut packet).unwrap();
+                    assert!(packet.len() <= MAX_VOICE_PAYLOAD);
+                    packet.len()
+                })
+                .sum::<usize>()
+        };
+        let (low, high) = (size(MIN_BITRATE_KBPS), size(MAX_BITRATE_KBPS));
+        assert!(high > 3 * low, "{profile:?}: {low} then {high} bytes");
+    }
 }

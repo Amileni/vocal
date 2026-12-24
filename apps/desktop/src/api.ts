@@ -9,6 +9,8 @@ export type Channel = {
   name: string;
   position: number;
   profile: string;
+  /** Voice bitrate in kb/s; 0 = the profile's own. */
+  bitrateKbps: number;
   canSend: boolean;
   canAttach: boolean;
   /** May delete others' messages. */
@@ -161,6 +163,8 @@ export type Transmit = "pushToTalk" | "voiceActivity" | "continuous";
 export type PersonVolume = { volume: number; muted: boolean };
 
 export type Settings = {
+  /** Written by the application; sent back unchanged. */
+  settingsVersion: number;
   server: string;
   username: string;
   fingerprint: string;

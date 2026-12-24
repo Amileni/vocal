@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, params};
 use vocal_protocol::pb;
 use vocal_protocol::perm::{JOIN_VOICE, SPEAK, VIEW_CHANNEL};
+use vocal_protocol::{MAX_BITRATE_KBPS, MIN_BITRATE_KBPS};
 
 use crate::db::{self, Db, DbError};
 use crate::perm::{self, EVERYONE, GroupPerms, Override};
@@ -26,6 +27,8 @@ pub struct Channel {
     pub name: String,
     pub position: u32,
     pub profile: pb::AudioProfile,
+    /// Voice bitrate; `0` = the profile's own.
+    pub bitrate_kbps: u32,
 }
 
 /// Why a channel command failed.
@@ -35,6 +38,10 @@ pub enum ChannelError {
     NotFound(u64),
     #[error("a channel name has 1 to {NAME_MAX} characters and no control characters")]
     InvalidName,
+    #[error(
+        "a bitrate is {MIN_BITRATE_KBPS} to {MAX_BITRATE_KBPS} kb/s, or 0 for the profile's own"
+    )]
+    InvalidBitrate,
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -48,7 +55,8 @@ impl From<rusqlite::Error> for ChannelError {
 /// Every channel, parents before children, siblings by position then id.
 pub fn list(conn: &Connection) -> Result<Vec<Channel>, DbError> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, parent_id, name, position, profile FROM channels ORDER BY position, id",
+        "SELECT id, parent_id, name, position, profile, bitrate_kbps
+         FROM channels ORDER BY position, id",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(Channel {
@@ -57,6 +65,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Channel>, DbError> {
             name: row.get(2)?,
             position: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
             profile: pb::AudioProfile::try_from(row.get::<_, i32>(4)?).unwrap_or_default(),
+            bitrate_kbps: row.get(5)?,
         })
     })?;
     let all = rows.collect::<Result<Vec<_>, _>>()?;
@@ -107,8 +116,10 @@ pub fn add(
     name: &str,
     parent_id: u64,
     profile: pb::AudioProfile,
+    bitrate_kbps: u32,
 ) -> Result<u64, ChannelError> {
     let name = check_name(name)?;
+    check_bitrate(bitrate_kbps)?;
     if parent_id != 0 && !exists(conn, parent_id)? {
         return Err(ChannelError::NotFound(parent_id));
     }
@@ -119,10 +130,33 @@ pub fn add(
         |row| row.get(0),
     )?;
     conn.execute(
-        "INSERT INTO channels (parent_id, name, position, profile) VALUES (?1, ?2, ?3, ?4)",
-        params![parent, name, position, profile as i32],
+        "INSERT INTO channels (parent_id, name, position, profile, bitrate_kbps)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![parent, name, position, profile as i32, bitrate_kbps],
     )?;
     Ok(from_sql(conn.last_insert_rowid()))
+}
+
+/// `0` (the profile's own) or a value in the allowed range.
+pub fn check_bitrate(kbps: u32) -> Result<(), ChannelError> {
+    if kbps == 0 || (MIN_BITRATE_KBPS..=MAX_BITRATE_KBPS).contains(&kbps) {
+        Ok(())
+    } else {
+        Err(ChannelError::InvalidBitrate)
+    }
+}
+
+/// Sets the voice bitrate of a channel; `0` goes back to the profile's own.
+pub fn set_bitrate(conn: &Connection, id: u64, kbps: u32) -> Result<(), ChannelError> {
+    check_bitrate(kbps)?;
+    let changed = conn.execute(
+        "UPDATE channels SET bitrate_kbps = ?2 WHERE id = ?1",
+        params![to_sql(id), kbps],
+    )?;
+    if changed == 0 {
+        return Err(ChannelError::NotFound(id));
+    }
+    Ok(())
 }
 
 pub fn rename(conn: &Connection, id: u64, name: &str) -> Result<(), ChannelError> {
@@ -315,6 +349,12 @@ pub enum ChannelCommand {
         name: String,
         parent_id: u64,
         profile: pb::AudioProfile,
+        bitrate_kbps: u32,
+    },
+    /// `kbps`: `0` for the profile's own.
+    Bitrate {
+        id: u64,
+        kbps: u32,
     },
     Rename {
         id: u64,
@@ -339,7 +379,12 @@ pub async fn run_command(data_dir: &Path, command: ChannelCommand) -> anyhow::Re
                     name,
                     parent_id,
                     profile,
-                } => add(conn, &name, parent_id, profile).map(|id| format!("added channel {id}")),
+                    bitrate_kbps,
+                } => add(conn, &name, parent_id, profile, bitrate_kbps)
+                    .map(|id| format!("added channel {id}")),
+                ChannelCommand::Bitrate { id, kbps } => {
+                    set_bitrate(conn, id, kbps).map(|()| format!("set the bitrate of channel {id}"))
+                }
                 ChannelCommand::Rename { id, name } => {
                     rename(conn, id, &name).map(|()| format!("renamed channel {id}"))
                 }
@@ -363,8 +408,12 @@ fn format_list(channels: &[Channel]) -> String {
             depth.get(&channel.parent_id).map_or(0, |d| d + 1)
         };
         depth.insert(channel.id, level);
+        let bitrate = match channel.bitrate_kbps {
+            0 => String::new(),
+            kbps => format!(", {kbps} kb/s"),
+        };
         out.push_str(&format!(
-            "{:>4}  {}{}  ({})\n",
+            "{:>4}  {}{}  ({}{bitrate})\n",
             channel.id,
             "  ".repeat(level),
             channel.name,
@@ -420,6 +469,7 @@ mod tests {
             name: format!("c{id}"),
             position,
             profile: pb::AudioProfile::Voice,
+            bitrate_kbps: 0,
         }
     }
 

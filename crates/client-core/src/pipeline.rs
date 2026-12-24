@@ -6,7 +6,7 @@
 //! with a few frames, so the jitter buffers are read at the device's clock.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,6 +38,9 @@ const SPEAKER_IDLE: Duration = Duration::from_secs(5);
 const SPEAKING_TIMEOUT: Duration = Duration::from_millis(300);
 /// [`ClientEvent::LocalActivity`] at most this often, apart from speaking changes.
 const ACTIVITY_INTERVAL: Duration = Duration::from_millis(50);
+/// Sent from before voice activity opened, so that the start of a word is not cut. The other
+/// side plays a new talk spurt after about 20 ms anyway: this adds about 10 ms to it.
+const PREROLL_MS: usize = 30;
 /// Received packets waiting for the mixer, at most.
 const INBOUND_MAX: usize = 1000;
 
@@ -49,6 +52,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct PipelineOptions {
     /// The voice channel's profile.
     pub profile: AudioProfile,
+    /// The voice channel's `bitrate_kbps`; `0`: the profile's own.
+    pub bitrate_kbps: u32,
     /// `None`: listen only, until [`Pipeline::switch_devices`].
     pub capture: Option<Box<dyn CaptureBackend>>,
     /// `None`: talk only, until [`Pipeline::switch_devices`]; received voice is ignored.
@@ -70,6 +75,7 @@ impl Default for PipelineOptions {
     fn default() -> Self {
         Self {
             profile: AudioProfile::Voice,
+            bitrate_kbps: 0,
             capture: None,
             playback: None,
             loss: None,
@@ -182,6 +188,7 @@ struct Control {
     end_talk: AtomicBool,
     mode: SharedMode,
     ptt: AtomicBool,
+    bitrate_kbps: AtomicU32,
     processing: Mutex<Option<ProcessingSettings>>,
     new_input: Mutex<Option<rtrb::Consumer<f32>>>,
     new_output: Mutex<Option<rtrb::Producer<f32>>>,
@@ -211,13 +218,14 @@ impl Pipeline {
         let per_ms = SAMPLE_RATE as usize / 1000 * usize::from(channels);
         let epoch = Instant::now();
         let events = Events(client.event_sender());
-        let encoder = Encoder::new(options.profile)?;
+        let encoder = Encoder::with_bitrate(options.profile, options.bitrate_kbps)?;
         let mut pipeline = Pipeline {
             control: Arc::new(Control {
                 stop: AtomicBool::new(false),
                 end_talk: AtomicBool::new(false),
                 mode: SharedMode::new(options.transmit),
                 ptt: AtomicBool::new(false),
+                bitrate_kbps: AtomicU32::new(options.bitrate_kbps),
                 processing: Mutex::new(None),
                 new_input: Mutex::new(None),
                 new_output: Mutex::new(None),
@@ -283,6 +291,7 @@ impl Pipeline {
             input,
             reference: reference_out,
             encoder,
+            bitrate_kbps: options.bitrate_kbps,
             sender: client.voice_sender(),
             events,
             profile: options.profile,
@@ -336,6 +345,11 @@ impl Pipeline {
     /// The push-to-talk key: pressed or released.
     pub fn set_ptt(&self, pressed: bool) {
         self.control.ptt.store(pressed, Ordering::Release);
+    }
+
+    /// The channel's bitrate changed (`0`: the profile's own). Takes effect at the next frame.
+    pub fn set_bitrate(&self, kbps: u32) {
+        self.control.bitrate_kbps.store(kbps, Ordering::Release);
     }
 
     /// Takes effect within a few milliseconds. Turning processing off removes its delay.
@@ -409,6 +423,51 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<JoinHandle<
         .map_err(|e| ClientError::Audio(AudioError::Device(e.to_string())))
 }
 
+/// The last frames not sent while voice activity is closed. Allocates only when created.
+struct Preroll {
+    frames: Vec<Vec<f32>>,
+    /// Oldest frame, and how many there are.
+    start: usize,
+    len: usize,
+}
+
+impl Preroll {
+    fn new(frame_samples: usize, frame_len: usize) -> Self {
+        let samples = PREROLL_MS * SAMPLE_RATE as usize / 1000;
+        Self {
+            frames: vec![vec![0.0; frame_len]; samples.div_ceil(frame_samples.max(1))],
+            start: 0,
+            len: 0,
+        }
+    }
+
+    /// Keeps `frame`, in place of the oldest one when full.
+    fn push(&mut self, frame: &[f32]) {
+        let count = self.frames.len();
+        self.frames[(self.start + self.len) % count].copy_from_slice(frame);
+        if self.len < count {
+            self.len += 1;
+        } else {
+            self.start = (self.start + 1) % count;
+        }
+    }
+
+    /// Takes the oldest frame.
+    fn pop(&mut self) -> Option<&[f32]> {
+        if self.len == 0 {
+            return None;
+        }
+        let at = self.start;
+        self.start = (self.start + 1) % self.frames.len();
+        self.len -= 1;
+        Some(&self.frames[at])
+    }
+
+    fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
 /// Processes captured frames, decides whether to send them, encodes and sends them.
 struct Talker {
     control: Arc<Control>,
@@ -416,6 +475,7 @@ struct Talker {
     /// What the mixer played, for echo cancellation.
     reference: rtrb::Consumer<f32>,
     encoder: Encoder,
+    bitrate_kbps: u32,
     sender: VoiceSender,
     events: Events,
     profile: AudioProfile,
@@ -440,6 +500,7 @@ impl Talker {
         // Created on this thread, at the first frame: it is not `Send`.
         let mut processor: Option<Processor> = None;
         let mut talking = false;
+        let mut preroll = Preroll::new(self.frame_samples, self.frame_len);
         let mut reported: Option<(Instant, bool)> = None;
         while !self.control.stop.load(Ordering::Acquire) {
             if let Ok(mut slot) = self.control.new_input.try_lock()
@@ -454,6 +515,12 @@ impl Talker {
                 if let Some(processor) = processor.as_mut() {
                     processor.set_settings(settings);
                 }
+            }
+            let kbps = self.control.bitrate_kbps.load(Ordering::Acquire);
+            if kbps != self.bitrate_kbps {
+                self.bitrate_kbps = kbps;
+                // On error the encoder keeps its bitrate.
+                let _ = self.encoder.set_bitrate(kbps);
             }
             while self
                 .input
@@ -471,17 +538,25 @@ impl Talker {
                 });
                 let activity = processor.process(&mut pcm, played);
                 self.report(&mut reported, activity.speaking, activity.level_db);
-                let open = self
-                    .control
-                    .mode
-                    .get()
-                    .open(self.control.ptt.load(Ordering::Acquire), activity.speaking);
+                let mode = self.control.mode.get();
+                let open = mode.open(self.control.ptt.load(Ordering::Acquire), activity.speaking);
                 if open {
+                    if !talking {
+                        while let Some(frame) = preroll.pop() {
+                            self.send(&mut header, frame, &mut packet, 0);
+                        }
+                    }
                     self.send(&mut header, &pcm, &mut packet, 0);
                     talking = true;
                 } else if talking {
                     self.send(&mut header, &pcm, &mut packet, FLAG_END_OF_TALK);
                     talking = false;
+                } else if mode == TransmitMode::VoiceActivity {
+                    preroll.push(&pcm);
+                }
+                if mode != TransmitMode::VoiceActivity {
+                    // Never send what was said before the key was pressed.
+                    preroll.clear();
                 }
             }
             if self.control.end_talk.swap(false, Ordering::AcqRel) && talking {
@@ -739,5 +814,27 @@ impl Speaker {
             out.fill(0.0);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preroll_keeps_the_last_30_ms_in_order() {
+        for (frame, count) in [(240, 6), (480, 3), (960, 2)] {
+            let mut preroll = Preroll::new(frame, frame);
+            for i in 0..10 {
+                preroll.push(&vec![i as f32; frame]);
+            }
+            for i in 10 - count..10 {
+                assert_eq!(preroll.pop().map(|f| f[0]), Some(i as f32), "{frame}");
+            }
+            assert!(preroll.pop().is_none());
+            preroll.push(&vec![1.0; frame]);
+            preroll.clear();
+            assert!(preroll.pop().is_none());
+        }
     }
 }

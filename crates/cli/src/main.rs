@@ -466,6 +466,7 @@ async fn join(
         bail!("no channel {channel:?}; channels: {}", names.join(", "));
     };
     let profile = target.profile();
+    let bitrate_kbps = target.bitrate_kbps;
     client.join(target.id).await?;
     info!(channel = %target.name, id = target.id, ?profile, "joined");
 
@@ -494,6 +495,7 @@ async fn join(
         &client,
         PipelineOptions {
             profile,
+            bitrate_kbps,
             capture,
             playback,
             // A file is sent as it is; a microphone is processed.

@@ -190,7 +190,7 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
             [
               ["noiseSuppression", "Noise suppression"],
               ["gainControl", "Automatic gain"],
-              ["echoCancellation", "Echo cancellation"],
+              ["echoCancellation", "Echo cancellation (with loudspeakers only: it can cut your voice with a headset)"],
             ] as const
           ).map(([key, label]) => (
             <label key={key} className="inline">
@@ -203,7 +203,6 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
               {label}
             </label>
           ))}
-          {profile && <p>Channel profile: {profile}</p>}
         </fieldset>
 
         <fieldset>

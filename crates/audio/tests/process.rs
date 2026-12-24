@@ -7,7 +7,8 @@ use std::cell::Cell;
 use std::f32::consts::TAU;
 
 use vocal_audio::{
-    AudioProfile, AudioStage, ProcessingSettings, Processor, SAMPLE_RATE, frame_samples, level_db,
+    AGC_CEILING, AudioProfile, AudioStage, ProcessingSettings, Processor, SAMPLE_RATE,
+    frame_samples, level_db,
 };
 
 // ------------------------------------------------------------------ counting allocator
@@ -215,6 +216,54 @@ fn agc_never_adds_more_than_20_db() {
         gain >= 15.0,
         "gain {gain:.1} dB: the gain should have risen"
     );
+}
+
+#[test]
+fn agc_limits_peaks_instead_of_clipping() {
+    // A quiet talker raises the gain, then shouts.
+    let mut processor = Processor::new(AudioProfile::Voice, only(|s| s.gain_control = true));
+    let mut input = speech_like(6.0, -38.0);
+    input.extend(speech_like(1.0, -14.0));
+    let out = run(&mut processor, 480, &input, &[]);
+    let peak = out.iter().fold(0.0f32, |max, s| max.max(s.abs()));
+    assert!(peak <= AGC_CEILING + 1e-4, "peak {peak}");
+}
+
+#[test]
+fn agc_does_not_pump_on_stressed_syllables() {
+    // Every second, 150 ms are 12 dB stronger: the gain must not dip after each one.
+    let mut processor = Processor::new(AudioProfile::Voice, only(|s| s.gain_control = true));
+    let mut input = speech_like(16.0, -34.0);
+    for second in input.chunks_mut(SAMPLE_RATE as usize) {
+        second[..7200].iter_mut().for_each(|s| *s *= 4.0);
+    }
+    let out = run(&mut processor, 480, &input, &[]);
+    let gains: Vec<f32> = input
+        .as_chunks::<480>()
+        .0
+        .iter()
+        .zip(out.as_chunks::<480>().0)
+        .enumerate()
+        .skip(1000)
+        // The stressed syllables themselves may be limited.
+        .filter(|(i, _)| i % 100 >= 25)
+        .map(|(_, (i, o))| level_db(o) - level_db(i))
+        .collect();
+    let max = gains.iter().copied().fold(f32::MIN, f32::max);
+    let min = gains.iter().copied().fold(f32::MAX, f32::min);
+    assert!(
+        max - min <= 2.0,
+        "the gain moves from {min:.1} to {max:.1} dB"
+    );
+}
+
+#[test]
+fn echo_cancellation_is_off_by_default() {
+    // With a headset there is no echo, and `aec3` still removes parts of the voice whenever
+    // someone else talks (docs/decisions.md, 2026-12-24).
+    let settings = ProcessingSettings::default();
+    assert!(!settings.echo_cancellation);
+    assert!(settings.enabled && settings.noise_suppression && settings.gain_control);
 }
 
 #[test]
