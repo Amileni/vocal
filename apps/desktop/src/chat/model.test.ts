@@ -79,7 +79,7 @@ describe("message list", () => {
     const state = run([
       { type: "chat", status: "ready" },
       { type: "message", message: message(1, "x") },
-      { type: "state", sessionId: 1, canInvite: false, canManageChannels: false, newConnection: true, channels: [], members: [] },
+      { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, newConnection: true, channels: [], members: [] },
     ]);
     expect(state.status).toBe("ready");
     expect(state.channels.size).toBe(0);
@@ -103,7 +103,7 @@ describe("message list", () => {
       { type: "message", message: message(2, "y", { channelId: 2 }) },
       { type: "unread", channelId: 1, count: 1, mentions: 0 },
       { type: "unread", channelId: 2, count: 1, mentions: 0 },
-      { type: "state", sessionId: 1, canInvite: false, canManageChannels: false, newConnection: false, channels: [kept], members: [] },
+      { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, newConnection: false, channels: [kept], members: [] },
     ]);
     expect(channelChat(state, 1).messages).toHaveLength(1);
     expect([...state.channels.keys()]).toEqual([1]);

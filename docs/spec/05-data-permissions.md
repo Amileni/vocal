@@ -105,6 +105,7 @@ Phase 4: add "Moderator" (Member + bits 5 to 7) and "Guest" (bits 0 to 3).
 
 - Nobody grants, assigns or removes a permission they do not hold.
 - Only an administrator changes the members of the "Administrator" group.
+- Only an administrator kicks an administrator.
 - There is always at least one active administrator.
 - Every action is checked by the server and changes apply immediately: a member who loses
   access leaves the voice channel.

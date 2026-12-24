@@ -30,6 +30,8 @@ pub enum ClientError {
     Certificate(rustls::Error),
     #[error("authentication refused: {0}")]
     AuthFailed(String),
+    #[error("{0} removed you from the server")]
+    Kicked(String),
     #[error("the server does not support this protocol version")]
     UnsupportedVersion,
     #[error("server error {code:?}: {message}")]
@@ -88,6 +90,7 @@ impl ClientError {
         matches!(
             self,
             ClientError::AuthFailed(_)
+                | ClientError::Kicked(_)
                 | ClientError::UnsupportedVersion
                 | ClientError::FingerprintMismatch { .. }
         )

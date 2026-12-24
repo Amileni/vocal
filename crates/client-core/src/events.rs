@@ -20,6 +20,12 @@ pub enum ClientEvent {
     TokenIssued(Vec<u8>),
     /// One member changed (`connected = false`: the session is gone).
     Member(pb::VoiceState),
+    /// Someone removed this client from its voice channel; it does not join again by itself.
+    /// Removed from the server: [`ClientEvent::Disconnected`] with [`ClientError::Kicked`].
+    Kicked {
+        /// Display name of who did it.
+        by: String,
+    },
     /// A relayed voice packet. Dropped, never queued, when the application falls behind.
     Voice {
         speaker: u32,

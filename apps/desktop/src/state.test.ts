@@ -53,6 +53,7 @@ describe("reduce", () => {
     type: "state",
     sessionId: 1,
     canInvite: true,
+    canKick: true,
     canManageChannels: true,
     newConnection: true,
     channels: [channel(1, 0, "Lobby")],
@@ -63,6 +64,7 @@ describe("reduce", () => {
     expect(connected.sessionId).toBe(1);
     expect(connected.connection).toBe("connected");
     expect(connected.canInvite).toBe(true);
+    expect(connected.canKick).toBe(true);
     expect([...connected.members.keys()]).toEqual([1, 2]);
   });
 
@@ -78,7 +80,7 @@ describe("reduce", () => {
     const speaking = reduce(connected, { type: "speaking", sessionId: 2, active: true });
     expect(isSpeaking(speaking, 2)).toBe(true);
     expect(isSpeaking(reduce(speaking, { type: "speaking", sessionId: 2, active: false }), 2)).toBe(false);
-    const state = { type: "state", sessionId: 1, canInvite: false, canManageChannels: false, channels: [] } as const;
+    const state = { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, channels: [] } as const;
     const fresh = reduce(speaking, { ...state, channels: [], members: [], newConnection: true });
     expect(isSpeaking(fresh, 2)).toBe(false);
     // The channels changed on the same connection: whoever speaks still does.
@@ -120,6 +122,16 @@ describe("reduce", () => {
     const over = reduce(back, { type: "disconnected", reason: "authentication refused" });
     expect(over.connection).toBe("disconnected");
     expect(over.notice).toBe("authentication refused");
+  });
+
+  it("says who removed the user from the channel, until they join one again", () => {
+    const kicked = reduce(connected, { type: "kicked", by: "carol" });
+    expect(kicked.kickedBy).toBe("carol");
+    const out = reduce(kicked, { type: "member", member: member(1, "alice", 0) });
+    const other = reduce(out, { type: "member", member: member(2, "bob", 1) });
+    expect(other.kickedBy).toBe("carol");
+    const back = reduce(other, { type: "member", member: member(1, "alice", 1) });
+    expect(back.kickedBy).toBeNull();
   });
 
   it("keeps a notice when the audio is unavailable", () => {

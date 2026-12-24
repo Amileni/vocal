@@ -201,6 +201,8 @@ pub enum UiEvent {
         session_id: Option<u32>,
         /// The user may create invitations (`MANAGE_USERS`, decision D4).
         can_invite: bool,
+        /// The user may remove people (`KICK_MOVE`).
+        can_kick: bool,
         /// The user may create, edit and delete channels (`MANAGE_CHANNELS`).
         can_manage_channels: bool,
         /// First state of a connection: the chat starts again. Otherwise it goes on.
@@ -225,6 +227,10 @@ pub enum UiEvent {
     #[serde(rename_all = "camelCase")]
     Reconnected {
         session_id: Option<u32>,
+    },
+    /// Someone removed the user from the voice channel; still signed in.
+    Kicked {
+        by: String,
     },
     /// Final; the interface goes back to the login screen.
     Disconnected {
@@ -287,6 +293,23 @@ pub enum UiEvent {
     OpenChat {
         channel_id: u64,
     },
+}
+
+/// What a person is removed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KickScope {
+    Channel,
+    Server,
+}
+
+impl From<KickScope> for pb::KickScope {
+    fn from(scope: KickScope) -> Self {
+        match scope {
+            KickScope::Channel => pb::KickScope::Channel,
+            KickScope::Server => pb::KickScope::Server,
+        }
+    }
 }
 
 /// Opens the audio devices for a call.
@@ -752,6 +775,11 @@ impl Core {
                 // lock after us and applies it to this pipeline. A release is never lost.
                 pipeline.set_ptt(self.ptt_pressed.load(std::sync::atomic::Ordering::Acquire));
                 drop(slot);
+                // Kicked since the server's reply: `forward` may have looked for a pipeline
+                // before this one was there. Any later kick finds it.
+                if live.client.current_channel().is_none() {
+                    stop_pipeline(&live.shared);
+                }
                 if let Some(reason) = missing {
                     (self.emit)(UiEvent::AudioUnavailable {
                         reason: reason.to_owned(),
@@ -794,6 +822,35 @@ impl Core {
             )),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// Removes someone from their voice channel or from the server; they may come back. Needs
+    /// `KICK_MOVE`.
+    pub async fn kick(&self, session_id: u32, scope: KickScope) -> Result<(), CommandError> {
+        let live = self.live.lock().await;
+        let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        match live.client.kick(session_id, scope.into()).await {
+            Err(ClientError::Server {
+                code: pb::ErrorCode::Forbidden,
+                ..
+            }) => Err(CommandError::Failed(
+                "you are not allowed to remove this person".to_owned(),
+            )),
+            Err(ClientError::Server {
+                code: pb::ErrorCode::NotFound,
+                ..
+            }) => Err(CommandError::Failed(
+                "this person is no longer there".to_owned(),
+            )),
+            other => Ok(other?),
+        }
+    }
+
+    /// A call's audio (microphone and speakers) is running.
+    pub fn audio_running(&self) -> bool {
+        lock(&self.current)
+            .as_ref()
+            .is_some_and(|(shared, _)| lock(&shared.pipeline).is_some())
     }
 
     /// Creates a channel under `parent_id` (0: at the top); needs `MANAGE_CHANNELS`.
@@ -1363,6 +1420,7 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 (f.emit)(UiEvent::State {
                     session_id: session_id(),
                     can_invite: may(perm::MANAGE_USERS),
+                    can_kick: may(perm::KICK_MOVE),
                     can_manage_channels: may(perm::MANAGE_CHANNELS),
                     new_connection,
                     channels: state.channels.iter().map(ChannelView::from).collect(),
@@ -1406,6 +1464,14 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
             ClientEvent::Reconnected => UiEvent::Reconnected {
                 session_id: session_id(),
             },
+            ClientEvent::Kicked { by } => {
+                // Unless the user has joined again since.
+                let rejoined = f.client.upgrade().and_then(|c| c.current_channel());
+                if rejoined.is_none() {
+                    stop_pipeline(&f.shared);
+                }
+                UiEvent::Kicked { by }
+            }
             ClientEvent::Disconnected(error) => {
                 if matches!(error, ClientError::AuthFailed(_)) {
                     f.tokens.delete(&f.key);
