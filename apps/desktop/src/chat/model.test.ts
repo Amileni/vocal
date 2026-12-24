@@ -79,7 +79,7 @@ describe("message list", () => {
     const state = run([
       { type: "chat", status: "ready" },
       { type: "message", message: message(1, "x") },
-      { type: "state", sessionId: 1, canInvite: false, channels: [], members: [] },
+      { type: "state", sessionId: 1, canInvite: false, canKick: false, channels: [], members: [] },
     ]);
     expect(state.status).toBe("ready");
     expect(state.channels.size).toBe(0);

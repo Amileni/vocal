@@ -376,3 +376,77 @@ async fn invites_need_manage_users() {
     member.close().await;
     admin.close().await;
 }
+
+/// Signs in an administrator, who may kick.
+async fn connect_admin(server: &TestServer) -> (Client, mpsc::Receiver<ClientEvent>) {
+    vocal_server::accounts::create_user(server.handle().db(), "admin", PASSWORD, &[ADMINISTRATOR])
+        .await
+        .unwrap();
+    connect(server.options("admin").await).await
+}
+
+#[tokio::test]
+async fn kicked_from_the_channel_does_not_rejoin_on_reconnect() {
+    let mut server = TestServer::start().await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    let (admin, _admin_events) = connect_admin(&server).await;
+    alice.join(1).await.unwrap();
+    let session = alice.session_id().unwrap();
+
+    assert!(matches!(
+        alice
+            .kick(admin.session_id().unwrap(), pb::KickScope::Channel)
+            .await,
+        Err(ClientError::Server {
+            code: pb::ErrorCode::Forbidden,
+            ..
+        })
+    ));
+    admin.kick(session, pb::KickScope::Channel).await.unwrap();
+    wait_event(
+        &mut events,
+        |e| matches!(e, ClientEvent::Kicked { by } if by == "admin"),
+    )
+    .await;
+
+    server.stop().await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnecting)).await;
+    server.restart().await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnected)).await;
+    // The state after the reconnection, seen by someone who arrives now.
+    let session = alice.session_id().unwrap();
+    let (bob, mut bob_events) = connect(server.options("bob").await).await;
+    let ClientEvent::State(state) = next_event(&mut bob_events).await else {
+        panic!("first event must be the server state");
+    };
+    let shown = state.members.iter().find(|m| m.session_id == session);
+    assert_eq!(shown.unwrap().channel_id, 0);
+    alice.close().await;
+    admin.close().await;
+    bob.close().await;
+}
+
+#[tokio::test]
+async fn kicked_from_the_server_does_not_reconnect() {
+    let server = TestServer::start().await;
+    let (alice, mut events) = connect(server.options("alice").await).await;
+    let (admin, _admin_events) = connect_admin(&server).await;
+
+    admin
+        .kick(alice.session_id().unwrap(), pb::KickScope::Server)
+        .await
+        .unwrap();
+    let end = wait_event(&mut events, |e| {
+        matches!(e, ClientEvent::Reconnecting | ClientEvent::Disconnected(_))
+    })
+    .await;
+    let ClientEvent::Disconnected(error) = end else {
+        panic!("reconnecting after a kick");
+    };
+    assert!(matches!(&error, ClientError::Kicked(by) if by == "admin"));
+    assert_eq!(error.to_string(), "admin removed you from the server");
+    let end = tokio::time::timeout(STEP, events.recv()).await;
+    assert!(matches!(end, Ok(None)), "unexpected event: {end:?}");
+    alice.close().await;
+    admin.close().await;
+}

@@ -200,6 +200,21 @@ group position; `color` is `#rrggbb` or empty.
   (a `VoiceState` with `channel_id = 0`), sessions of disabled accounts and revoked tokens are
   closed (code 2), and every member gets a new `ServerState`.
 
+## Kick
+
+`Kick { session_id, scope }` needs `KICK_MOVE` (`Error { FORBIDDEN }` otherwise, whether or
+not the session exists); only an administrator may kick an administrator. It is not a ban:
+the person may join or sign in again.
+
+- `KICK_SCOPE_CHANNEL`: the session leaves its voice channel (`VoiceState` with
+  `channel_id = 0`) and gets a `Kicked { by }` event; its client stops the audio and does not
+  rejoin after a reconnection. Outside voice, or in a channel the kicker cannot see:
+  `NOT_FOUND`.
+- `KICK_SCOPE_SERVER`: the connection is closed with code 7, the reason being the kicker's
+  display name. The session token stays valid; the client does not reconnect by itself.
+  Clients older than this close code take it for a lost connection and reconnect.
+- One's own session, or no scope: `BAD_REQUEST`; unknown session: `NOT_FOUND`.
+
 ## Authentication (phase 2)
 
 - `PasswordAuth { username, password, device_name }`: on success `AuthOk` carries a new

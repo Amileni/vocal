@@ -48,6 +48,8 @@ pub(crate) const CLOSE_AUTH_TIMEOUT: VarInt = VarInt::from_u32(3);
 pub(crate) const CLOSE_UNSUPPORTED_VERSION: VarInt = VarInt::from_u32(4);
 pub(crate) const CLOSE_SHUTDOWN: VarInt = VarInt::from_u32(5);
 pub(crate) const CLOSE_TOO_SLOW: VarInt = VarInt::from_u32(6);
+/// The reason is the display name of who did it.
+pub(crate) const CLOSE_KICKED: VarInt = VarInt::from_u32(7);
 
 /// Stream reset code for stream types that are unknown or not accepted.
 const STREAM_REJECTED: VarInt = VarInt::from_u32(1);
@@ -210,6 +212,18 @@ enum Join {
     NotFound,
     /// Visible, but without `JOIN_VOICE`.
     Forbidden,
+}
+
+/// Answer to `Kick`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KickResult {
+    Kicked,
+    /// The session itself, or no scope.
+    BadRequest,
+    /// Without `KICK_MOVE`, or an administrator kicked by someone who is not one.
+    Forbidden,
+    /// Unknown session or, for a channel kick, not in a channel the kicker sees.
+    NotFound,
 }
 
 impl Shared {
@@ -437,6 +451,55 @@ impl Shared {
         let mut state = self.state();
         state.router.leave(session);
         state.announce(session);
+    }
+
+    /// Removes `target` from its voice channel, or closes its connection.
+    fn kick(&self, session: u32, target: u32, scope: pb::KickScope) -> KickResult {
+        let mut state = self.state();
+        let Some(kicker) = state.members.get(&session) else {
+            return KickResult::NotFound;
+        };
+        if kicker.access.global & vocal_protocol::perm::KICK_MOVE == 0 {
+            return KickResult::Forbidden;
+        }
+        if target == session {
+            return KickResult::BadRequest;
+        }
+        let Some(member) = state.members.get(&target) else {
+            return KickResult::NotFound;
+        };
+        if member.access.is_administrator() && !kicker.access.is_administrator() {
+            return KickResult::Forbidden;
+        }
+        match scope {
+            pb::KickScope::Unspecified => return KickResult::BadRequest,
+            pb::KickScope::Server => {
+                // Its `SessionGuard` tells the others once the connection has ended.
+                member
+                    .conn
+                    .close(CLOSE_KICKED, kicker.display_name.as_bytes());
+            }
+            pb::KickScope::Channel => {
+                let visible = state
+                    .router
+                    .channel_of(target)
+                    .is_some_and(|channel| kicker.access.can_see(channel));
+                if !visible {
+                    return KickResult::NotFound;
+                }
+                let kicked = pb::ServerMessage {
+                    request_id: 0,
+                    body: Some(Out::Kicked(pb::Kicked {
+                        by: kicker.display_name.clone(),
+                    })),
+                };
+                send_event(target, member, kicked);
+                state.router.leave(target);
+                state.announce(target);
+            }
+        }
+        info!(session, target, ?scope, "member kicked");
+        KickResult::Kicked
     }
 
     fn set_voice_state(&self, session: u32, muted: bool, deafened: bool) {
@@ -950,6 +1013,12 @@ fn handle(body: Option<In>, session: u32, shared: &Shared) -> Out {
             shared.leave(session);
             Out::Ok(pb::Ok {})
         }
+        Some(In::Kick(kick)) => match shared.kick(session, kick.session_id, kick.scope()) {
+            KickResult::Kicked => Out::Ok(pb::Ok {}),
+            KickResult::BadRequest => error_body(pb::ErrorCode::BadRequest, "invalid kick"),
+            KickResult::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
+            KickResult::NotFound => error_body(pb::ErrorCode::NotFound, "unknown member"),
+        },
         Some(In::SetVoiceState(state)) => {
             shared.set_voice_state(session, state.muted, state.deafened);
             Out::Ok(pb::Ok {})

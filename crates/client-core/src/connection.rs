@@ -87,6 +87,10 @@ const CLOSE_NORMAL: VarInt = VarInt::from_u32(0);
 const CLOSE_PROTOCOL_ERROR: VarInt = VarInt::from_u32(1);
 const CLOSE_AUTH_FAILED: VarInt = VarInt::from_u32(2);
 const CLOSE_UNSUPPORTED_VERSION: VarInt = VarInt::from_u32(4);
+const CLOSE_KICKED: VarInt = VarInt::from_u32(7);
+
+/// The voice channel to rejoin after a reconnection.
+type CurrentChannel = Arc<Mutex<Option<u64>>>;
 
 const BACKOFF: [Duration; 5] = [
     Duration::from_millis(500),
@@ -144,6 +148,9 @@ fn from_close(reason: &ConnectionError) -> ClientError {
     match reason {
         ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_AUTH_FAILED => {
             ClientError::AuthFailed(String::from_utf8_lossy(&close.reason).into_owned())
+        }
+        ConnectionError::ApplicationClosed(close) if close.error_code == CLOSE_KICKED => {
+            ClientError::Kicked(String::from_utf8_lossy(&close.reason).into_owned())
         }
         ConnectionError::ApplicationClosed(close)
             if close.error_code == CLOSE_UNSUPPORTED_VERSION =>
@@ -310,6 +317,8 @@ struct Dialer {
     server_name: String,
     /// Where the chat gets its events, when it is enabled.
     inbox: Option<Arc<Inbox>>,
+    /// Emptied when the server says this client was kicked out of it.
+    channel: CurrentChannel,
 }
 
 impl Dialer {
@@ -357,6 +366,7 @@ impl Dialer {
             options,
             server_name,
             inbox,
+            channel: CurrentChannel::default(),
         })
     }
 
@@ -412,6 +422,7 @@ impl Dialer {
             },
             events.clone(),
             self.inbox.clone(),
+            self.channel.clone(),
         );
         if let Some(inbox) = &self.inbox {
             inbox.push(Push::Connected(session.clone(), state));
@@ -475,6 +486,7 @@ impl Session {
         info: SessionInfo,
         events: mpsc::Sender<ClientEvent>,
         inbox: Option<Arc<Inbox>>,
+        channel: CurrentChannel,
     ) -> Arc<Self> {
         let Control {
             send,
@@ -490,6 +502,7 @@ impl Session {
                 pending.clone(),
                 events.clone(),
                 inbox,
+                channel,
             )),
             tokio::spawn(read_voice(conn.clone(), events)),
         ];
@@ -572,6 +585,7 @@ async fn read_control(
     pending: Pending,
     events: mpsc::Sender<ClientEvent>,
     inbox: Option<Arc<Inbox>>,
+    channel: CurrentChannel,
 ) {
     let mut buf = vec![0u8; 4096];
     loop {
@@ -601,6 +615,10 @@ async fn read_control(
                     ClientEvent::State(state)
                 }
                 In::VoiceState(state) => ClientEvent::Member(state),
+                In::Kicked(kicked) => {
+                    lock(&channel).take();
+                    ClientEvent::Kicked { by: kicked.by }
+                }
                 In::TypingEvent(typing) => ClientEvent::Typing {
                     channel_id: typing.channel_id,
                     user_id: typing.user_id,
@@ -657,7 +675,7 @@ async fn read_voice(conn: Connection, events: mpsc::Sender<ClientEvent>) {
 struct Shared {
     live: Mutex<Option<Arc<Session>>>,
     /// Voice channel to rejoin after a reconnection.
-    channel: Mutex<Option<u64>>,
+    channel: CurrentChannel,
     /// Muted and deafened, sent again after a reconnection.
     voice_state: Mutex<(bool, bool)>,
     closing: AtomicBool,
@@ -691,7 +709,7 @@ impl Client {
         let chat_task = chat.as_ref().map(|chat| tokio::spawn(chat.clone().run()));
         let shared = Arc::new(Shared {
             live: Mutex::new(Some(session.clone())),
-            channel: Mutex::new(None),
+            channel: dialer.channel.clone(),
             voice_state: Mutex::new((false, false)),
             closing: AtomicBool::new(false),
             events: events.downgrade(),
@@ -738,6 +756,20 @@ impl Client {
             In::Error(error) => Err(server_error(error)),
             _ => Err(ClientError::Unexpected("expected InviteCreated")),
         }
+    }
+
+    /// Removes someone's session from its voice channel or from the server; not a ban. Needs
+    /// `KICK_MOVE`.
+    pub async fn kick(&self, session_id: u32, scope: pb::KickScope) -> Result<(), ClientError> {
+        let session = self.live()?;
+        expect_ok(
+            session
+                .request(Out::Kick(pb::Kick {
+                    session_id,
+                    scope: scope.into(),
+                }))
+                .await?,
+        )
     }
 
     pub(crate) fn live(&self) -> Result<Arc<Session>, ClientError> {

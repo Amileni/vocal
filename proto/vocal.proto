@@ -26,6 +26,7 @@ message ClientMessage {
     UploadRequest upload_request = 36;      // first frame of a file upload stream (0x02)
     DownloadRequest download_request = 37;  // first frame of a file download stream (0x03)
     CreateInvite create_invite = 40;    // phase 2, needs MANAGE_USERS
+    Kick kick = 50;                     // needs KICK_MOVE
     // 200-249: end-to-end encryption and read state (phase 3).
     RegisterIdentity register_identity = 200;
     ResetIdentity reset_identity = 201;
@@ -62,6 +63,7 @@ message ServerMessage {
     UploadDone upload_done = 37;
     DownloadHeader download_header = 38;
     InviteCreated invite_created = 40;  // reply to CreateInvite
+    Kicked kicked = 50;                 // event: the receiver was removed from its voice channel
     DeviceRegistered device_registered = 202;  // reply to RegisterDevice
     DeviceList device_list = 203;       // reply to ListDevices
     Identities identities = 205;        // reply to GetIdentities
@@ -141,6 +143,16 @@ message Logout {}
 // Invitation into the Member group, valid 7 days, single use.
 message CreateInvite {}
 message InviteCreated { string url = 1; int64 expires_at_ms = 2; }
+
+// Removes a session from its voice channel, or closes its connection. Neither is a ban: the
+// person may join or sign in again.
+enum KickScope {
+  KICK_SCOPE_UNSPECIFIED = 0;   // refused
+  KICK_SCOPE_CHANNEL = 1;
+  KICK_SCOPE_SERVER = 2;        // closed with code 7, the reason is the kicker's display name
+}
+message Kick { uint32 session_id = 1; KickScope scope = 2; }
+message Kicked { string by = 1; }   // display name of who did it
 
 // Chat (phase 3). The server never receives a plaintext body, file name or file type:
 // messages carry an MLS application message and a ciphertext (`06-security.md`).

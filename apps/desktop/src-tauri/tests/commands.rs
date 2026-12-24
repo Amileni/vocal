@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use vocal_audio::{FileCapture, FileSink};
 use vocal_desktop::settings::{PersonVolume, Settings, Transmit};
 use vocal_desktop::{
-    AudioDevices, AudioPair, CommandError, ConnectRequest, Core, Emit, MemoryStore, TokenStore,
-    UiEvent,
+    AudioDevices, AudioPair, CommandError, ConnectRequest, Core, Emit, KickScope, MemoryStore,
+    TokenStore, UiEvent,
 };
 use vocal_server::perm::{ADMINISTRATOR, MEMBER};
 use vocal_server::{Config, ServerHandle, ServerOptions};
@@ -609,4 +609,72 @@ async fn background_start_signs_in_and_the_tray_toggles_voice() {
     alice.core.disconnect().await;
     assert!(alice.core.current_view().is_none());
     assert_eq!(alice.core.own_voice(), None);
+}
+
+async fn connected(server: &Server, name: &str) -> (App, u32, bool) {
+    let mut app = app(Files::default());
+    let session = app
+        .core
+        .connect(server.request(name, PASSWORD))
+        .await
+        .unwrap();
+    let UiEvent::State { can_kick, .. } =
+        wait(&mut app, |e| matches!(e, UiEvent::State { .. })).await
+    else {
+        unreachable!()
+    };
+    (app, session, can_kick)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kicks_out_of_the_channel_then_off_the_server() {
+    let server = Server::start().await;
+    let (mut alice, alice_session, can_kick) = connected(&server, "alice").await;
+    assert!(!can_kick);
+    let (admin, admin_session, can_kick) = connected(&server, "admin").await;
+    assert!(can_kick);
+    assert_eq!(
+        alice.core.kick(admin_session, KickScope::Server).await,
+        Err(CommandError::Failed(
+            "you are not allowed to remove this person".to_owned()
+        ))
+    );
+
+    alice.core.join(1).await.unwrap();
+    assert!(alice.core.audio_running());
+    admin
+        .core
+        .kick(alice_session, KickScope::Channel)
+        .await
+        .unwrap();
+    wait(
+        &mut alice,
+        |e| matches!(e, UiEvent::Kicked { by } if by == "admin"),
+    )
+    .await;
+    assert!(!alice.core.audio_running(), "the microphone stays open");
+    // Still signed in, and may come back.
+    alice.core.join(1).await.unwrap();
+    assert!(alice.core.audio_running());
+
+    admin
+        .core
+        .kick(alice_session, KickScope::Server)
+        .await
+        .unwrap();
+    let end = wait(&mut alice, |e| {
+        matches!(e, UiEvent::Reconnecting | UiEvent::Disconnected { .. })
+    })
+    .await;
+    assert_eq!(
+        end,
+        UiEvent::Disconnected {
+            reason: "admin removed you from the server".to_owned()
+        }
+    );
+    // The saved sign-in is kept.
+    let key = format!("alice@{}", server.handle.local_addr());
+    assert!(alice.tokens.get(&key).is_some());
+    alice.core.disconnect().await;
+    admin.core.disconnect().await;
 }

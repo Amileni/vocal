@@ -14,6 +14,7 @@ pub struct View {
 struct State {
     session_id: Option<u32>,
     can_invite: bool,
+    can_kick: bool,
     channels: Vec<ChannelView>,
     members: Vec<MemberView>,
 }
@@ -25,12 +26,14 @@ impl View {
             UiEvent::State {
                 session_id,
                 can_invite,
+                can_kick,
                 channels,
                 members,
             } => {
                 self.state = Some(State {
                     session_id: *session_id,
                     can_invite: *can_invite,
+                    can_kick: *can_kick,
                     channels: channels.clone(),
                     members: members.clone(),
                 });
@@ -52,6 +55,7 @@ impl View {
             UiEvent::Speaking { .. }
             | UiEvent::LocalActivity { .. }
             | UiEvent::Reconnecting
+            | UiEvent::Kicked { .. }
             | UiEvent::AudioUnavailable { .. }
             | UiEvent::Chat { .. }
             | UiEvent::Message { .. }
@@ -75,6 +79,7 @@ impl View {
         self.state.as_ref().map(|s| UiEvent::State {
             session_id: s.session_id,
             can_invite: s.can_invite,
+            can_kick: s.can_kick,
             channels: s.channels.clone(),
             members: s.members.clone(),
         })
@@ -112,6 +117,7 @@ mod tests {
         UiEvent::State {
             session_id: Some(1),
             can_invite: true,
+            can_kick: true,
             channels: Vec::new(),
             members,
         }
@@ -135,13 +141,14 @@ mod tests {
             session_id,
             members,
             can_invite,
+            can_kick,
             ..
         }) = view.snapshot()
         else {
             panic!("no state");
         };
         assert_eq!(session_id, Some(1));
-        assert!(can_invite);
+        assert!(can_invite && can_kick);
         let mut ids: Vec<u32> = members.iter().map(|m| m.session_id).collect();
         ids.sort_unstable();
         assert_eq!(ids, [1, 3]);

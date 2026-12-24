@@ -532,6 +532,9 @@ async fn join(
                     ClientEvent::TokenIssued(token) => store_token(args, Some(&token)),
                     ClientEvent::Reconnecting => warn!("connection lost, reconnecting"),
                     ClientEvent::Reconnected => info!("reconnected"),
+                    ClientEvent::Kicked { by } => {
+                        break Err(anyhow::anyhow!("{by} removed you from the channel"));
+                    }
                     ClientEvent::Disconnected(error) => break Err(explain(error)),
                     // The command line client has no chat.
                     _ => {}

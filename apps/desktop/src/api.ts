@@ -86,6 +86,7 @@ export type UiEvent =
       type: "state";
       sessionId: number | null;
       canInvite: boolean;
+      canKick: boolean;
       channels: Channel[];
       members: Member[];
     }
@@ -94,6 +95,7 @@ export type UiEvent =
   | { type: "localActivity"; speaking: boolean; levelDb: number }
   | { type: "reconnecting" }
   | { type: "reconnected"; sessionId: number | null }
+  | { type: "kicked"; by: string }
   | { type: "disconnected"; reason: string }
   | { type: "audioUnavailable"; reason: string }
   | { type: "chat"; status: ChatStatus }
@@ -145,6 +147,8 @@ export type CommandError = {
     | "failed";
   message?: string;
 };
+
+export type KickScope = "channel" | "server";
 
 export type Invite = { url: string; expiresAtMs: number };
 
@@ -232,6 +236,8 @@ export const api = {
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
   createInvite: () => invoke<Invite>("create_invite"),
+  /** Removes someone from their voice channel or from the server; not a ban. */
+  kick: (sessionId: number, scope: KickScope) => invoke<void>("kick", { sessionId, scope }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
   setVolume: (userId: number, volume: PersonVolume) =>
