@@ -63,6 +63,11 @@ pub enum ClientError {
     WrongPhrase,
     #[error("wrong chat password")]
     WrongChatPassword,
+    /// The password opened the sealed secret, which is not the registered identity's.
+    #[error("the secret the server keeps does not match the account's identity")]
+    WrongSealedSecret,
+    #[error("this device needs the current chat password")]
+    CurrentPasswordNeeded,
     #[error("this account has no chat password yet, only a recovery phrase")]
     NoChatPassword,
     #[error("the chat password must differ from the account password, which the server receives")]

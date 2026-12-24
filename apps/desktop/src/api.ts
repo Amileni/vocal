@@ -117,7 +117,11 @@ export type Device = {
 };
 
 /** How the account's chat is protected; `phraseOnly`: an account made with 0.3.0-rc.1. */
-export type ChatPassword = "set" | "phraseOnly" | "unsupported";
+export type ChatPassword = {
+  status: "set" | "phraseOnly" | "unsupported";
+  /** Changing the password on this device takes the current one (or the 24 words). */
+  needsCurrent: boolean;
+};
 
 export type IdentityChange = { userId: number; name: string };
 
@@ -279,6 +283,7 @@ export const api = {
   /** Replaces a lost identity, under a new chat password. */
   resetIdentity: (password: string) => invoke<void>("identity_reset", { password }),
   chatPassword: () => invoke<ChatPassword>("chat_password"),
+  /** `current` may be empty unless `needsCurrent`. */
   changeChatPassword: (current: string, next: string) =>
     invoke<void>("change_chat_password", { current, new: next }),
   devices: () => invoke<Device[]>("account_devices"),

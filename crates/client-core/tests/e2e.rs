@@ -98,16 +98,11 @@ async fn chat_password_changes_without_losing_anything() {
     let alice = Chatter::join(&server, "alice", stores.path()).await;
     let id = alice.say("before the change").await;
     let code = alice.client.safety_code(alice.user_id).await.unwrap();
-    assert!(matches!(
-        alice
-            .client
-            .change_chat_password("wrong one", NEW_PASSWORD)
-            .await,
-        Err(ClientError::WrongChatPassword)
-    ));
+    // Forgotten on a device that still works: no need for the old one.
+    assert!(alice.client.keeps_account_secret().await.unwrap());
     alice
         .client
-        .change_chat_password(CHAT_PASSWORD, NEW_PASSWORD)
+        .change_chat_password(None, NEW_PASSWORD)
         .await
         .unwrap();
     assert_eq!(alice.client.identity_status(), IdentityStatus::Ready);
@@ -132,7 +127,7 @@ async fn chat_password_changes_without_losing_anything() {
 async fn weak_and_account_passwords_are_refused() {
     let server = TestServer::start().await;
     let store = tempfile::tempdir().unwrap();
-    let mut options = server.chat_options("alice", store.path()).await;
+    let mut options = server.chat_options("zorblaxquux", store.path()).await;
     // Good enough for the chat, but the server receives it at each sign-in.
     let Credentials::Password { password, .. } = &mut options.credentials else {
         panic!("tests sign in with a password");
@@ -147,7 +142,7 @@ async fn weak_and_account_passwords_are_refused() {
         alice.client.create_identity(&account_password).await,
         Err(ClientError::SamePassword)
     ));
-    for weak in ["1234", "1234567890"] {
+    for weak in ["1234", "1234567890", "Zorblaxquux-41"] {
         assert!(matches!(
             alice.client.create_identity(weak).await,
             Err(ClientError::E2e(_))
@@ -231,9 +226,50 @@ async fn phrase_accounts_move_to_a_chat_password() {
     );
     second
         .client
-        .change_chat_password(NEW_PASSWORD, CHAT_PASSWORD)
+        .change_chat_password(None, CHAT_PASSWORD)
         .await
         .unwrap();
+}
+
+/// Replaces the sealed secret the server keeps for `user_id`.
+async fn serve_sealed(server: &TestServer, user_id: u64, sealed: Vec<u8>) {
+    server
+        .handle()
+        .db()
+        .call(move |conn| {
+            conn.execute(
+                "UPDATE identity_keys SET sealed_secret = ?2 WHERE user_id = ?1",
+                (i64::try_from(user_id).unwrap(), sealed),
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_secret_of_another_identity_is_not_a_wrong_password() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    let alice = Chatter::join(&server, "alice", stores.path()).await;
+    let other = vocal_e2e::AccountSecret::generate()
+        .unwrap()
+        .seal(
+            &vocal_e2e::ChatPassword::typed(CHAT_PASSWORD),
+            alice.user_id,
+        )
+        .unwrap();
+    serve_sealed(&server, alice.user_id, other).await;
+    let store = tempfile::tempdir().unwrap();
+    let phone = new_device(&server, "alice", store.path()).await;
+    assert!(matches!(
+        phone.client.unlock_identity(CHAT_PASSWORD).await,
+        Err(ClientError::WrongSealedSecret)
+    ));
+    assert_eq!(
+        phone.client.identity_status(),
+        IdentityStatus::NeedsRecovery
+    );
 }
 
 /// Every file under `dir`, read whole.

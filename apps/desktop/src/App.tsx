@@ -139,9 +139,9 @@ export function App() {
     }
     let stale = false;
     api.chatPassword().then(
-      (status) => {
+      (password) => {
         if (!stale) {
-          setOfferPassword(status === "phraseOnly");
+          setOfferPassword(password.status === "phraseOnly");
         }
       },
       () => {},

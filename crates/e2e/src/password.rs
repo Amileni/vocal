@@ -21,12 +21,16 @@ pub struct ChatPassword(Zeroizing<String>);
 impl ChatPassword {
     /// A new password: 10 to 128 characters, and not easy to guess (zxcvbn score 3 of 4 at
     /// least, about 10^8 guesses).
-    pub fn choose(text: &str) -> Result<Self, E2eError> {
+    ///
+    /// `known`: what anyone holding the server knows of the account (its names, the server's
+    /// host): they count for nothing, the rest must be hard to guess by itself.
+    pub fn choose(text: &str, known: &[&str]) -> Result<Self, E2eError> {
         let password = Self::typed(text);
         if !(MIN_CHAT_PASSWORD..=MAX_CHAT_PASSWORD).contains(&password.0.chars().count()) {
             return Err(E2eError::PasswordLength);
         }
-        if zxcvbn::zxcvbn(&password.0, &["vocal"]).score() < zxcvbn::Score::Three {
+        let rest = without_known(&password.0, known);
+        if zxcvbn::zxcvbn(&rest, &["vocal"]).score() < zxcvbn::Score::Three {
             return Err(E2eError::WeakPassword);
         }
         Ok(password)
@@ -43,6 +47,22 @@ impl ChatPassword {
     pub(crate) fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
     }
+}
+
+/// `password` without the words of `known`, whatever their case.
+fn without_known(password: &str, known: &[&str]) -> Zeroizing<String> {
+    let mut rest = Zeroizing::new(password.to_owned());
+    let known = known.iter().map(|name| name.to_lowercase());
+    for name in known.collect::<Vec<_>>() {
+        for word in name.split(|c: char| !c.is_alphanumeric()) {
+            let lower = Zeroizing::new(rest.to_lowercase());
+            // Shorter words are part of many others.
+            if word.chars().count() > 2 && lower.contains(word) {
+                rest = Zeroizing::new(lower.replace(word, " "));
+            }
+        }
+    }
+    rest
 }
 
 impl fmt::Debug for ChatPassword {

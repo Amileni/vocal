@@ -35,10 +35,12 @@ const PASSWORD_MEMORY_KIB: u32 = 128 * 1024;
 const PASSWORD_ITERATIONS: u32 = 4;
 
 /// The secret everything of the account derives from. Wiped on drop.
+#[derive(Clone)]
 pub struct AccountSecret(Zeroizing<[u8; 32]>);
 
-/// What the secret gives.
+/// The secret and what it gives.
 pub struct AccountSecrets {
+    pub secret: AccountSecret,
     pub identity: IdentityKey,
     pub backup_key: BackupKey,
 }
@@ -48,6 +50,16 @@ impl AccountSecret {
         let mut secret = Zeroizing::new([0u8; 32]);
         random::fill(secret.as_mut())?;
         Ok(Self(secret))
+    }
+
+    /// A secret kept by the application in its encrypted local store.
+    pub fn from_bytes(bytes: &Zeroizing<[u8; 32]>) -> Self {
+        Self(bytes.clone())
+    }
+
+    /// The raw secret, to keep in the encrypted local store: never anywhere else.
+    pub fn to_bytes(&self) -> Zeroizing<[u8; 32]> {
+        self.0.clone()
     }
 
     pub(crate) fn from_entropy(entropy: &Zeroizing<[u8; 32]>) -> Self {
@@ -67,6 +79,7 @@ impl AccountSecret {
         hkdf.expand(INFO_BACKUP, backup.as_mut())
             .map_err(|_| E2eError::Derivation)?;
         Ok(AccountSecrets {
+            secret: self.clone(),
             identity: IdentityKey::from_seed(&identity_seed),
             backup_key: BackupKey::from_bytes(*backup),
         })

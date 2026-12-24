@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, mpsc};
 use tracing::{debug, warn};
 use vocal_e2e::{
-    BackupKey, ContentKey, Device, E2eError, IdentityBook, LocalStore, RecoveryPhrase, body_hash,
-    decrypt_content, encrypt_content, open_backup, seal_backup,
+    AccountSecret, BackupKey, ContentKey, Device, E2eError, IdentityBook, LocalStore,
+    RecoveryPhrase, body_hash, decrypt_content, encrypt_content, open_backup, seal_backup,
 };
 use vocal_protocol::pacing::Pacer;
 use vocal_protocol::pb::{self, client_message::Body as Out, server_message::Body as In};
@@ -180,6 +180,9 @@ pub(crate) struct LocalOwn {
     pub(crate) public_key: Vec<u8>,
     #[prost(bytes = "vec", tag = "3")]
     pub(crate) backup_key: Vec<u8>,
+    /// Empty on a device set up by 0.3.0-rc.1.
+    #[prost(bytes = "vec", tag = "4")]
+    pub(crate) secret: Vec<u8>,
 }
 
 /// What this device knows of one message.
@@ -225,6 +228,9 @@ pub(crate) struct Own {
     pub(crate) user_id: u64,
     pub(crate) public_key: [u8; 32],
     pub(crate) backup_key: BackupKey,
+    /// To set a new chat password without the old one; `None` on a device set up by
+    /// 0.3.0-rc.1, until its user types the words or the password.
+    pub(crate) secret: Option<AccountSecret>,
 }
 
 pub(crate) mod names {
@@ -245,6 +251,8 @@ pub(crate) struct ChatState {
     pub(crate) device_name: String,
     /// The password of this sign-in, refused as chat password.
     pub(crate) login: Option<LoginPassword>,
+    /// The account's names and the server's host, too easy to guess in a chat password.
+    pub(crate) known: BTreeSet<String>,
     pub(crate) events: mpsc::WeakSender<ClientEvent>,
     pub(crate) status: Arc<Mutex<IdentityStatus>>,
     pub(crate) inbox: Arc<Inbox>,
@@ -288,6 +296,7 @@ impl Chat {
     pub(crate) fn open(
         options: ChatOptions,
         login: Option<LoginPassword>,
+        known: BTreeSet<String>,
         events: mpsc::WeakSender<ClientEvent>,
     ) -> Result<Chat, ClientError> {
         let store = LocalStore::open(&options.store_path, &options.store_key)?;
@@ -299,6 +308,7 @@ impl Chat {
             device,
             device_name: options.device_name,
             login,
+            known,
             events,
             status: status.clone(),
             inbox: inbox.clone(),
@@ -403,7 +413,14 @@ impl ChatState {
         if let Some(own) = self.get::<LocalOwn>(names::OWN)? {
             let public_key = key32(&own.public_key)?;
             let backup = Zeroizing::new(key32(&own.backup_key)?);
+            let secret = if own.secret.is_empty() {
+                None
+            } else {
+                let bytes = Zeroizing::new(key32(&own.secret)?);
+                Some(AccountSecret::from_bytes(&bytes))
+            };
             self.own = Some(Own {
+                secret,
                 user_id: own.user_id,
                 public_key,
                 backup_key: BackupKey::from_bytes(*backup),
@@ -471,6 +488,11 @@ impl ChatState {
                         user_id: own.user_id,
                         public_key: own.public_key.to_vec(),
                         backup_key: backup.to_vec(),
+                        secret: own
+                            .secret
+                            .as_ref()
+                            .map(|s| s.to_bytes().to_vec())
+                            .unwrap_or_default(),
                     },
                 )
             }
@@ -574,6 +596,13 @@ impl ChatState {
     ) -> Result<(), ClientError> {
         self.live = false;
         self.follow_history(&session.info.history_id)?;
+        self.known.extend(
+            server_state
+                .members
+                .iter()
+                .filter(|m| m.session_id == session.info.session_id)
+                .map(|m| m.display_name.clone()),
+        );
         self.session = Some(session);
         self.set_channels(server_state);
         self.set_status(IdentityStatus::Unknown);
@@ -1387,10 +1416,22 @@ impl Client {
         state.recover_identity(phrase, password).await
     }
 
-    /// Replaces the chat password. The identity, the history and the devices stay.
-    pub async fn change_chat_password(&self, current: &str, new: &str) -> Result<(), ClientError> {
+    /// Replaces the chat password. The identity, the history and the devices stay. `current`
+    /// is needed only where [`Client::keeps_account_secret`] is false.
+    pub async fn change_chat_password(
+        &self,
+        current: Option<&str>,
+        new: &str,
+    ) -> Result<(), ClientError> {
         let mut state = self.chat()?.state.lock().await;
         state.change_password(current, new).await
+    }
+
+    /// Whether this device can set a chat password without the current one: always, but for a
+    /// device set up by 0.3.0-rc.1.
+    pub async fn keeps_account_secret(&self) -> Result<bool, ClientError> {
+        let state = self.chat()?.state.lock().await;
+        Ok(state.own.as_ref().is_some_and(|own| own.secret.is_some()))
     }
 
     /// Whether the account has a chat password (asked to the server).

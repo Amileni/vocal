@@ -15,7 +15,7 @@ fn identity(secret: &AccountSecret) -> [u8; 32] {
 #[test]
 fn sealed_secret_opens_with_the_password_only() {
     let secret = AccountSecret::generate().unwrap();
-    let password = ChatPassword::choose(PASSWORD).unwrap();
+    let password = ChatPassword::choose(PASSWORD, &[]).unwrap();
     let start = Instant::now();
     let sealed = secret.seal(&password, 7).unwrap();
     println!("sealing took {:?}", start.elapsed());
@@ -60,7 +60,7 @@ fn unknown_layouts_are_refused() {
 #[test]
 fn a_phrase_account_keeps_its_identity_under_a_password() {
     let phrase = RecoveryPhrase::generate().unwrap();
-    let password = ChatPassword::choose(PASSWORD).unwrap();
+    let password = ChatPassword::choose(PASSWORD, &[]).unwrap();
     let sealed = phrase.secret().seal(&password, 7).unwrap();
     let opened = AccountSecret::open(&sealed, &password, 7).unwrap();
     assert_eq!(identity(&opened), identity(&phrase.secret()));
@@ -70,12 +70,15 @@ fn a_phrase_account_keeps_its_identity_under_a_password() {
 fn pins_and_common_passwords_are_refused() {
     for short in ["", "1234", "482916", "correct 9"] {
         assert!(
-            matches!(ChatPassword::choose(short), Err(E2eError::PasswordLength)),
+            matches!(
+                ChatPassword::choose(short, &[]),
+                Err(E2eError::PasswordLength)
+            ),
             "{short}"
         );
     }
     assert!(matches!(
-        ChatPassword::choose(&"é7".repeat(65)),
+        ChatPassword::choose(&"é7".repeat(65), &[]),
         Err(E2eError::PasswordLength)
     ));
     for weak in [
@@ -86,19 +89,32 @@ fn pins_and_common_passwords_are_refused() {
         "vocalvocal",
     ] {
         assert!(
-            matches!(ChatPassword::choose(weak), Err(E2eError::WeakPassword)),
+            matches!(ChatPassword::choose(weak, &[]), Err(E2eError::WeakPassword)),
             "{weak}"
         );
     }
     for good in [PASSWORD, "Tr7-kiwi-fusee", "quatre chats verts dansent"] {
-        assert!(ChatPassword::choose(good).is_ok(), "{good}");
+        assert!(ChatPassword::choose(good, &[]).is_ok(), "{good}");
     }
+}
+
+#[test]
+fn names_known_to_the_server_do_not_count() {
+    let password = "zorblax-quuxhost";
+    assert!(ChatPassword::choose(password, &[]).is_ok());
+    assert!(matches!(
+        ChatPassword::choose(password, &["Zorblax", "quuxhost.example.org"]),
+        Err(E2eError::WeakPassword)
+    ));
+    // The rest is enough by itself.
+    let phrase = "Zorblax mange quatre poires vertes";
+    assert!(ChatPassword::choose(phrase, &["Zorblax", "quuxhost.example.org"]).is_ok());
 }
 
 #[test]
 fn accents_match_however_they_are_typed() {
     let secret = AccountSecret::generate().unwrap();
-    let composed = ChatPassword::choose("caf\u{e9} glac\u{e9} du lundi").unwrap();
+    let composed = ChatPassword::choose("caf\u{e9} glac\u{e9} du lundi", &[]).unwrap();
     let decomposed = ChatPassword::typed("cafe\u{301} glace\u{301} du lundi");
     let sealed = secret.seal(&composed, 7).unwrap();
     assert!(AccountSecret::open(&sealed, &decomposed, 7).is_ok());

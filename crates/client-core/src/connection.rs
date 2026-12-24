@@ -1,5 +1,6 @@
 //! QUIC connection, handshake, requests and reconnection (`docs/spec/03-protocol.md`).
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -685,7 +686,17 @@ impl Client {
         let chat = match options.chat.take() {
             Some(chat) => {
                 let login = LoginPassword::of(&options.credentials);
-                Some(Arc::new(Chat::open(chat, login, events.downgrade())?))
+                let mut known = BTreeSet::new();
+                known.extend(server_host(&options.server).map(str::to_owned));
+                if let Credentials::Password { username, .. } = &options.credentials {
+                    known.insert(username.clone());
+                }
+                Some(Arc::new(Chat::open(
+                    chat,
+                    login,
+                    known,
+                    events.downgrade(),
+                )?))
             }
             None => None,
         };

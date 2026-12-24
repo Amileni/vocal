@@ -152,7 +152,7 @@ function PhraseForm({ label, withPassword, onDone }: { label: string; withPasswo
   );
 }
 
-function ResetForm() {
+function ResetForm({ onDone }: { onDone?: () => void }) {
   const [next, setNext] = useState(EMPTY);
   return (
     <>
@@ -166,6 +166,7 @@ function ResetForm() {
         danger
         disabled={!usable(next)}
         action={() => api.resetIdentity(next.password)}
+        onDone={onDone}
       >
         <NewPasswordFields value={next} onChange={setNext} />
       </ActionForm>
@@ -175,12 +176,15 @@ function ResetForm() {
 
 /** A device without the account's identity: the chat password, the 24 words, or a reset. */
 export function IdentityRecovery() {
-  const [status, setStatus] = useState<ChatPassword | null>(null);
+  const [status, setStatus] = useState<ChatPassword["status"] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [password, setPassword] = useState("");
   const [screen, setScreen] = useState<"unlock" | "phrase" | "reset">("unlock");
   useEffect(() => {
-    api.chatPassword().then(setStatus, (e: unknown) => setError(errorText(e)));
+    api.chatPassword().then(
+      (password) => setStatus(password.status),
+      (e: unknown) => setError(errorText(e)),
+    );
   }, []);
   if (status === null) {
     return (
@@ -240,50 +244,71 @@ export function IdentityRecovery() {
   );
 }
 
-/** Changing the chat password, or setting it on an account that only has 24 words. */
+/** The chat password of a device that works, and the reset after a theft. */
 export function ChatPasswordSettings() {
-  const [status, setStatus] = useState<ChatPassword | null>(null);
-  const [open, setOpen] = useState(false);
+  const [password, setPassword] = useState<ChatPassword | null>(null);
+  const [open, setOpen] = useState<"password" | "reset" | null>(null);
   const [done, setDone] = useState(false);
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState(EMPTY);
   useEffect(() => {
-    api.chatPassword().then(setStatus, () => {});
+    api.chatPassword().then(setPassword, () => {});
   }, []);
-  if (status === null || status === "unsupported") {
+  if (password === null || password.status === "unsupported") {
     return null;
   }
+  const { status, needsCurrent } = password;
   const finish = () => {
-    setStatus("set");
+    setPassword({ status: "set", needsCurrent: false });
     setDone(true);
-    setOpen(false);
+    setOpen(null);
     setCurrent("");
     setNext(EMPTY);
   };
+  if (open === "reset") {
+    return (
+      <>
+        <h3>Reset your identity?</h3>
+        <p>
+          Do this when a device was stolen: revoking it is not enough if someone can open its
+          Windows session.
+        </p>
+        <ResetForm onDone={finish} />
+        <button onClick={() => setOpen(null)}>Back</button>
+      </>
+    );
+  }
   return (
     <>
       <h3>Chat password</h3>
       {done && <p>Saved. Use it to unlock the chat on a new device.</p>}
-      {!open && (
+      {open === null && (
         <p>
           {status === "phraseOnly" && "Replace your 24 recovery words with a password you choose. "}
-          <button onClick={() => setOpen(true)}>
+          <button onClick={() => setOpen("password")}>
             {status === "set" ? "Change the chat password" : "Choose a chat password"}
+          </button>{" "}
+          <button className="link" onClick={() => setOpen("reset")}>
+            A device was stolen
           </button>
         </p>
       )}
-      {open && status === "set" && (
-        <ActionForm
-          label="Change"
-          disabled={current === "" || !usable(next)}
-          action={() => api.changeChatPassword(current, next.password)}
-          onDone={finish}
-        >
-          <PasswordField label="Current chat password" value={current} onChange={setCurrent} />
-          <NewPasswordFields value={next} onChange={setNext} />
-        </ActionForm>
-      )}
-      {open && status === "phraseOnly" && <PhraseForm label="Save" withPassword onDone={finish} />}
+      {open === "password" &&
+        (needsCurrent && status === "phraseOnly" ? (
+          <PhraseForm label="Save" withPassword onDone={finish} />
+        ) : (
+          <ActionForm
+            label="Save"
+            disabled={(needsCurrent && current === "") || !usable(next)}
+            action={() => api.changeChatPassword(current, next.password)}
+            onDone={finish}
+          >
+            {needsCurrent && (
+              <PasswordField label="Current chat password" value={current} onChange={setCurrent} />
+            )}
+            <NewPasswordFields value={next} onChange={setNext} />
+          </ActionForm>
+        ))}
     </>
   );
 }

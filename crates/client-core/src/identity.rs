@@ -166,6 +166,7 @@ impl ChatState {
             user_id,
             public_key,
             backup_key: secrets.backup_key.clone(),
+            secret: Some(secrets.secret.clone()),
         });
         self.save_own()?;
         self.book.insert(user_id, public_key);
@@ -191,7 +192,8 @@ impl ChatState {
         if self.login.as_ref().is_some_and(|login| login.is(password)) {
             return Err(ClientError::SamePassword);
         }
-        Ok(ChatPassword::choose(password)?)
+        let known: Vec<&str> = self.known.iter().map(String::as_str).collect();
+        Ok(ChatPassword::choose(password, &known)?)
     }
 
     /// The sealed account secret the server keeps, `None` if there is none.
@@ -280,7 +282,7 @@ impl ChatState {
         let user_id = self.user_id()?;
         // The secret must give the identity others know, not one sealed before a reset.
         if self.server_identity(user_id).await? != Some(secrets.identity.public_key()) {
-            return Err(ClientError::WrongChatPassword);
+            return Err(ClientError::WrongSealedSecret);
         }
         self.register_with(&secrets).await?;
         self.start().await
@@ -301,43 +303,64 @@ impl ChatState {
         let password = password.map(|p| self.choose_password(p)).transpose()?;
         let user_id = self.user_id()?;
         let secret = phrase.secret();
-        let (secret, secrets) = slow(move || {
-            let secrets = secret.derive()?;
-            Ok((secret, secrets))
-        })
-        .await?;
+        let secrets = slow(move || secret.derive()).await?;
         let public_key = secrets.identity.public_key();
         if self.server_identity(user_id).await? != Some(public_key) {
             return Err(ClientError::WrongPhrase);
         }
         if let Some(password) = password {
             self.sealed_secret().await?;
+            let secret = secrets.secret.clone();
             let sealed = slow(move || secret.seal(&password, user_id)).await?;
             self.put_sealed_secret(public_key, sealed).await?;
         }
         if locked {
             self.register_with(&secrets).await?;
             self.start().await?;
+        } else {
+            self.keep_secret(&secrets)?;
         }
         Ok(())
     }
 
+    /// On a device set up by 0.3.0-rc.1, once its user proved to have the secret.
+    fn keep_secret(&mut self, secrets: &AccountSecrets) -> Result<(), ClientError> {
+        if let Some(own) = &mut self.own
+            && own.public_key == secrets.identity.public_key()
+        {
+            own.secret = Some(secrets.secret.clone());
+            self.save_own()?;
+        }
+        Ok(())
+    }
+
+    /// Without `current`, this device must keep the account secret.
     pub(crate) async fn change_password(
         &mut self,
-        current: &str,
+        current: Option<&str>,
         new: &str,
     ) -> Result<(), ClientError> {
         self.require_ready()?;
         let new = self.choose_password(new)?;
         let user_id = self.user_id()?;
-        let secret = self.open_secret(current).await?;
-        let (public_key, sealed) = slow(move || {
-            let public_key = secret.derive()?.identity.public_key();
-            Ok((public_key, secret.seal(&new, user_id)?))
+        let kept = self.own.as_ref().and_then(|own| own.secret.clone());
+        let secret = match (kept, current) {
+            (Some(secret), _) => {
+                self.sealed_secret().await?;
+                secret
+            }
+            (None, Some(current)) => self.open_secret(current).await?,
+            (None, None) => return Err(ClientError::CurrentPasswordNeeded),
+        };
+        let (secrets, sealed) = slow(move || {
+            let sealed = secret.seal(&new, user_id)?;
+            Ok((secret.derive()?, sealed))
         })
         .await?;
         // The server refuses it if the identity changed meanwhile.
-        self.put_sealed_secret(public_key, sealed).await
+        self.put_sealed_secret(secrets.identity.public_key(), sealed)
+            .await?;
+        self.keep_secret(&secrets)
     }
 
     pub(crate) async fn reset_identity(&mut self, password: &str) -> Result<(), ClientError> {

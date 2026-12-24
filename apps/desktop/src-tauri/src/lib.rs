@@ -29,8 +29,8 @@ use settings::{AudioSettings, PersonVolume, Settings};
 pub use about::{About, about_info};
 pub use chat::ChatStatus;
 pub use commands::{
-    AudioDevices, AudioPair, ChannelView, ChatPasswordView, CommandError, ConnectRequest, Core,
-    DeviceLists, Emit, Invite, MemberView, UiEvent,
+    AudioDevices, AudioPair, ChannelView, ChatPasswordStatus, ChatPasswordView, CommandError,
+    ConnectRequest, Core, DeviceLists, Emit, Invite, MemberView, UiEvent,
 };
 pub use tokens::{MemoryStore, TokenStore};
 

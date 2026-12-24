@@ -12,8 +12,8 @@ use vocal_desktop::background::NotificationRequest;
 use vocal_desktop::chat::{DraftView, MediaKind, MessageKind, SendRequest};
 use vocal_desktop::settings::{NotifyOn, Settings};
 use vocal_desktop::{
-    AudioDevices, AudioPair, ChatPasswordView, ChatStatus, CommandError, ConnectRequest, Core,
-    Emit, MemoryStore, UiEvent,
+    AudioDevices, AudioPair, ChatPasswordStatus, ChatPasswordView, ChatStatus, CommandError,
+    ConnectRequest, Core, Emit, MemoryStore, UiEvent,
 };
 use vocal_server::perm::MEMBER;
 use vocal_server::{Config, ServerHandle, ServerOptions};
@@ -539,7 +539,10 @@ async fn a_new_device_unlocks_with_the_chat_password_and_old_devices_can_be_revo
     );
     assert_eq!(
         second.core.chat_password().await.unwrap(),
-        ChatPasswordView::Set
+        ChatPasswordView {
+            status: ChatPasswordStatus::Set,
+            needs_current: true,
+        }
     );
     // A wrong password or phrase is refused and changes nothing.
     assert!(matches!(

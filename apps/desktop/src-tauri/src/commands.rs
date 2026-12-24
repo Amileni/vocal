@@ -89,6 +89,8 @@ impl From<ClientError> for CommandError {
             ) => CommandError::Invalid(e.to_string()),
             e @ (ClientError::WrongChatPassword
             | ClientError::NoChatPassword
+            | ClientError::WrongSealedSecret
+            | ClientError::CurrentPasswordNeeded
             | ClientError::SamePassword) => CommandError::Invalid(e.to_string()),
             ClientError::WrongPhrase => {
                 CommandError::Invalid("this recovery phrase is not the account's".to_owned())
@@ -790,10 +792,18 @@ pub struct DeviceView {
     pub current: bool,
 }
 
-/// How the account's chat is protected.
+/// How the account's chat is protected, and what this device can do about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum ChatPasswordView {
+pub struct ChatPasswordView {
+    pub status: ChatPasswordStatus,
+    /// Changing the password on this device takes the current one (or the 24 words).
+    pub needs_current: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChatPasswordStatus {
     Set,
     /// Only the 24 words of an account created with 0.3.0-rc.1.
     PhraseOnly,
@@ -891,8 +901,10 @@ impl Core {
             .await?)
     }
 
-    /// Replaces the chat password; nothing else changes.
+    /// Replaces the chat password; nothing else changes. `current` may be empty where
+    /// [`ChatPasswordView::needs_current`] is false.
     pub async fn change_chat_password(&self, current: &str, new: &str) -> Result<(), CommandError> {
+        let current = (!current.is_empty()).then_some(current);
         Ok(self
             .client()
             .await?
@@ -902,10 +914,14 @@ impl Core {
 
     /// How the account's chat is protected.
     pub async fn chat_password(&self) -> Result<ChatPasswordView, CommandError> {
-        Ok(match self.client().await?.chat_password().await? {
-            PasswordStatus::Set => ChatPasswordView::Set,
-            PasswordStatus::PhraseOnly => ChatPasswordView::PhraseOnly,
-            PasswordStatus::Unsupported => ChatPasswordView::Unsupported,
+        let client = self.client().await?;
+        Ok(ChatPasswordView {
+            status: match client.chat_password().await? {
+                PasswordStatus::Set => ChatPasswordStatus::Set,
+                PasswordStatus::PhraseOnly => ChatPasswordStatus::PhraseOnly,
+                PasswordStatus::Unsupported => ChatPasswordStatus::Unsupported,
+            },
+            needs_current: !client.keeps_account_secret().await?,
         })
     }
 

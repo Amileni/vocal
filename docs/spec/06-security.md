@@ -75,14 +75,15 @@ a backup) cannot read messages or files, and cannot silently add a reader to a c
 - Account secret: 32 random bytes made by the application at the account's first sign-in. It
   derives, with Argon2id (19 MiB, 2 iterations, parallelism 1, fixed salt: the entropy is in
   the secret) then HKDF, the identity key and a backup key. It never changes while the
-  identity lasts, and no device keeps it.
+  identity lasts. Each unlocked device keeps it in its encrypted local store.
 - Chat password: chosen by the user at the first sign-in, it seals the account secret, and the
   server keeps the sealed secret for new devices (see "Chat password" below).
-- History: a member reads the messages sent after its arrival in the channel. Each client uploads, for every message it decrypts, a `KeyBackupPayload` (the
-  content key, the body hash, and the author's user id and device key as MLS authenticated
-  them) encrypted with the backup key, so a new device recovers the identity and the whole
-  history of the account. A device reading a message from its backup checks the author and
-  the ciphertext's hash against the backup, never against the server's clear metadata alone.
+- History: a member reads the messages sent after its arrival in the channel. Each client
+  uploads, for every message it decrypts, a `KeyBackupPayload` (the content key, the body hash,
+  and the author's user id and device key as MLS authenticated them) encrypted with the backup
+  key, so a new device recovers the identity and the whole history of the account. A device
+  reading a message from its backup checks the author and the ciphertext's hash against the
+  backup, never against the server's clear metadata alone.
 - Restoring a backup changes the server's `history_id` and erases the MLS group state;
   clients create or join new groups and keep reading old messages through the key backups.
 - Files: encrypted by the sending client with a random key sent in the message, in one
@@ -102,7 +103,8 @@ a backup) cannot read messages or files, and cannot silently add a reader to a c
 ### Chat password
 
 - 10 to 128 characters, compared in Unicode form NFC, with a `zxcvbn` score of 3 at least
-  (about 10^8 guesses): PINs and common passwords are refused.
+  (about 10^8 guesses), counted without the account's names and the server's host: PINs, common
+  passwords and passwords made of these names are refused.
 - It never leaves the device. It must not be the account password, which the server receives
   at each sign-in: the client refuses it when it knows it, that is until the application
   restarts after a sign-in with the password; the screens say so in any case.
@@ -112,21 +114,26 @@ a backup) cannot read messages or files, and cannot silently add a reader to a c
   AES-256-GCM, associated data `"vocal-sealed-secret-v1" || user_id (u64 big-endian)`.
 - The server returns it only to its own account. After opening it, the client checks that it
   gives the account's registered identity key.
-- Changing the password seals the same secret again: identity, history and devices stay.
-- Forgotten password: `ResetIdentity`, with a new secret and a new password; the history sealed
-  for the old secret is lost. The server cannot help.
+- Changing the password seals the same secret again: identity, history and devices stay. An
+  unlocked device does it without the old password, since it keeps the secret.
+- Stolen device: whoever can open its system session has the identity key, and can certify
+  another device with a session of the account even once the stolen one is revoked. Revoking
+  is enough for a device lost while locked; otherwise reset the identity from another device.
+- Forgotten password with no unlocked device: `ResetIdentity`, with a new secret and a new
+  password; the history sealed for the old secret is lost. The server cannot help.
 - Accounts of 0.3.0-rc.1 have a recovery phrase (24 BIP39 English words) instead: it encodes
   their account secret. The phrase is still accepted, sets a chat password without changing
   the identity, and keeps working afterwards. New accounts get no phrase.
 
 What this costs, compared with the phrase: the phrase held 256 bits and could not be guessed.
-Whoever controls the server (or steals the database, a backup, or an account's password) can
-try chat passwords on the sealed secret, offline and for as long as they want. Each try costs
-128 MiB and about half a second of one processor core, so a password of a few unrelated words
-holds; a six-digit PIN would fall in days on one core and in hours on a few machines, which is
-why there is none: no attempt counter helps when the server itself is the attacker. A password
-change does not protect against someone who kept the earlier sealed secret: if the old password
-was weak or is known to someone else, reset the identity.
+Whoever controls the server (or steals the database, a backup, an account's password or a
+sign-in token saved on a device) can try chat passwords on the sealed secret, offline and for
+as long as they want. Each try costs 128 MiB and about half a second of one processor core, so
+a password of a few unrelated words holds; a six-digit PIN would fall in days on one core and
+in hours on a few machines, which is why there is none: no attempt counter helps when the
+server itself is the attacker. A password change does not protect against someone who kept the
+earlier sealed secret: if the old password was weak or is known to someone else, reset the
+identity.
 
 ## Files and interface (phase 3)
 
