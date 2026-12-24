@@ -133,6 +133,35 @@ async fn kick(
 }
 
 #[tauri::command]
+async fn create_channel(
+    core: State<'_, Arc<Core>>,
+    parent_id: u64,
+    name: String,
+    profile: String,
+    bitrate_kbps: u32,
+) -> Result<(), CommandError> {
+    core.create_channel(parent_id, &name, &profile, bitrate_kbps)
+        .await
+}
+
+#[tauri::command]
+async fn update_channel(
+    core: State<'_, Arc<Core>>,
+    channel_id: u64,
+    name: String,
+    profile: String,
+    bitrate_kbps: u32,
+) -> Result<(), CommandError> {
+    core.update_channel(channel_id, &name, &profile, bitrate_kbps)
+        .await
+}
+
+#[tauri::command]
+async fn delete_channel(core: State<'_, Arc<Core>>, channel_id: u64) -> Result<(), CommandError> {
+    core.delete_channel(channel_id).await
+}
+
+#[tauri::command]
 async fn check_update(
     app: AppHandle,
     pending: State<'_, updates::Pending>,
@@ -643,6 +672,9 @@ pub fn run() -> tauri::Result<()> {
             set_voice_state,
             create_invite,
             kick,
+            create_channel,
+            update_channel,
+            delete_channel,
             check_update,
             install_update,
             about,

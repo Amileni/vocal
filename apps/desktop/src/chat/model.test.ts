@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { Message, UiEvent } from "../api";
+import type { Channel, Message, UiEvent } from "../api";
 import { MessageText } from "./Markdown";
 import {
   addPage,
@@ -79,10 +79,71 @@ describe("message list", () => {
     const state = run([
       { type: "chat", status: "ready" },
       { type: "message", message: message(1, "x") },
-      { type: "state", sessionId: 1, canInvite: false, canKick: false, channels: [], members: [] },
+      { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, newConnection: true, channels: [], members: [] },
     ]);
     expect(state.status).toBe("ready");
     expect(state.channels.size).toBe(0);
+  });
+
+  it("stays when only the channels changed, without the deleted ones", () => {
+    const kept: Channel = {
+      id: 1,
+      parentId: 0,
+      name: "Lobby",
+      position: 0,
+      profile: "voice",
+      bitrateKbps: 0,
+      canSend: true,
+      canAttach: true,
+      canManageMessages: false,
+    };
+    const state = run([
+      { type: "chat", status: "ready" },
+      { type: "message", message: message(1, "x") },
+      { type: "message", message: message(2, "y", { channelId: 2 }) },
+      { type: "unread", channelId: 1, count: 1, mentions: 0 },
+      { type: "unread", channelId: 2, count: 1, mentions: 0 },
+      { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, newConnection: false, channels: [kept], members: [] },
+    ]);
+    expect(channelChat(state, 1).messages).toHaveLength(1);
+    expect([...state.channels.keys()]).toEqual([1]);
+    expect([...state.unread.keys()]).toEqual([1]);
+  });
+});
+
+describe("message groups", () => {
+  const minute = 60_000;
+  /** Which messages continue the one above, and so do not repeat its author. */
+  const continued = (messages: Message[], notices?: Parameters<typeof timeline>[1]) =>
+    timeline({ messages, hasMore: false, loaded: true }, notices)
+      .filter((i) => i.kind === "message")
+      .map((i) => i.continued);
+
+  it("name the author once for messages in a row", () => {
+    expect(continued([message(1, "a"), message(2, "b"), message(3, "c")])).toEqual([false, true, true]);
+  });
+
+  it("start again with another author", () => {
+    expect(continued([message(1, "a"), message(2, "b", { authorId: 8 }), message(3, "c")])).toEqual([
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("start again after a pause of seven minutes", () => {
+    const at = (id: number, createdAtMs: number) => message(id, "x", { createdAtMs });
+    expect(continued([at(1, 0), at(2, 6 * minute), at(3, 13 * minute)])).toEqual([false, true, false]);
+  });
+
+  it("start again with a reply, and after a notice", () => {
+    expect(continued([message(1, "a"), message(2, "b", { replyTo: 1 })])).toEqual([false, false]);
+    expect(
+      continued(
+        [message(1, "a", { createdAtMs: 100 }), message(2, "b", { createdAtMs: 300 })],
+        [{ key: 1, atMs: 200, text: "Bob joined" }],
+      ),
+    ).toEqual([false, false]);
   });
 });
 

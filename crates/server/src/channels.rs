@@ -15,6 +15,11 @@ use crate::perm::{self, EVERYONE, GroupPerms, Override};
 
 /// Longest channel name, in characters.
 pub const NAME_MAX: usize = 64;
+/// Key of `server_meta`: the highest channel id in use when a channel was last removed.
+const LAST_REMOVED: &str = "last_channel_id";
+/// Key of `server_meta`: the highest message id in use at that time. Clients keep what they
+/// decrypted by message id, so an id used again would show them the old message.
+pub(crate) const LAST_REMOVED_MESSAGE: &str = "last_message_id";
 /// File in `data_dir` that the running server keeps locked.
 pub const LOCK_FILE: &str = "vocal.lock";
 
@@ -130,11 +135,50 @@ pub fn add(
         |row| row.get(0),
     )?;
     conn.execute(
-        "INSERT INTO channels (parent_id, name, position, profile, bitrate_kbps)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![parent, name, position, profile as i32, bitrate_kbps],
+        "INSERT INTO channels (id, parent_id, name, position, profile, bitrate_kbps)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            next_id(conn)?,
+            parent,
+            name,
+            position,
+            profile as i32,
+            bitrate_kbps
+        ],
     )?;
     Ok(from_sql(conn.last_insert_rowid()))
+}
+
+/// An id no channel ever had: offline devices still hold the encrypted group of a deleted
+/// channel under its id.
+fn next_id(conn: &Connection) -> Result<i64, DbError> {
+    Ok(conn.query_row(
+        "SELECT 1 + MAX(COALESCE((SELECT MAX(id) FROM channels), 0),
+                        COALESCE((SELECT MAX(channel_id) FROM events), 0),
+                        COALESCE((SELECT value FROM server_meta WHERE key = ?1), 0))",
+        [LAST_REMOVED],
+        |row| row.get(0),
+    )?)
+}
+
+/// Replaces the settings of a channel: its name, its profile and its bitrate.
+pub fn update(
+    conn: &Connection,
+    id: u64,
+    name: &str,
+    profile: pb::AudioProfile,
+    bitrate_kbps: u32,
+) -> Result<(), ChannelError> {
+    let name = check_name(name)?;
+    check_bitrate(bitrate_kbps)?;
+    let changed = conn.execute(
+        "UPDATE channels SET name = ?2, profile = ?3, bitrate_kbps = ?4 WHERE id = ?1",
+        params![to_sql(id), name, profile as i32, bitrate_kbps],
+    )?;
+    if changed == 0 {
+        return Err(ChannelError::NotFound(id));
+    }
+    Ok(())
 }
 
 /// `0` (the profile's own) or a value in the allowed range.
@@ -171,11 +215,32 @@ pub fn rename(conn: &Connection, id: u64, name: &str) -> Result<(), ChannelError
     Ok(())
 }
 
-/// Removes a channel, its sub-channels and their overrides.
+/// Removes a channel and its sub-channels, with their overrides, messages and events. The
+/// bytes of their files go with the next sweep.
 pub fn remove(conn: &Connection, id: u64) -> Result<(), ChannelError> {
-    if conn.execute("DELETE FROM channels WHERE id = ?1", [to_sql(id)])? == 0 {
+    let tx = conn.unchecked_transaction()?;
+    for (key, table) in [
+        (LAST_REMOVED, "channels"),
+        (LAST_REMOVED_MESSAGE, "messages"),
+    ] {
+        tx.execute(
+            &format!(
+                "INSERT INTO server_meta (key, value)
+                 VALUES (?1, (SELECT COALESCE(MAX(id), 0) FROM {table}))
+                 ON CONFLICT (key) DO UPDATE SET value = MAX(value, excluded.value)"
+            ),
+            [key],
+        )?;
+    }
+    if tx.execute("DELETE FROM channels WHERE id = ?1", [to_sql(id)])? == 0 {
         return Err(ChannelError::NotFound(id));
     }
+    tx.execute(
+        "DELETE FROM events
+         WHERE channel_id <> 0 AND channel_id NOT IN (SELECT id FROM channels)",
+        [],
+    )?;
+    tx.commit()?;
     Ok(())
 }
 

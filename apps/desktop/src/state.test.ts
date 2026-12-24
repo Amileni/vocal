@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Channel, Member } from "./api";
-import { buildTree, initialState, isSpeaking, reduce } from "./state";
+import { buildTree, initialState, isSpeaking, ownVoiceChannel, reduce, voiceRestart } from "./state";
 
 const channel = (id: number, parentId: number, name: string, position = 0): Channel => ({
   id,
@@ -54,6 +54,8 @@ describe("reduce", () => {
     sessionId: 1,
     canInvite: true,
     canKick: true,
+    canManageChannels: true,
+    newConnection: true,
     channels: [channel(1, 0, "Lobby")],
     members: [member(1, "alice", 1), member(2, "bob", 1)],
   });
@@ -78,8 +80,29 @@ describe("reduce", () => {
     const speaking = reduce(connected, { type: "speaking", sessionId: 2, active: true });
     expect(isSpeaking(speaking, 2)).toBe(true);
     expect(isSpeaking(reduce(speaking, { type: "speaking", sessionId: 2, active: false }), 2)).toBe(false);
-    const fresh = reduce(speaking, { type: "state", sessionId: 7, canInvite: false, canKick: false, channels: [], members: [] });
+    const state = { type: "state", sessionId: 1, canInvite: false, canKick: false, canManageChannels: false, channels: [] } as const;
+    const fresh = reduce(speaking, { ...state, channels: [], members: [], newConnection: true });
     expect(isSpeaking(fresh, 2)).toBe(false);
+    // The channels changed on the same connection: whoever speaks still does.
+    const members = [member(1, "alice", 1), member(2, "bob", 1)];
+    const changed = reduce(speaking, { ...state, channels: [], members, newConnection: false });
+    expect(isSpeaking(changed, 2)).toBe(true);
+    const left = reduce(speaking, { ...state, channels: [], members: [members[0]], newConnection: false });
+    expect(isSpeaking(left, 2)).toBe(false);
+  });
+
+  it("restarts the voice only when the profile of the own channel changed", () => {
+    expect(connected.canManageChannels).toBe(true);
+    const before = ownVoiceChannel(connected);
+    const music = { ...channel(1, 0, "Lobby"), profile: "music" };
+    const after = ownVoiceChannel({ ...connected, channels: [music] });
+    expect(voiceRestart(before, after)).toBe(1);
+    expect(voiceRestart(before, ownVoiceChannel({ ...connected, channels: [channel(1, 0, "Hall")] }))).toBeNull();
+    // Joined another channel, or left: the voice already follows.
+    const moved = reduce(connected, { type: "member", member: member(1, "alice", 0) });
+    expect(voiceRestart(before, ownVoiceChannel(moved))).toBeNull();
+    expect(voiceRestart(before, { id: 2, profile: "music" })).toBeNull();
+    expect(voiceRestart(null, after)).toBeNull();
   });
 
   it("shows the own speaking state from the local activity, unless muted", () => {

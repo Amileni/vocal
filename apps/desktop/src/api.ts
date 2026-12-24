@@ -89,6 +89,9 @@ export type UiEvent =
       sessionId: number | null;
       canInvite: boolean;
       canKick: boolean;
+      canManageChannels: boolean;
+      /** First state of a connection; false when only channels or permissions changed. */
+      newConnection: boolean;
       channels: Channel[];
       members: Member[];
     }
@@ -242,6 +245,11 @@ export const api = {
   createInvite: () => invoke<Invite>("create_invite"),
   /** Removes someone from their voice channel or from the server; not a ban. */
   kick: (sessionId: number, scope: KickScope) => invoke<void>("kick", { sessionId, scope }),
+  createChannel: (parentId: number, name: string, profile: string, bitrateKbps: number) =>
+    invoke<void>("create_channel", { parentId, name, profile, bitrateKbps }),
+  updateChannel: (channelId: number, name: string, profile: string, bitrateKbps: number) =>
+    invoke<void>("update_channel", { channelId, name, profile, bitrateKbps }),
+  deleteChannel: (channelId: number) => invoke<void>("delete_channel", { channelId }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
   setVolume: (userId: number, volume: PersonVolume) =>

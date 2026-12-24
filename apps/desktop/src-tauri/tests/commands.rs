@@ -678,3 +678,55 @@ async fn kicks_out_of_the_channel_then_off_the_server() {
     alice.core.disconnect().await;
     admin.core.disconnect().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_are_managed_with_the_permission_only() {
+    let server = Server::start().await;
+    let mut alice = app(Files::default());
+    alice
+        .core
+        .connect(server.request("alice", PASSWORD))
+        .await
+        .unwrap();
+    assert!(matches!(
+        alice.core.create_channel(0, "Games", "voice", 0).await,
+        Err(CommandError::Failed(_))
+    ));
+
+    let mut admin = app(Files::default());
+    admin
+        .core
+        .connect(server.request("admin", PASSWORD))
+        .await
+        .unwrap();
+    let UiEvent::State {
+        can_manage_channels,
+        new_connection,
+        ..
+    } = wait(&mut admin, |e| matches!(e, UiEvent::State { .. })).await
+    else {
+        unreachable!()
+    };
+    assert!(can_manage_channels);
+    assert!(new_connection);
+    assert!(matches!(
+        admin.core.update_channel(1, "Lobby", "loud", 0).await,
+        Err(CommandError::Invalid(_))
+    ));
+    assert!(matches!(
+        admin.core.update_channel(1, " ", "voice", 0).await,
+        Err(CommandError::Invalid(_))
+    ));
+    admin
+        .core
+        .update_channel(1, "Hall", "eco", 24)
+        .await
+        .unwrap();
+    wait(&mut alice, |e| {
+        matches!(e, UiEvent::State { channels, .. }
+            if channels.iter().any(|c| c.id == 1 && c.name == "Hall" && c.profile == "eco" && c.bitrate_kbps == 24))
+    })
+    .await;
+    alice.core.disconnect().await;
+    admin.core.disconnect().await;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText, type KickScope, type Member, type PersonVolume } from "../api";
 import { volumeOf } from "../settings";
+import { ContextMenu, MenuItem } from "./ContextMenu";
 
 type Props = {
   member: Member;
@@ -35,62 +36,59 @@ export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props)
     api.kick(member.sessionId, scope).then(onClose, (e: unknown) => setError(errorText(e)));
 
   return (
-    <div className="menu-backdrop" onClick={onClose} onContextMenu={(e) => e.preventDefault()}>
-      <div className="menu" style={{ left: x, top: y }} onClick={(e) => e.stopPropagation()}>
-        <strong>{member.displayName}</strong>
-        {error && <p className="notice">{error}</p>}
-        {volume && (
-          <>
-            <label>
-              Volume: {Math.round(volume.volume * 100)} %
-              <input
-                type="range"
-                min={0}
-                max={200}
-                step={5}
-                value={Math.round(volume.volume * 100)}
-                onChange={(e) => apply({ ...volume, volume: Number(e.target.value) / 100 })}
-              />
-            </label>
-            <label className="inline">
-              <input
-                type="checkbox"
-                checked={volume.muted}
-                onChange={(e) => apply({ ...volume, muted: e.target.checked })}
-              />
-              Mute for me
-            </label>
-          </>
-        )}
-        {chatReady &&
-          (code === null ? (
-            <button
-              className="link"
-              onClick={() =>
-                api.safetyCode(member.userId).then(
-                  (c) => setCode(c ?? "Not met in the chat yet."),
-                  (e: unknown) => setError(errorText(e)),
-                )
-              }
-            >
-              Safety code
-            </button>
-          ) : (
-            <p className="safety-code" title="Compare it with the code their vocal shows for them">
-              {code}
-            </p>
-          ))}
-        {canKick && (
-          <>
-            <button className="danger" onClick={() => void kick("channel")}>
-              Kick from channel
-            </button>
-            <button className="danger" onClick={() => void kick("server")}>
-              Kick from server
-            </button>
-          </>
-        )}
-      </div>
-    </div>
+    <ContextMenu x={x} y={y} label={member.displayName} onClose={onClose}>
+      {error && <p className="notice">{error}</p>}
+      {volume && (
+        <>
+          <label>
+            Volume: {Math.round(volume.volume * 100)} %
+            <input
+              type="range"
+              min={0}
+              max={200}
+              step={5}
+              value={Math.round(volume.volume * 100)}
+              onChange={(e) => apply({ ...volume, volume: Number(e.target.value) / 100 })}
+            />
+          </label>
+          <label className="inline">
+            <input
+              type="checkbox"
+              checked={volume.muted}
+              onChange={(e) => apply({ ...volume, muted: e.target.checked })}
+            />
+            Mute for me
+          </label>
+        </>
+      )}
+      {chatReady &&
+        (code === null ? (
+          <button
+            className="link"
+            onClick={() =>
+              api.safetyCode(member.userId).then(
+                (c) => setCode(c ?? "Not met in the chat yet."),
+                (e: unknown) => setError(errorText(e)),
+              )
+            }
+          >
+            Safety code
+          </button>
+        ) : (
+          <p className="safety-code" title="Compare it with the code their vocal shows for them">
+            {code}
+          </p>
+        ))}
+      {canKick && (
+        <>
+          <MenuItem danger onClick={() => void kick("channel")}>
+            Kick from channel
+          </MenuItem>
+          <MenuItem danger onClick={() => void kick("server")}>
+            Kick from server
+          </MenuItem>
+        </>
+      )}
+    </ContextMenu>
   );
 }

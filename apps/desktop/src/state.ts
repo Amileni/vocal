@@ -9,6 +9,8 @@ export interface ViewState {
   canInvite: boolean;
   /** May remove people from a channel or from the server. */
   canKick: boolean;
+  /** May create, edit and delete channels. */
+  canManageChannels: boolean;
   channels: Channel[];
   members: Map<number, Member>;
   /** Remote sessions currently speaking. */
@@ -27,6 +29,7 @@ export const initialState: ViewState = {
   sessionId: null,
   canInvite: false,
   canKick: false,
+  canManageChannels: false,
   channels: [],
   members: new Map(),
   speaking: new Set(),
@@ -39,18 +42,21 @@ export const initialState: ViewState = {
 
 export function reduce(state: ViewState, event: UiEvent): ViewState {
   switch (event.type) {
-    case "state":
+    case "state": {
+      const members = new Map(event.members.filter((m) => m.connected).map((m) => [m.sessionId, m]));
       return {
         ...state,
         sessionId: event.sessionId ?? state.sessionId,
         canInvite: event.canInvite,
         canKick: event.canKick,
+        canManageChannels: event.canManageChannels,
         channels: event.channels,
-        members: new Map(event.members.filter((m) => m.connected).map((m) => [m.sessionId, m])),
-        speaking: new Set(),
+        members,
+        speaking: new Set(event.newConnection ? [] : [...state.speaking].filter((id) => members.has(id))),
         connection: "connected",
         notice: null,
       };
+    }
     case "member": {
       const members = new Map(state.members);
       const speaking = new Set(state.speaking);
@@ -97,6 +103,22 @@ export function isSpeaking(state: ViewState, sessionId: number): boolean {
     return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted;
   }
   return state.speaking.has(sessionId);
+}
+
+type VoiceChannel = { id: number; profile: string };
+
+/** The voice channel the user is in, if any. */
+export function ownVoiceChannel(state: ViewState): VoiceChannel | null {
+  const me = state.sessionId === null ? undefined : state.members.get(state.sessionId);
+  return state.channels.find((c) => c.id === me?.channelId) ?? null;
+}
+
+/**
+ * The channel to join again so that the voice uses its new profile, which only applies when
+ * the audio starts; null if its profile did not change.
+ */
+export function voiceRestart(before: VoiceChannel | null, after: VoiceChannel | null): number | null {
+  return before && after && before.id === after.id && before.profile !== after.profile ? after.id : null;
 }
 
 export interface TreeNode {

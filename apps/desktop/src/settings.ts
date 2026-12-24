@@ -20,6 +20,14 @@ export function withProcessing(
   return { ...settings, processing: { ...settings.processing, ...change } };
 }
 
+/** Whether a processing step shows as on. With "All off" none runs, whatever was chosen. */
+export function processingShown(
+  settings: Settings,
+  step: Exclude<keyof Settings["processing"], "enabled">,
+): boolean {
+  return settings.processing.enabled && settings.processing[step];
+}
+
 const KEY_NAMES: Record<string, string> = {
   LControl: "Left Ctrl",
   RControl: "Right Ctrl",
