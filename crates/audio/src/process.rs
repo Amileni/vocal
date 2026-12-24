@@ -44,7 +44,8 @@ impl Default for ProcessingSettings {
             enabled: true,
             noise_suppression: true,
             gain_control: true,
-            echo_cancellation: true,
+            // Only useful with loudspeakers, and harmful to the voice without echo.
+            echo_cancellation: false,
             vad_threshold_db: -45.0,
         }
     }
@@ -349,7 +350,10 @@ mod tests {
     #[test]
     fn latency_depends_on_the_frame_and_the_settings() {
         let latency = |p, settings| Processor::new(p, settings).latency_samples();
-        let all = ProcessingSettings::default();
+        let all = ProcessingSettings {
+            echo_cancellation: true,
+            ..ProcessingSettings::default()
+        };
         assert_eq!(latency(AudioProfile::LowLatency, all), 240 + 480 + 430);
         assert_eq!(latency(AudioProfile::Voice, all), 480 + 430);
         assert_eq!(latency(AudioProfile::Eco, all), 480 + 430);

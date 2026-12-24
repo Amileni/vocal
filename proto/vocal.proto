@@ -116,6 +116,7 @@ message Channel {
   uint32 position = 4;
   AudioProfile profile = 5;
   uint32 my_permissions = 6;
+  uint32 bitrate_kbps = 7; // Opus bitrate, 16 to 384; 0 = the profile's default
 }
 message Badge { uint64 group_id = 1; string name = 2; string color = 3; string icon = 4; }
 message VoiceState {

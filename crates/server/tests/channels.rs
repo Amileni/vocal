@@ -295,6 +295,7 @@ async fn channel_tree_keeps_parent_and_position() {
         name: name.into(),
         parent_id,
         profile: pb::AudioProfile::Eco,
+        bitrate_kbps: 0,
     };
     assert_eq!(
         channels::run_command(&data, add("Games", 1)).await.unwrap(),
@@ -340,6 +341,7 @@ async fn channel_commands_edit_a_stopped_server() {
         name: "Sub".into(),
         parent_id: 1,
         profile: pb::AudioProfile::Voice,
+        bitrate_kbps: 0,
     })
     .await
     .unwrap();
@@ -380,6 +382,7 @@ async fn channel_commands_edit_a_stopped_server() {
         name: "Orphan".into(),
         parent_id: 42,
         profile: pb::AudioProfile::Voice,
+        bitrate_kbps: 0,
     })
     .await
     .unwrap_err();
@@ -440,5 +443,45 @@ async fn reload_closes_disabled_accounts_and_revoked_tokens() {
     assert_closed_by_server(&revoked.conn).await;
     next_server_state(&mut kept).await;
     kept.join(1).await;
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn channel_bitrate_reaches_the_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let run = |command| channels::run_command(&data, command);
+    run(ChannelCommand::Bitrate { id: 1, kbps: 128 })
+        .await
+        .unwrap();
+    run(ChannelCommand::Add {
+        name: "Concerts".into(),
+        parent_id: 0,
+        profile: pb::AudioProfile::Music,
+        bitrate_kbps: 256,
+    })
+    .await
+    .unwrap();
+    for kbps in [15, 385] {
+        let error = run(ChannelCommand::Bitrate { id: 1, kbps }).await;
+        assert!(error.unwrap_err().to_string().contains("16 to 384"));
+    }
+    let error = run(ChannelCommand::Bitrate { id: 9, kbps: 64 }).await;
+    assert!(error.unwrap_err().to_string().contains("no channel"));
+    let list = run(ChannelCommand::List).await.unwrap();
+    assert!(
+        list.contains("(voice, 128 kb/s)") && list.contains("(music)"),
+        "{list}"
+    );
+
+    let server = start_in(dir.path(), Duration::from_secs(10)).await;
+    create_user(&server, "member").await;
+    let state = login_state(&server, "member").await;
+    let bitrates: Vec<(u64, u32)> = state
+        .channels
+        .iter()
+        .map(|c| (c.id, c.bitrate_kbps))
+        .collect();
+    assert_eq!(bitrates, vec![(1, 128), (2, 0), (3, 0), (4, 256)]);
     server.shutdown().await;
 }
