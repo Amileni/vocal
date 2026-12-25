@@ -7,8 +7,9 @@ Every drawing is original.
 - The top bar keeps the frequent actions. Chat devices and About move into the settings, and
   Sign out into the profile window, opened by a click on one's own picture.
 - The settings are split into tabs instead of one long page.
-- The dialogs not drawn here (invite, edit channel, chat password) take the same window frame,
-  fields and buttons.
+- The dialogs not drawn here (new channel, delete channel, safety code, devices) take the same
+  window frame, fields and buttons. The [plan](../plans/phase-3.5.md) says which task builds
+  which screen.
 
 | | Light | Dark |
 | --- | --- | --- |
@@ -18,6 +19,10 @@ Every drawing is original.
 | Profile: picture and personal message | ![Profile: picture and personal message, light](glass/profile-light.webp) | ![Profile: picture and personal message, dark](glass/profile-dark.webp) |
 | Right click on a person | ![Right click on a person, light](glass/menu-member-light.webp) | ![Right click on a person, dark](glass/menu-member-dark.webp) |
 | Right click on a channel | ![Right click on a channel, light](glass/menu-channel-light.webp) | ![Right click on a channel, dark](glass/menu-channel-dark.webp) |
+| Invite a friend | ![Invite a friend, light](glass/invite-light.webp) | ![Invite a friend, dark](glass/invite-dark.webp) |
+| Edit a channel | ![Edit a channel, light](glass/edit-channel-light.webp) | ![Edit a channel, dark](glass/edit-channel-dark.webp) |
+| Chat password: first sign-in | ![Chat password: first sign-in, light](glass/chat-password-light.webp) | ![Chat password: first sign-in, dark](glass/chat-password-dark.webp) |
+| Chat password: new device | ![Chat password: new device, light](glass/chat-unlock-light.webp) | ![Chat password: new device, dark](glass/chat-unlock-dark.webp) |
 | Settings: voice | ![Settings: voice, light](glass/settings-voice-light.webp) | ![Settings: voice, dark](glass/settings-voice-dark.webp) |
 | Settings: notification sounds | ![Settings: notification sounds, light](glass/settings-sounds-light.webp) | ![Settings: notification sounds, dark](glass/settings-sounds-dark.webp) |
 | Settings: keyboard shortcuts | ![Settings: keyboard shortcuts, light](glass/settings-shortcuts-light.webp) | ![Settings: keyboard shortcuts, dark](glass/settings-shortcuts-dark.webp) |
