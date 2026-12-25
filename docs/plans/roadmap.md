@@ -52,8 +52,8 @@ design share the member list and the messages.
   glossy buttons, framed profile pictures with a green glow while speaking, and a column with
   large pictures of the people in the channel. It exists in light and dark, and the invitation
   page shares it. Every drawing is original: nothing is taken from another product. The
-  [mock-ups](../design/README.md) show the main screens; those still missing are approved
-  before any code. Every color stays a theme variable, so the built-in, customized and imported
+  [mock-ups](../design/README.md) show the main screens; the [plan](phase-3.5.md) is approved
+  with them before any code. Every color stays a theme variable, so the built-in, customized and imported
   themes of phase 3 keep working; transitions follow the system's reduced motion setting.
 
 Already done in phase 3, not planned again: themes with accent colors, full color editor, JSON
