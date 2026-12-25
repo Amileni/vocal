@@ -83,12 +83,14 @@ Migration 0007: `users.personal_message TEXT NOT NULL DEFAULT ''` and
       `BAD_REQUEST`; nothing is stored in either case.
 - [ ] `profiles_of_absent_members`: `GetProfiles` answers for an offline account, more than 100
       ids are `BAD_REQUEST`, and every request needs a signed-in session.
+- [ ] `disabled_account_is_not_listed`: left out of `Profiles`, like an unknown one.
 - [ ] `get_avatar_by_hash`; a replaced picture's hash is `NOT_FOUND`.
 - [ ] `profile_changes_are_limited`: the sixth `SetProfile` of an account within a minute is
       `RATE_LIMITED`.
 - [ ] `backup_keeps_profiles`; a phase 3 database upgrades in place.
-- [ ] Specs: the messages in `03`, the schema in `05`, and in `06` that the server reads
-      personal messages and pictures, as it reads usernames (decision D1).
+- [ ] Specs: the messages and the limit of 5 changes a minute in `03`, the schema in `05`, and
+      in `06` that the server reads personal messages and pictures, and that any member can
+      list the active accounts (decision D1).
 
 ## T3.5.2 Client: profiles and pictures
 
@@ -114,12 +116,14 @@ The webview gets pictures as `vocal-media://localhost/avatar/<hash>`, served fro
 of 256 pictures filled on demand. Eight drawings of the mock-up are kept as SVG in
 `assets/avatars/` with their 256 × 256 JPEG; picking one sends it like any picture.
 
-- [ ] `avatar_is_cropped_resized_and_clean`: 256 × 256, no EXIF, transparency over white, at
+- [ ] `avatar_is_cropped_resized_and_clean`: 256 × 256, no EXIF, transparency over a light grey, at
       most 64 KiB even for noise (the quality steps down from 85).
 - [ ] `crop_follows_the_orientation`: a fixture with EXIF orientation 6 keeps the chosen corner.
 - [ ] `crop_outside_the_picture_is_refused`; the decoding limits of phase 3 hold.
 - [ ] `received_avatar_is_checked`: a wrong hash, another type or another size is refused and
       the initials show.
+- [ ] `avatar_size_is_read_from_the_header`: anything but 256 × 256, or over 64 KiB, is refused
+      before a pixel is decoded.
 - [ ] `each_picture_is_fetched_once` when ten members show it at the same time.
 - [ ] `names_of_absent_authors`: message authors never met get their name and picture from
       `GetProfiles`, instead of "User <id>".
@@ -199,7 +203,9 @@ of 256 pictures filled on demand. Eight drawings of the mock-up are kept as SVG 
 `apps/desktop/src/settings/ShortcutsTab.tsx`, `apps/desktop/src/shortcuts.ts`.
 
 `ptt.rs` becomes the input reader of `shortcuts.rs`: one thread, one read every 5 ms, all the
-global actions.
+global actions. It reads only while a global action has a key, push-to-talk counting only in
+push-to-talk mode, and otherwise waits without polling. It never logs a key or a key state, at
+any level.
 
 ```rust
 pub struct Combo { pub ctrl: bool, pub alt: bool, pub shift: bool, pub win: bool, pub key: Binding }
@@ -220,6 +226,9 @@ Saved as text (`"Ctrl+Shift+M"`, `"Mouse4"`) under `shortcuts` in `settings.json
       actions have no key.
 - [ ] `ptt_ignores_extra_modifiers` and `other_actions_need_their_exact_modifiers`.
 - [ ] `altgr_is_not_ctrl_alt`, in Rust and in the webview.
+- [ ] `nothing_is_read_without_a_key`: with no global action bound, the input is never read;
+      binding one starts the reading at once.
+- [ ] `no_key_in_the_logs`: a run at trace level with keys pressed logs none of them.
 - [ ] `held_combination_acts_once`; push-to-talk releases when its key is released, cleared or
       changed.
 - [ ] `duplicate_is_refused_with_the_action_name`, across global and in-front actions.
@@ -246,7 +255,8 @@ impl Pipeline { pub fn play(&self, samples: Arc<[f32]>, gain: f32); }
 
 The sounds are short notes computed at start from a table (decision D4). In voice they are
 mixed after the voices and before the echo reference; outside voice the chosen output device
-is opened, in shared mode, for the length of the sound.
+is opened, in shared mode, and kept 2 s after the last sound, so that a series is not late.
+A join or a leave makes a sound only: notifications stay for messages (decision D18 of phase 3).
 
 - [ ] `sounds_are_never_sent`: with a sound playing, the packets the others receive are the same.
 - [ ] `sound_is_in_the_echo_reference`, and the mix stays within [-1, 1].
@@ -333,11 +343,11 @@ T3.5.4, T3.5.5, T3.5.6, T3.5.7, T3.5.8, T3.5.9, T3.5.10. The new look is usable 
 
 | Id | Question | Proposal |
 | --- | --- | --- |
-| D1 | May the server read pictures and personal messages? | yes, as usernames: they show everywhere at once, before the chat is unlocked and for absent people. Messages and files stay end-to-end encrypted |
+| D1 | May the server read pictures and personal messages? | yes, as usernames: they show everywhere at once, before the chat is unlocked and for absent people. This also lets any member list the active accounts (`GetProfiles`; ids follow each other), where phase 3 only showed the people met: accepted among people invited to one server, and disabled accounts are left out. Messages and files stay end-to-end encrypted |
 | D2 | Real transparency of the window over the desktop? | no: the glass is drawn (gradients and reflections), and only dialogs are translucent, over the window. Windows' own blur differs between 10 and 11, slows moving the window on some versions and cannot be tested in CI. Cost: the desktop does not show through the frame, and hovering the maximize button no longer offers Windows 11's layouts (`Win+Z` still does) |
 | D3 | Who is in the column of large pictures? | the people of one's own voice channel, since it shows who speaks; the chat of another channel can be open beside it |
 | D4 | Where do the sounds come from? | computed by the application from a small table of notes: no audio file, no license question, and a sound is changed by changing a line |
-| D5 | Picture format | JPEG 256 × 256, about 20 KiB (64 KiB at most): `image` writes only lossless WebP, much larger for a photo. Transparency becomes white |
+| D5 | Picture format | JPEG 256 × 256, about 20 KiB (64 KiB at most): `image` writes only lossless WebP, much larger for a photo. Transparency becomes a light grey, less harsh than white on the dark theme |
 | D6 | Font | the system's (Segoe UI): the mock-ups' Open Sans would add a font file under a license (OFL-1.1) outside the accepted list, for a close look |
 | D7 | Two shortcuts pressed together | push-to-talk on a key and another action on the same key with modifiers are both allowed, and both act |
 
