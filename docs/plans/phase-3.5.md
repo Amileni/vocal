@@ -21,8 +21,9 @@ the specs, the task concerned updates them first.
 
 - Same rules as the earlier phases: tests first; `fmt`, `clippy -D warnings`, `test` green on
   Linux and Windows; in `apps/desktop`, lint, type check, Vitest and build.
-- No new dependency is planned: `image` already encodes JPEG, `device_query` already reads the
-  keys, the font stays the system's (Segoe UI on Windows).
+- One direct dependency is planned, `windows-version` (MIT OR Apache-2.0, already in
+  `Cargo.lock` through Tauri), to know the Windows build. Otherwise `image` already encodes
+  JPEG, `device_query` already reads the keys, the font stays the system's (Segoe UI).
 - Protocol changes are additive; `PROTOCOL_VERSION` stays 1. A new application on an older
   server, which answers `BAD_REQUEST`, hides the profile editing and shows initials; an older
   application ignores the new fields.
@@ -134,7 +135,12 @@ of 256 pictures filled on demand. Eight drawings of the mock-up are kept as SVG 
 **Depends on:** this plan. **Files:** `apps/desktop/src/theme/{variables,builtin,model}.ts`,
 `apps/desktop/src/styles/` (`styles.css` split into `base`, `frame`, `controls`, `chat`,
 `dialogs`), `apps/desktop/src/components/{TitleBar,Icon,Dialog,ContextMenu}.tsx`,
-`apps/desktop/src-tauri/{tauri.conf.json,capabilities/default.json}`, `docs/themes.md`.
+`apps/desktop/src-tauri/{tauri.conf.json,capabilities/default.json}`,
+`apps/desktop/src-tauri/src/glass.rs`, `docs/themes.md`.
+
+**First step, before the rest of the task:** a build with only the frame and its glass, from
+the CI installer, looked at on a real Windows 11 (M-22, first part). If the desktop does not
+show through well, the drawn glass is used everywhere and `glass.rs` is not merged.
 
 - New color group `glass`: `frame`, `frame-shine`, `frame-edge`, `gloss-top`, `gloss-bottom`,
   `selection`, `selection-border`, `picture-frame`, `field-focus`, `close-button`. Gloss is a
@@ -144,14 +150,22 @@ of 256 pictures filled on demand. Eight drawings of the mock-up are kept as SVG 
 - The window draws its own title bar (`decorations: false`): drag, double click to maximize,
   minimize, maximize, close; closing follows the close button setting as today (decision D2).
 - Icons are React components with original SVG paths and take `currentColor`.
-- Settings "Glass transparency" (translucent dialogs over the window) and "Short transitions",
-  both on by default; transitions are also off when the system asks for reduced motion.
+- The frame is the drawn glass of the mock-ups (gradients and reflections). Where Windows can
+  blur the desktop behind a window, the same drawing becomes translucent over it (decision D2);
+  the chat, the tree and the fields stay opaque.
+- Settings "Glass transparency" (the desktop through the frame, translucent dialogs) and
+  "Short transitions", both on by default; transitions are also off when the system asks for reduced motion.
 
 - [ ] `phase_3_theme_file_still_imports`: a file exported by 0.3.0 gives the same values for its
       39 colors, and the base's for the new ones.
 - [ ] `built_in_themes_have_no_contrast_warning`, with text on the frame, on a selection and on
       both ends of the gloss added to the checked pairs.
 - [ ] `no_raw_colors_outside_theme` covers `src/styles/`.
+- [ ] `glass_mode_follows_the_system`: a pure function of the Windows build, the setting and
+      the theme gives `Desktop` from build 22621, `Drawn` below it, with the setting off, in
+      high contrast and on other systems.
+- [ ] Turning the setting off or on applies at once, without a restart, and the first frame
+      shows no black or empty window.
 - [ ] `title_bar_buttons_call_the_window`, each with an accessible name; the frame follows the
       focused and unfocused states.
 - [ ] Every control has hover, pressed, disabled and keyboard focus states.
@@ -329,7 +343,9 @@ T3.5.4, T3.5.5, T3.5.6, T3.5.7, T3.5.8, T3.5.9, T3.5.10. The new look is usable 
 
 ## Manual tests added in this phase
 
-- M-22: on Windows 10 and 11, the frame: move, resize from every edge, double click on the
+- M-22: first, on Windows 11: the desktop shows blurred through the frame, the window moves and
+  resizes smoothly, and what the frame becomes when another window has the focus, with Windows'
+  transparency effects off, and with "Glass transparency" off. Then on Windows 10 and 11: move, resize from every edge, double click on the
   title, `Win` + arrows, two screens with different scaling, 200 % scaling.
 - M-23: two PCs: choose a phone photo, crop it, write a personal message; the other side sees
   both at once, in the tree, the messages and the column. An offline author keeps their picture.
@@ -344,7 +360,7 @@ T3.5.4, T3.5.5, T3.5.6, T3.5.7, T3.5.8, T3.5.9, T3.5.10. The new look is usable 
 | Id | Question | Proposal |
 | --- | --- | --- |
 | D1 | May the server read pictures and personal messages? | yes, as usernames: they show everywhere at once, before the chat is unlocked and for absent people. This also lets any member list the active accounts (`GetProfiles`; ids follow each other), where phase 3 only showed the people met: accepted among people invited to one server, and disabled accounts are left out. Messages and files stay end-to-end encrypted |
-| D2 | Real transparency of the window over the desktop? | no: the glass is drawn (gradients and reflections), and only dialogs are translucent, over the window. Windows' own blur differs between 10 and 11, slows moving the window on some versions and cannot be tested in CI. Cost: the desktop does not show through the frame, and hovering the maximize button no longer offers Windows 11's layouts (`Win+Z` still does) |
+| D2 | Real transparency of the window over the desktop? | yes where Windows does it well: Acrylic, through Tauri's own `windowEffects`, from Windows 11 22H2 (build 22621, the first with the documented system backdrop). Elsewhere, a drawn glass in the manner of Windows 7: on Windows 10 the same effect exists, but `window-vibrancy` documents bad performance when the window is moved or resized. Windows itself makes the backdrop a plain color when its transparency effects are off or in battery saver; the drawing over it keeps the look. To check on a real machine: the frame when the window is not focused, which may turn plain. Cost of drawing our own title bar: hovering the maximize button no longer offers Windows 11's layouts (`Win+Z` should still) |
 | D3 | Who is in the column of large pictures? | the people of one's own voice channel, since it shows who speaks; the chat of another channel can be open beside it |
 | D4 | Where do the sounds come from? | computed by the application from a small table of notes: no audio file, no license question, and a sound is changed by changing a line |
 | D5 | Picture format | JPEG 256 × 256, about 20 KiB (64 KiB at most): `image` writes only lossless WebP, much larger for a photo. Transparency becomes a light grey, less harsh than white on the dark theme |
