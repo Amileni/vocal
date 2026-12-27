@@ -104,7 +104,7 @@ const light: BasePalette = {
   selection: "#d6effb",
   "selection-border": "#7fc0de",
   "picture-frame": "#ffffff",
-  "field-focus": "#2f9fd8",
+  "field-focus": "#0f6fa8",
   "close-button": "#cf5232",
 };
 

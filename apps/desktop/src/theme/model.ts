@@ -210,6 +210,7 @@ const CHECKED_PAIRS: [ColorName, ColorName][] = [
   ["chat-link", "chat-bg"],
   ["link", "bg-raised"],
   ["text", "bg-hover"],
+  ["danger", "bg-hover"],
   ["text", "button"],
   ["text", "selection"],
 ];
@@ -218,15 +219,24 @@ const CHECKED_PAIRS: [ColorName, ColorName][] = [
 const GLOSSY_PAIRS: [ColorName, ColorName][] = [
   ["text", "button"],
   ["text", "selection"],
+  ["danger", "bg-input"],
   ["text-on-accent", "accent"],
   ["text-on-accent-2", "accent-2"],
 ];
 
-/** Pairs under 4.5:1, as readable warnings. A warning never stops a theme. */
+// The ring around the control in use: a shape, not text, so 3:1 is enough.
+const MIN_SHAPE_CONTRAST = 3;
+const SHAPE_PAIRS: [ColorName, ColorName][] = [
+  ["field-focus", "bg-raised"],
+  ["field-focus", "bg-app"],
+  ["field-focus", "frame"],
+];
+
+/** Pairs too close to read or see, as readable warnings. A warning never stops a theme. */
 export function contrastWarnings(palette: Palette): string[] {
-  const check = (fg: ColorName, background: string, label: string) => {
+  const check = (fg: ColorName, background: string, label: string, min = MIN_CONTRAST) => {
     const ratio = contrastRatio(palette[fg], background);
-    return ratio < MIN_CONTRAST ? [`${fg} on ${label}: ${ratio.toFixed(1)}:1, under 4.5:1`] : [];
+    return ratio < min ? [`${fg} on ${label}: ${ratio.toFixed(1)}:1, under ${min}:1`] : [];
   };
   return [
     ...CHECKED_PAIRS.flatMap(([fg, bg]) => check(fg, palette[bg], bg)),
@@ -235,6 +245,7 @@ export function contrastWarnings(palette: Palette): string[] {
         check(fg, over(palette[gloss], palette[bg]), `${bg} with ${gloss}`),
       ),
     ),
+    ...SHAPE_PAIRS.flatMap(([fg, bg]) => check(fg, palette[bg], bg, MIN_SHAPE_CONTRAST)),
   ];
 }
 

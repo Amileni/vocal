@@ -254,6 +254,13 @@ describe("contrast warnings", () => {
     );
   });
 
+  it("warn for a red button and an unseen focus ring", () => {
+    const warnings = (name: "danger" | "field-focus") =>
+      contrastWarnings(resolvePalette(withColor(DEFAULT_THEME, name, "#123c52"))).join();
+    expect(warnings("danger")).toMatch(/danger on bg-input with gloss-top/);
+    expect(warnings("field-focus")).toMatch(/field-focus on frame: 1\.0:1, under 3:1/);
+  });
+
   it("warn for status colors on the chat background", () => {
     const theme = withColor(DEFAULT_THEME, "danger", "#2a2a2a");
     expect(contrastWarnings(resolvePalette(theme)).some((w) => w.includes("danger"))).toBe(true);

@@ -18,10 +18,14 @@ button[aria-pressed="true"]:active:not(:disabled) { --face: var(--accent-2-press
 button.primary { --face: var(--accent); color: var(--text-on-accent); border-color: var(--accent-pressed); font-weight: 600; padding-inline: 1.2rem; }
 button.primary:hover:not(:disabled) { --face: var(--accent-hover); }
 button.primary:active:not(:disabled) { --face: var(--accent-pressed); }
-button.danger { color: var(--danger); border-color: var(--danger); }
+/* Red text needs a quieter surface than the other buttons to stay readable. */
+button.danger { --face: var(--bg-input); color: var(--danger); border-color: var(--danger); }
+button.danger:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--danger); }
 button.link, button.link:hover:not(:disabled), button.link:active:not(:disabled) { border: none; background: none; box-shadow: none; color: var(--link); text-decoration: underline; padding: 0; }
 button.link:hover:not(:disabled) { text-decoration-thickness: 2px; }
 button.link:active:not(:disabled) { opacity: 0.7; }
+/* On the glass, a link is written like the other text: the link color may fade into it. */
+.app > header button.link { color: var(--text); text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
 button:has(> .icon):not(.window-button) { display: inline-flex; align-items: center; gap: 0.4rem; }
 
 /* The window's own buttons, in the frame. */
@@ -41,6 +45,8 @@ button:has(> .icon):not(.window-button) { display: inline-flex; align-items: cen
 .channel.open, .channel:hover:not(:disabled), .menu-item.menu-item:hover:not(:disabled) { background: var(--gloss), var(--selection); border-color: var(--selection-border); }
 .channel.open { color: var(--text); }
 
+.menu-item.menu-item.danger:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--danger); }
+
 /* Fields stay opaque. */
 input, textarea { font: inherit; color: inherit; background: var(--bg-input); padding: 0.4rem; border: 1px solid var(--border-strong); border-radius: 4px; transition: border-color var(--quick), box-shadow var(--quick); }
 select { max-width: 100%; min-width: 0; padding: 0.3rem; }
@@ -53,6 +59,11 @@ input:is([type="checkbox"], [type="radio"]):hover:not(:disabled) { border-color:
 input:is([type="checkbox"], [type="radio"]):active:not(:disabled) { box-shadow: inset 0 1px 4px var(--shadow); }
 input[type="checkbox"]:checked::before { content: ""; width: 0.7rem; height: 0.7rem; background: currentColor; clip-path: polygon(12% 48%, 0 62%, 38% 96%, 100% 18%, 86% 6%, 36% 70%); }
 input[type="radio"]:checked::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
+/* Windows' contrast themes replace the backgrounds that draw the marks: native controls there. */
+@media (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"]) { appearance: auto; }
+  input:is([type="checkbox"], [type="radio"])::before { content: none !important; }
+}
 input[type="range"] { appearance: none; height: 1.4rem; padding: 0; border: none; background: none; cursor: pointer; }
 input[type="range"]::-webkit-slider-runnable-track { height: 0.4rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--meter-bg); }
 input[type="range"]::-webkit-slider-thumb { appearance: none; width: 0.8rem; height: 1.2rem; margin-top: calc(-0.4rem - 1px); box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--gloss), var(--button); box-shadow: var(--inner-light); }

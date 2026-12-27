@@ -40,7 +40,8 @@ if it is invalid, the base theme applies and a notice says so.
 
 Each color is the CSS variable `--<name>`. `gloss-top` and `gloss-bottom` are translucent
 layers painted over buttons, selections and accents, so these stay glossy in any color; the
-contrast of the text is checked over both.
+contrast of the text is checked over both. The ring around the control in use (`field-focus`)
+is checked at 3:1.
 
 | Name | Group | Used for |
 | --- | --- | --- |
