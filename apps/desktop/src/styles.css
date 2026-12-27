@@ -5,20 +5,23 @@
   /* The window is transparent: the page paints the frame opaque, except with a see-through glass. */
   background: var(--frame);
 }
-:root:is([data-glass="clear"], [data-glass="acrylic"], [data-glass="blur"]) { background: transparent; }
+:root[data-glass="clear"] { background: transparent; }
 body { margin: 0; }
 
 /* The glass frame (phase 3.5, decision D2): the same drawing, opaque over the frame's color or
    translucent over what is behind the window. */
+.wallpaper { position: fixed; inset: 0; overflow: hidden; }
+.wallpaper-screens { position: absolute; top: 0; left: 0; will-change: transform; }
+.wallpaper-screen { position: absolute; overflow: hidden; }
 .frame {
-  display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; padding: 0 8px 8px;
+  position: relative; display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; padding: 0 8px 8px;
   border: 1px solid var(--frame-edge); box-shadow: inset 0 0 0 1px var(--frame-shine);
   --glass: var(--frame);
   background:
     linear-gradient(115deg, var(--frame-shine), transparent 28%, transparent 40%, var(--frame-shine) 47%, transparent 58%),
     var(--glass);
 }
-:root:is([data-glass="clear"], [data-glass="acrylic"], [data-glass="blur"]) .frame { --glass: color-mix(in srgb, var(--frame) 45%, transparent); }
+:root[data-glass="clear"] .frame { --glass: color-mix(in srgb, var(--frame) 45%, transparent); }
 :root[data-focused="false"] .title-bar { opacity: 0.65; }
 .title-bar { flex: none; display: flex; align-items: center; height: 2rem; padding-left: 0.4rem; user-select: none; cursor: default; }
 .title-name, .app > header .who { text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }

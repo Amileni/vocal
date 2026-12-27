@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type DeviceLists, type GlassStyle, type Settings, type Transmit } from "../api";
+import { api, errorText, type DeviceLists, type Settings, type Transmit } from "../api";
 import { keyLabel, meterPercent, processingShown, withProcessing } from "../settings";
 import { ThemeSettings } from "../theme/ThemeSettings";
 import { loadSavedTheme } from "../theme/model";
@@ -291,18 +291,30 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
       </fieldset>
       <fieldset>
         <legend>Effects</legend>
-        <label>
-          Glass of the window&apos;s frame
-          <select
-            value={settings.glass}
-            onChange={(e) => apply({ ...settings, glass: e.target.value as GlassStyle })}
-          >
-            <option value="clear">Clear: always see-through</option>
-            <option value="acrylic">Blurred: Windows 11 acrylic</option>
-            <option value="blur">Blurred: older Windows blur</option>
-            <option value="drawn">Opaque: drawn glass</option>
-          </select>
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={settings.glassTransparency}
+            onChange={(e) => apply({ ...settings, glassTransparency: e.target.checked })}
+          />
+          Glass transparency: the desktop shows through the window&apos;s frame
         </label>
+        {settings.glassTransparency && (
+          <label>
+            Blur: {settings.glassBlur === 0 ? "none" : settings.glassBlur}
+            <input
+              type="range"
+              min={0}
+              max={60}
+              step={1}
+              value={settings.glassBlur}
+              onChange={(e) => apply({ ...settings, glassBlur: Number(e.target.value) })}
+            />
+            <small>
+              With a blur, the frame shows your wallpaper; without, whatever is behind the window.
+            </small>
+          </label>
+        )}
       </fieldset>
       <ThemeSettings
         theme={loadSavedTheme(settings.theme).theme}

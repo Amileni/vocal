@@ -1,5 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
+import { useGlass } from "../glass";
+import { Wallpaper } from "./Wallpaper";
 
 const WINDOW_BUTTONS = [
   { label: "Minimize", action: "minimize", path: "M3 8.5h10" },
@@ -36,10 +38,14 @@ export function TitleBar() {
 
 /** The glass frame around every screen. */
 export function Frame({ children }: { children: ReactNode }) {
+  const { blur } = useGlass();
   return (
-    <div className="frame">
-      <TitleBar />
-      {children}
-    </div>
+    <>
+      {blur > 0 && <Wallpaper blur={blur} />}
+      <div className="frame">
+        <TitleBar />
+        {children}
+      </div>
+    </>
   );
 }

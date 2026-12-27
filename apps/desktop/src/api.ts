@@ -3,8 +3,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-/** Glass of the frame: "drawn" is opaque, the others let what is behind show through. */
-export type GlassStyle = "clear" | "acrylic" | "blur" | "drawn";
+/** Glass of the frame. With a blur, the wallpaper shows instead of what is behind. */
+export type Glass = { transparent: boolean; blur: number };
+
+/** The desktop wallpaper; `version` changes with the picture, null: a plain color. */
+export type Wallpaper = {
+  version: string | null;
+  placement: "fill" | "fit" | "stretch" | "center" | "tile" | "span";
+  color: string;
+};
 
 export type Channel = {
   id: number;
@@ -211,8 +218,10 @@ export type Settings = {
   playGifs: "always" | "onHover" | null;
   /** Pace of uploads in MiB/s; 0 = no limit. */
   maxUploadMibPerS: number;
-  /** The glass wanted; the one in use is `glassStyle()`. */
-  glass: GlassStyle;
+  /** The window's frame is translucent. */
+  glassTransparency: boolean;
+  /** Blur of the wallpaper seen through the frame, 0 to 60; 0 = see-through without blur. */
+  glassBlur: number;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */
@@ -264,9 +273,10 @@ export const api = {
   deleteChannel: (channelId: number) => invoke<void>("delete_channel", { channelId }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
-  glassStyle: () => invoke<GlassStyle>("glass_style"),
-  onGlass: (handler: (style: GlassStyle) => void): Promise<UnlistenFn> =>
-    listen<GlassStyle>("vocal:glass", (e) => handler(e.payload)),
+  glass: () => invoke<Glass>("glass"),
+  wallpaper: () => invoke<Wallpaper>("wallpaper"),
+  onGlass: (handler: (glass: Glass) => void): Promise<UnlistenFn> =>
+    listen<Glass>("vocal:glass", (e) => handler(e.payload)),
   setVolume: (userId: number, volume: PersonVolume) =>
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),

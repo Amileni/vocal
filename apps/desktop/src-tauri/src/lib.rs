@@ -15,6 +15,7 @@ mod tokens;
 mod tray;
 mod updates;
 mod view;
+mod wallpaper;
 
 use std::sync::Arc;
 
@@ -240,17 +241,27 @@ async fn update_settings(
     let before = core.settings();
     let after = settings.clone();
     blocking(core.inner(), move |core| core.update_settings(settings)).await?;
-    glass::apply(&app, &after);
+    glass::changed(&app, &before, &after);
     if start_with_windows != before.start_with_windows {
         set_autostart(&app, start_with_windows)?;
     }
     Ok(())
 }
 
-/// The glass of the window's frame now in use.
+/// The glass of the window's frame.
 #[tauri::command]
-fn glass_style(glass: State<'_, glass::Glass>) -> glass::GlassStyle {
-    glass.current()
+fn glass(core: State<'_, Arc<Core>>) -> glass::Glass {
+    glass::current(&core.settings())
+}
+
+/// The desktop wallpaper, for a blurred glass.
+#[tauri::command(async)]
+fn wallpaper(app: AppHandle) -> Result<wallpaper::Wallpaper, CommandError> {
+    let dir = app
+        .path()
+        .data_dir()
+        .map_err(|e| CommandError::Failed(e.to_string()))?;
+    Ok(wallpaper::current(&dir))
 }
 
 /// Adds or removes the "Start with Windows" entry, which passes `--hidden`.
@@ -566,7 +577,8 @@ fn open_link(app: AppHandle, url: String) -> Result<(), CommandError> {
         .map_err(|e| CommandError::Failed(format!("cannot open the link: {e}")))
 }
 
-/// Answers a `vocal-media` request: a picture of a message, decrypted in Rust (decision D11).
+/// Answers a `vocal-media` request: a picture of a message, decrypted in Rust (decision D11),
+/// or the desktop wallpaper.
 fn serve_media(
     app: &AppHandle,
     request: &tauri::http::Request<Vec<u8>>,
@@ -579,6 +591,33 @@ fn serve_media(
             .body(Vec::new())
             .unwrap_or_default()
     };
+    let answer = |mime: &str, bytes: Vec<u8>| {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, mime)
+            .header("X-Content-Type-Options", "nosniff")
+            .header(header::CACHE_CONTROL, "private, max-age=3600")
+            .body(bytes)
+            .unwrap_or_default()
+    };
+    // The page's `convertFileSrc` escapes the slash.
+    let path = request.uri().path().replace("%2F", "/");
+    if path.starts_with(wallpaper::MEDIA_PATH) {
+        let dir = app.path().data_dir();
+        tauri::async_runtime::spawn_blocking(move || {
+            let read = dir
+                .map_err(std::io::Error::other)
+                .and_then(|d| wallpaper::read(&d));
+            responder.respond(match read {
+                Ok((bytes, mime)) => answer(mime, bytes),
+                Err(error) => {
+                    tracing::debug!(%error, "wallpaper not served");
+                    refuse(StatusCode::NOT_FOUND)
+                }
+            });
+        });
+        return;
+    }
     let Some((message_id, index, kind)) = chat::parse_media_path(request.uri().path()) else {
         responder.respond(refuse(StatusCode::NOT_FOUND));
         return;
@@ -589,13 +628,7 @@ fn serve_media(
     };
     tauri::async_runtime::spawn(async move {
         let response = match core.media(message_id, index, kind).await {
-            Ok(media) => Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, media.mime)
-                .header("X-Content-Type-Options", "nosniff")
-                .header(header::CACHE_CONTROL, "private, max-age=3600")
-                .body(media.bytes.as_ref().clone())
-                .unwrap_or_default(),
+            Ok(media) => answer(media.mime, media.bytes.as_ref().clone()),
             Err(error) => {
                 tracing::debug!(%error, "picture not served");
                 refuse(StatusCode::NOT_FOUND)
@@ -679,8 +712,6 @@ pub fn run() -> tauri::Result<()> {
             app.manage(core.clone());
             tray::create(app.handle())?;
             sync_autostart(app.handle(), &core);
-            app.manage(glass::Glass::default());
-            glass::apply(app.handle(), &core.settings());
             let launch = Launch::from_args(std::env::args());
             if launch.shows_window() {
                 tray::show_main(app.handle());
@@ -720,7 +751,8 @@ pub fn run() -> tauri::Result<()> {
             take_open_link,
             get_settings,
             update_settings,
-            glass_style,
+            glass,
+            wallpaper,
             set_volume,
             list_devices,
             capture_ptt_key,

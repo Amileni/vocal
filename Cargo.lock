@@ -7283,7 +7283,7 @@ dependencies = [
  "vocal-client-core",
  "vocal-protocol",
  "vocal-server",
- "windows-version",
+ "windows-registry 0.6.1",
  "zeroize",
 ]
 
