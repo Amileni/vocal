@@ -17,6 +17,12 @@ ignore = [
     # only MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519, so no secret goes through these
     # curves. Decision of 2026-12-20 (T3.4); drop once openmls moves to elliptic-curve 0.14.
     { id = "RUSTSEC-2026-0387", reason = "NIST and secp256k1 curves only, never used by vocal's ciphersuite" },
+    # zbus 5 (through the Tauri 2 notification, opener and single-instance plugins): no fixed 5.x
+    # release. Linux only: the Windows application does not contain it and no Linux application
+    # is distributed. Another program of the same session can only cut the application off from
+    # D-Bus. Decision of 2026-12-27; drop once these plugins move to zbus 6.9, and before any
+    # Linux application is distributed. zbus 6 is kept at 6.9.0 or later in Cargo.lock.
+    { id = "RUSTSEC-2026-0724", reason = "Linux only, not in the distributed Windows application" },
 ]
 
 [licenses]
