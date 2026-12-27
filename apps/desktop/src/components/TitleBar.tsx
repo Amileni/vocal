@@ -1,12 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
 import { useGlass } from "../glass";
+import { Icon } from "./Icon";
 import { Wallpaper } from "./Wallpaper";
 
 const WINDOW_BUTTONS = [
-  { label: "Minimize", action: "minimize", path: "M3 8.5h10" },
-  { label: "Maximize or restore", action: "toggleMaximize", path: "M4 4h8v8H4z" },
-  { label: "Close", action: "close", path: "M4 4l8 8M12 4l-8 8" },
+  { label: "Minimize", action: "minimize", icon: "minimize" },
+  { label: "Maximize or restore", action: "toggleMaximize", icon: "maximize" },
+  { label: "Close", action: "close", icon: "close" },
 ] as const;
 
 /** The window's own title bar: dragged to move the window, double-clicked to maximize it. */
@@ -17,7 +18,7 @@ export function TitleBar() {
         vocal
       </span>
       <span className="window-buttons">
-        {WINDOW_BUTTONS.map(({ label, action, path }) => (
+        {WINDOW_BUTTONS.map(({ label, action, icon }) => (
           <button
             key={action}
             className={`window-button ${action}`}
@@ -26,9 +27,7 @@ export function TitleBar() {
             // Close goes through the close button setting, like the system's own button.
             onClick={() => void getCurrentWindow()[action]()}
           >
-            <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden>
-              <path d={path} fill="none" stroke="currentColor" strokeWidth="1.6" />
-            </svg>
+            <Icon name={icon} size={12} />
           </button>
         ))}
       </span>

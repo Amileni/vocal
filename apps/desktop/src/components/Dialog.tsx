@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, type ReactNode } from "react";
 import { createLayers } from "../ui";
+import { Icon } from "./Icon";
 
 const layers = createLayers();
 
@@ -53,8 +54,13 @@ export function Dialog(props: Props) {
       <div className={className ? `dialog ${className}` : "dialog"}>
         <div className="dialog-header">
           <h2>{title}</h2>
-          <button className="dialog-close" aria-label="Close" title="Close (Esc)" onClick={onClose}>
-            ✕
+          <button
+            className="dialog-close window-button close"
+            aria-label="Close"
+            title="Close (Esc)"
+            onClick={onClose}
+          >
+            <Icon name="close" size={12} />
           </button>
         </div>
         <div className="dialog-body">{children}</div>

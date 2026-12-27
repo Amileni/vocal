@@ -1,7 +1,7 @@
 # Themes
 
-The desktop application has three built-in themes: Dark (the default), Light and High
-contrast. In **Settings → Appearance** you can pick one, change one or two accent colors
+The desktop application has three built-in themes: "Glass, dark" (the default), "Glass, light"
+and "High contrast", which has no gloss and nothing see-through. In **Settings → Appearance** you can pick one, change one or two accent colors
 (their hover and pressed shades and the text color on them are derived), or open
 **Customize all colors…** to set every color, with a live preview.
 
@@ -26,6 +26,8 @@ applied and the message names the first faulty key.
 
 - At most 64 KiB; `format` must be `vocal-theme` and `version` 1.
 - `base`: `dark`, `light` or `highContrast`. A color left out takes the base theme's value.
+  A file made by version 0.3.0 has no `glass` colors: it keeps its own colors and takes the
+  base's for the glass.
 - `name`: optional text, 64 characters at most.
 - `colors`: only the names below, each `#rrggbb` or `#rrggbbaa`. Any other key is refused.
 
@@ -36,15 +38,17 @@ if it is invalid, the base theme applies and a notice says so.
 
 ## Colors
 
-Each color is the CSS variable `--<name>`.
+Each color is the CSS variable `--<name>`. `gloss-top` and `gloss-bottom` are translucent
+layers painted over buttons, selections and accents, so these stay glossy in any color; the
+contrast of the text is checked over both.
 
 | Name | Group | Used for |
 | --- | --- | --- |
 | `bg-app` | background | Window |
 | `bg-surface` | background | Panels and header |
 | `bg-raised` | background | Dialogs and menus |
-| `bg-input` | background | Inputs and buttons |
-| `bg-hover` | background | Button under the pointer |
+| `bg-input` | background | Input fields |
+| `bg-hover` | background | Row under the pointer |
 | `border` | background | Borders |
 | `border-strong` | background | Input borders |
 | `overlay` | background | Behind dialogs |
@@ -83,4 +87,11 @@ Each color is the CSS variable `--<name>`.
 | `frame-shine` | glass | Reflections on the frame |
 | `frame-edge` | glass | Edge of the frame |
 | `text-glow` | glass | Glow behind the text on the frame |
+| `button` | glass | Buttons |
+| `gloss-top` | glass | Gloss, upper half |
+| `gloss-bottom` | glass | Gloss, lower half |
+| `selection` | glass | Selection, button under the pointer |
+| `selection-border` | glass | Border of a selection |
+| `picture-frame` | glass | Frame of pictures |
+| `field-focus` | glass | Glow of the field in use |
 | `close-button` | glass | Window close button |

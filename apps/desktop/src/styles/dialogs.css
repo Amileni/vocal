@@ -1,0 +1,55 @@
+/* Dialogs and menus. A dialog has the glass frame of the window around an opaque body. */
+/* The title bar stays free: the window can still be moved and closed. */
+.overlay { position: fixed; inset: 2rem 0 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; animation: appear var(--quick) ease-out; }
+@keyframes appear { from { opacity: 0; } }
+.dialog { box-sizing: border-box; width: min(31rem, 94vw); max-height: calc(100vh - 3rem); padding: 0 7px 7px; border-radius: 8px; display: flex; flex-direction: column; box-shadow: inset 0 0 0 1px var(--frame-shine), 0 12px 36px var(--shadow); }
+/* Less see-through than the window: a dialog lies over text. */
+:root[data-glass="clear"] .dialog { --glass: color-mix(in srgb, var(--frame) 70%, transparent); backdrop-filter: blur(10px); }
+.dialog-header { flex: none; display: flex; align-items: center; height: 2.1rem; padding-left: 0.4rem; }
+.dialog-header h2 { margin: 0; flex: 1; font-size: 0.95rem; }
+.dialog-close { align-self: flex-start; border: 1px solid var(--frame-edge); border-top: none; border-radius: 0 0 6px 6px; }
+.dialog-body { padding: 0.8rem 1.4rem 1.2rem; overflow-y: auto; overflow-x: hidden; min-height: 0; background: var(--bg-raised); border: 1px solid var(--frame-edge); border-radius: 3px; }
+.menu { position: fixed; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.6rem; display: flex; flex-direction: column; gap: 0.5rem; min-width: 14rem; box-shadow: 0 6px 20px var(--shadow); animation: appear var(--quick) ease-out; }
+.menu > strong { color: var(--link); padding: 0 0.4rem; }
+.menu-item { padding: 0.35rem 0.5rem; }
+.menu-item + .menu-item { margin-top: -0.4rem; }
+.settings label { display: flex; flex-direction: column; gap: 0.25rem; }
+.settings { width: min(40rem, 92vw); }
+.menu-backdrop { position: fixed; inset: 0; }
+.menu hr { width: 100%; margin: 0; border: none; border-top: 1px solid var(--border); }
+.channel-form { display: flex; flex-direction: column; gap: 0.8rem; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
+.menu label { display: flex; flex-direction: column; gap: 0.25rem; }
+.settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
+.invite-url { width: 100%; box-sizing: border-box; }
+.theme-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.theme-row input[type="color"] { padding: 0; width: 2.2rem; height: 1.8rem; }
+.theme-hex { width: 7.5rem; font-family: ui-monospace, monospace; }
+.theme-editor { width: min(46rem, 94vw); }
+.theme-editor .color-name { flex: 1; min-width: 12rem; }
+.theme-editor code { color: var(--text-muted); font-size: 0.85em; }
+.theme-json { width: 100%; box-sizing: border-box; min-height: 10rem; font-family: ui-monospace, monospace; font-size: 0.85em; }
+.warnings { margin: 0; padding-left: 1.2rem; color: var(--warning); }
+.preview { border: 1px solid var(--border); border-radius: 8px; padding: 0.6rem; background: var(--chat-bg); color: var(--chat-text); display: flex; flex-direction: column; gap: 0.3rem; }
+.preview .muted { color: var(--chat-muted); font-size: 0.85em; }
+.preview .mention { background: var(--chat-mention-bg); border-radius: 4px; padding: 0.1rem 0.3rem; }
+.preview .preview-link { color: var(--chat-link); text-decoration: underline; }
+.preview code { background: var(--chat-code-bg); border-radius: 4px; padding: 0 0.2rem; }
+.preview .badge { color: var(--chat-unread); font-weight: 600; font-size: 0.85em; }
+
+/* Encryption screens (T3.10). */
+.identity { padding: 1rem 1.5rem; overflow-y: auto; gap: 0.6rem; }
+.identity label { display: flex; flex-direction: column; gap: 0.25rem; max-width: 16rem; }
+.password-form { display: flex; flex-direction: column; align-items: flex-start; gap: 0.6rem; max-width: 32rem; }
+.password-form p { margin: 0; }
+.password-form label { display: flex; flex-direction: column; gap: 0.25rem; width: 100%; max-width: 16rem; }
+.password-form label.wide { max-width: none; }
+.phrase-input { font-family: ui-monospace, monospace; width: 100%; box-sizing: border-box; }
+.safety-code { font-family: ui-monospace, monospace; letter-spacing: 0.05em; overflow-wrap: anywhere; }
+.password-form .notice { margin: 0; }
+.password-form + button { margin-top: 0.6rem; }
+.devices { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.devices li { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.identity-change { margin: 0.3rem 1rem; }
+.chat-notice { font-size: 0.85em; padding: 0.1rem 1rem; }
+.identity > button { align-self: flex-start; }

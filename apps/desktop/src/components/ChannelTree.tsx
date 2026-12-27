@@ -2,6 +2,7 @@ import { profileLabel } from "../profiles";
 import { buildTree, isSpeaking, type TreeNode, type ViewState } from "../state";
 
 import type { Channel, Member } from "../api";
+import { Icon } from "./Icon";
 
 type Props = {
   state: ViewState;
@@ -59,6 +60,7 @@ function ChannelNode(props: { node: TreeNode } & Props) {
           onChannelMenu(node.channel, e.clientX, e.clientY);
         }}
       >
+        <Icon name={node.channel.profile === "music" ? "music" : "speaker"} />
         {node.channel.name}
         <span className="profile">{profileLabel(node.channel.profile)}</span>
         {unread && unread.mentions > 0 && (

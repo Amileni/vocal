@@ -34,7 +34,9 @@ function sources(): Map<string, string> {
 describe("no_raw_colors_outside_theme", () => {
   it("scans the interface sources", () => {
     const files = sources();
-    expect(files.get("src/styles.css")).toContain("--");
+    for (const name of ["base", "frame", "controls", "chat", "dialogs"]) {
+      expect(files.get(`src/styles/${name}.css`), name).toContain("var(--");
+    }
     expect(files.has("src/App.tsx")).toBe(true);
     expect([...files.keys()].some((path) => path.includes("/theme/"))).toBe(false);
   });
@@ -53,5 +55,16 @@ describe("no_raw_colors_outside_theme", () => {
     expect(found).toEqual([]);
     expect("a { color: white; }".match(NAMED_COLOR)).not.toBeNull();
     expect("a { border: 1px solid var(--border); }".match(NAMED_COLOR)).toBeNull();
+  });
+});
+
+describe("transitions", () => {
+  it("all follow the setting and the system's reduced motion", () => {
+    const css = [...sources()].filter(([path]) => path.endsWith(".css"));
+    const found = css.flatMap(([path, text]) =>
+      [...text.matchAll(/\b(?:transition|animation)(?:-duration)?\s*:[^;}]*/g)].map((m) => `${path}: ${m[0]}`),
+    );
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.filter((rule) => !rule.includes("var(--quick)"))).toEqual([]);
   });
 });

@@ -3,6 +3,7 @@ import { api, errorText, type DeviceLists, type Settings, type Transmit } from "
 import { keyLabel, meterPercent, processingShown, withProcessing } from "../settings";
 import { ThemeSettings } from "../theme/ThemeSettings";
 import { loadSavedTheme } from "../theme/model";
+import { applyTransitions } from "../transitions";
 import { Dialog } from "./Dialog";
 
 type Props = {
@@ -326,6 +327,17 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
             />
           </label>
         )}
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={settings.shortTransitions}
+            onChange={(e) => {
+              applyTransitions(e.target.checked);
+              apply({ ...settings, shortTransitions: e.target.checked });
+            }}
+          />
+          Short transitions (never when Windows asks for reduced motion)
+        </label>
       </fieldset>
       <ThemeSettings
         theme={loadSavedTheme(settings.theme).theme}

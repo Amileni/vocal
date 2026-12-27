@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message } from "../api";
 import { ContextMenu, MenuItem } from "../components/ContextMenu";
 import { Dialog } from "../components/Dialog";
+import { Icon } from "../components/Icon";
 import { nativeMenuAllowed } from "../ui";
 import { MessageText } from "./Markdown";
 import {
@@ -459,9 +460,9 @@ export function ChatPane(props: Props) {
         {channel.canAttach && (
           <label className="chat-attach">
             <input
+              className="visually-hidden"
               type="file"
               multiple
-              hidden
               onChange={(e) => {
                 if (e.target.files) {
                   addFiles(e.target.files);
@@ -469,7 +470,9 @@ export function ChatPane(props: Props) {
                 e.target.value = "";
               }}
             />
-            <span role="button">Attach</span>
+            <span className="button">
+              <Icon name="attach" /> Attach
+            </span>
           </label>
         )}
         <button className="primary" disabled={!channel.canSend || sending !== null} onClick={send}>

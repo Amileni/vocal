@@ -20,6 +20,7 @@ import { ChannelMenu } from "./components/ChannelMenu";
 import { ChannelTree } from "./components/ChannelTree";
 import { ContextMenu, MenuItem } from "./components/ContextMenu";
 import { listenForEscape } from "./components/Dialog";
+import { Icon } from "./components/Icon";
 import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
@@ -27,6 +28,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
 import { applyTheme } from "./theme/apply";
+import { applyTransitions } from "./transitions";
 import { loadSavedTheme } from "./theme/model";
 import { nativeMenuAllowed } from "./ui";
 
@@ -106,6 +108,7 @@ export function App() {
       (settings) => {
         const { theme, notice } = loadSavedTheme(settings.theme);
         applyTheme(theme);
+        applyTransitions(settings.shortTransitions);
         setThemeNotice(notice);
         if (settings.playGifs) {
           setGifMode(settings.playGifs);
@@ -312,6 +315,7 @@ export function App() {
           disabled={!me}
           onClick={() => me && run(api.setVoiceState(!me.muted, me.deafened))}
         >
+          <Icon name="microphone" off={me?.muted} />
           {me?.muted ? "Unmute" : "Mute"}
         </button>
         <button
@@ -319,9 +323,15 @@ export function App() {
           disabled={!me}
           onClick={() => me && run(api.setVoiceState(me.muted, !me.deafened))}
         >
+          <Icon name="headphones" off={me?.deafened} />
           {me?.deafened ? "Undeafen" : "Deafen"}
         </button>
-        {me && me.channelId !== 0 && <button onClick={() => run(api.leave())}>Leave</button>}
+        {me && me.channelId !== 0 && (
+          <button onClick={() => run(api.leave())}>
+            <Icon name="leave" />
+            Leave
+          </button>
+        )}
         <button
           onClick={() => {
             setConnected(false);
@@ -330,9 +340,17 @@ export function App() {
         >
           Sign out
         </button>
-        {state.canInvite && <button onClick={() => setShowInvite(true)}>Invite</button>}
+        {state.canInvite && (
+          <button onClick={() => setShowInvite(true)}>
+            <Icon name="add" />
+            Invite
+          </button>
+        )}
         {chat.status === "ready" && <button onClick={() => setShowDevices(true)}>Devices</button>}
-        <button onClick={() => setShowSettings(true)}>Settings</button>
+        <button onClick={() => setShowSettings(true)}>
+          <Icon name="settings" />
+          Settings
+        </button>
         <button className="link" onClick={() => setShowAbout(true)}>
           About
         </button>
