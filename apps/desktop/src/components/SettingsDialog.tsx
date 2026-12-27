@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type DeviceLists, type Settings, type Transmit } from "../api";
+import { api, errorText, type DeviceLists, type GlassStyle, type Settings, type Transmit } from "../api";
 import { keyLabel, meterPercent, processingShown, withProcessing } from "../settings";
 import { ThemeSettings } from "../theme/ThemeSettings";
 import { loadSavedTheme } from "../theme/model";
@@ -291,13 +291,17 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
       </fieldset>
       <fieldset>
         <legend>Effects</legend>
-        <label className="inline">
-          <input
-            type="checkbox"
-            checked={settings.glassTransparency}
-            onChange={(e) => apply({ ...settings, glassTransparency: e.target.checked })}
-          />
-          Glass transparency: the desktop shows through the window&apos;s frame (Windows 11)
+        <label>
+          Glass of the window&apos;s frame
+          <select
+            value={settings.glass}
+            onChange={(e) => apply({ ...settings, glass: e.target.value as GlassStyle })}
+          >
+            <option value="clear">Clear: always see-through</option>
+            <option value="acrylic">Blurred: Windows 11 acrylic</option>
+            <option value="blur">Blurred: older Windows blur</option>
+            <option value="drawn">Opaque: drawn glass</option>
+          </select>
         </label>
       </fieldset>
       <ThemeSettings

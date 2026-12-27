@@ -238,21 +238,19 @@ async fn update_settings(
 ) -> Result<(), CommandError> {
     let start_with_windows = settings.start_with_windows;
     let before = core.settings();
-    let glass = glass::current(&settings);
+    let after = settings.clone();
     blocking(core.inner(), move |core| core.update_settings(settings)).await?;
-    if glass != glass::current(&before) {
-        glass::apply(&app, glass);
-    }
+    glass::apply(&app, &after);
     if start_with_windows != before.start_with_windows {
         set_autostart(&app, start_with_windows)?;
     }
     Ok(())
 }
 
-/// Whether the desktop shows through the window's frame.
+/// The glass of the window's frame now in use.
 #[tauri::command]
-fn glass_mode(core: State<'_, Arc<Core>>) -> glass::GlassMode {
-    glass::current(&core.settings())
+fn glass_style(glass: State<'_, glass::Glass>) -> glass::GlassStyle {
+    glass.current()
 }
 
 /// Adds or removes the "Start with Windows" entry, which passes `--hidden`.
@@ -681,7 +679,8 @@ pub fn run() -> tauri::Result<()> {
             app.manage(core.clone());
             tray::create(app.handle())?;
             sync_autostart(app.handle(), &core);
-            glass::apply(app.handle(), glass::current(&core.settings()));
+            app.manage(glass::Glass::default());
+            glass::apply(app.handle(), &core.settings());
             let launch = Launch::from_args(std::env::args());
             if launch.shows_window() {
                 tray::show_main(app.handle());
@@ -721,7 +720,7 @@ pub fn run() -> tauri::Result<()> {
             take_open_link,
             get_settings,
             update_settings,
-            glass_mode,
+            glass_style,
             set_volume,
             list_devices,
             capture_ptt_key,

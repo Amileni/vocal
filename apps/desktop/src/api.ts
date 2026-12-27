@@ -3,8 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-/** "desktop": it shows, blurred, through the frame; "drawn": the frame is opaque. */
-export type GlassMode = "desktop" | "drawn";
+/** Glass of the frame: "drawn" is opaque, the others let what is behind show through. */
+export type GlassStyle = "clear" | "acrylic" | "blur" | "drawn";
 
 export type Channel = {
   id: number;
@@ -211,8 +211,8 @@ export type Settings = {
   playGifs: "always" | "onHover" | null;
   /** Pace of uploads in MiB/s; 0 = no limit. */
   maxUploadMibPerS: number;
-  /** The desktop shows through the frame, where Windows can blur it. */
-  glassTransparency: boolean;
+  /** The glass wanted; the one in use is `glassStyle()`. */
+  glass: GlassStyle;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */
@@ -264,9 +264,9 @@ export const api = {
   deleteChannel: (channelId: number) => invoke<void>("delete_channel", { channelId }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
-  glassMode: () => invoke<GlassMode>("glass_mode"),
-  onGlass: (handler: (mode: GlassMode) => void): Promise<UnlistenFn> =>
-    listen<GlassMode>("vocal:glass", (e) => handler(e.payload)),
+  glassStyle: () => invoke<GlassStyle>("glass_style"),
+  onGlass: (handler: (style: GlassStyle) => void): Promise<UnlistenFn> =>
+    listen<GlassStyle>("vocal:glass", (e) => handler(e.payload)),
   setVolume: (userId: number, volume: PersonVolume) =>
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),

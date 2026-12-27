@@ -1,12 +1,12 @@
 // The glass of the window's frame: the style sheet reads the two attributes set here.
-import { api, type GlassMode } from "./api";
+import { api, type GlassStyle } from "./api";
 
-function setMode(mode: GlassMode) {
-  document.documentElement.dataset.glass = mode;
+function setStyle(style: GlassStyle) {
+  document.documentElement.dataset.glass = style;
 }
 
-/** Follows the glass mode chosen by the Rust side, and whether the window has the focus.
- * Until the mode is known the frame is opaque, so no unblurred desktop ever shows. */
+/** Follows the glass applied by the Rust side, and whether the window has the focus.
+ * Until it is known the frame is opaque. */
 export function followGlass() {
   const root = document.documentElement;
   const focus = () => {
@@ -16,8 +16,8 @@ export function followGlass() {
   window.addEventListener("focus", focus);
   window.addEventListener("blur", focus);
   void api
-    .onGlass(setMode)
-    .then(() => api.glassMode())
-    .then(setMode)
+    .onGlass(setStyle)
+    .then(() => api.glassStyle())
+    .then(setStyle)
     .catch(() => {});
 }
