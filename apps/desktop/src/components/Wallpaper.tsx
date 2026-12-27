@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type Wallpaper as Desktop } from "../api";
 import { layers } from "../wallpaper";
 
-/** The blurred desktop behind the frame: the wallpaper, drawn where the desktop shows it. */
+/** The wallpaper behind the frame, blurred, drawn where the desktop shows it. */
 export function Wallpaper({ blur }: { blur: number }) {
   const [desktop, setDesktop] = useState<Desktop | null>(null);
   const [monitors, setMonitors] = useState<Monitor[]>([]);

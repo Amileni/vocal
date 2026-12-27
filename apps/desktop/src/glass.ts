@@ -1,11 +1,11 @@
 // The glass of the window's frame, chosen by the Rust side. The style sheet reads the two
-// attributes set here; the wallpaper behind a blurred glass is `components/Wallpaper`.
+// attributes set here; the wallpaper behind the frame is `components/Wallpaper`.
 import { useEffect, useState } from "react";
 import { api, type Glass } from "./api";
 
 /** Follows the glass, and whether the window has the focus. Opaque until it is known. */
 export function useGlass(): Glass {
-  const [glass, setGlass] = useState<Glass>({ transparent: false, blur: 0 });
+  const [glass, setGlass] = useState<Glass>({ transparent: false, wallpaper: false, blur: 0 });
   useEffect(() => {
     const root = document.documentElement;
     const focus = () => {

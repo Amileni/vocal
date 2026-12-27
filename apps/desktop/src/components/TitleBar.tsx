@@ -38,10 +38,10 @@ export function TitleBar() {
 
 /** The glass frame around every screen. */
 export function Frame({ children }: { children: ReactNode }) {
-  const { blur } = useGlass();
+  const { wallpaper, blur } = useGlass();
   return (
     <>
-      {blur > 0 && <Wallpaper blur={blur} />}
+      {wallpaper && <Wallpaper blur={blur} />}
       <div className="frame">
         <TitleBar />
         {children}

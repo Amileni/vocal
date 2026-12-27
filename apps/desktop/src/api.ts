@@ -3,8 +3,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-/** Glass of the frame. With a blur, the wallpaper shows instead of what is behind. */
-export type Glass = { transparent: boolean; blur: number };
+/** Glass of the frame. `wallpaper`: it is drawn behind the frame, with this blur. */
+export type Glass = { transparent: boolean; wallpaper: boolean; blur: number };
 
 /** The desktop wallpaper; `version` changes with the picture, null: a plain color. */
 export type Wallpaper = {
@@ -220,7 +220,9 @@ export type Settings = {
   maxUploadMibPerS: number;
   /** The window's frame is translucent. */
   glassTransparency: boolean;
-  /** Blur of the wallpaper seen through the frame, 0 to 60; 0 = see-through without blur. */
+  /** What shows through the frame, whatever the blur. */
+  glassBehind: "wallpaper" | "windows";
+  /** Blur of the wallpaper seen through the frame, 0 to 60. */
   glassBlur: number;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;

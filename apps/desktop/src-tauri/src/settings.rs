@@ -11,7 +11,7 @@ use tracing::warn;
 use vocal_audio::{Backend, DeviceOptions, ProcessingSettings};
 use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
 
-use crate::glass::MAX_BLUR;
+use crate::glass::{Behind, MAX_BLUR};
 
 /// File name inside the application data folder.
 pub const FILE_NAME: &str = "settings.json";
@@ -196,8 +196,9 @@ pub struct Settings {
     pub max_upload_mib_per_s: u64,
     /// The window's frame is translucent ([`crate::glass`]).
     pub glass_transparency: bool,
-    /// Blur of the wallpaper seen through the frame, 0 to [`MAX_BLUR`]; 0 = no blur, and what
-    /// is behind the window shows as it is.
+    /// What shows through the frame.
+    pub glass_behind: Behind,
+    /// Blur of the wallpaper seen through the frame, 0 to [`MAX_BLUR`].
     pub glass_blur: u8,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
@@ -229,6 +230,7 @@ impl Default for Settings {
             play_gifs: None,
             max_upload_mib_per_s: 1,
             glass_transparency: true,
+            glass_behind: Behind::Wallpaper,
             glass_blur: 20,
             theme: Value::Null,
             unknown: Map::new(),

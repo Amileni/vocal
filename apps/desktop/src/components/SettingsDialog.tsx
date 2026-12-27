@@ -301,6 +301,20 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
         </label>
         {settings.glassTransparency && (
           <label>
+            Behind the glass
+            <select
+              value={settings.glassBehind}
+              onChange={(e) =>
+                apply({ ...settings, glassBehind: e.target.value as Settings["glassBehind"] })
+              }
+            >
+              <option value="wallpaper">Your wallpaper</option>
+              <option value="windows">Everything behind the window (no blur)</option>
+            </select>
+          </label>
+        )}
+        {settings.glassTransparency && settings.glassBehind === "wallpaper" && (
+          <label>
             Blur: {settings.glassBlur === 0 ? "none" : settings.glassBlur}
             <input
               type="range"
@@ -310,9 +324,6 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
               value={settings.glassBlur}
               onChange={(e) => apply({ ...settings, glassBlur: Number(e.target.value) })}
             />
-            <small>
-              With a blur, the frame shows your wallpaper; without, whatever is behind the window.
-            </small>
           </label>
         )}
       </fieldset>

@@ -3,10 +3,11 @@
 //!
 //! The window is always created transparent, because that cannot change later: with an opaque
 //! frame, the page paints the background itself. Nothing is asked from Windows' own effects,
-//! which it replaces with a plain color when its transparency effects are off. A blur is thus
-//! made by the page, from the desktop wallpaper ([`crate::wallpaper`]).
+//! which it replaces with a plain color when its transparency effects are off. The page can thus
+//! only blur what it draws itself: the desktop wallpaper ([`crate::wallpaper`]), not the
+//! windows behind.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Runtime};
 
 use crate::settings::Settings;
@@ -17,12 +18,25 @@ pub const EVENT: &str = "vocal:glass";
 /// Largest blur, in CSS pixels.
 pub const MAX_BLUR: u8 = 60;
 
+/// What shows through a translucent frame, whatever the blur.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Behind {
+    /// The desktop wallpaper, even with other windows in between; it can be blurred.
+    #[default]
+    Wallpaper,
+    /// Everything behind the window, as it is.
+    Windows,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Glass {
     /// The frame is translucent.
     pub transparent: bool,
-    /// 0: what is behind the window shows as it is. Above: the wallpaper, blurred, does.
+    /// The page draws the wallpaper behind the frame.
+    pub wallpaper: bool,
+    /// Blur of the wallpaper.
     pub blur: u8,
 }
 
@@ -30,9 +44,11 @@ pub struct Glass {
 pub fn glass(windows: bool, settings: &Settings) -> Glass {
     let high_contrast = settings.theme.get("base").and_then(|b| b.as_str()) == Some("highContrast");
     let transparent = windows && settings.glass_transparency && !high_contrast;
+    let wallpaper = transparent && settings.glass_behind == Behind::Wallpaper;
     Glass {
         transparent,
-        blur: if transparent { settings.glass_blur } else { 0 },
+        wallpaper,
+        blur: if wallpaper { settings.glass_blur } else { 0 },
     }
 }
 
@@ -66,9 +82,15 @@ mod tests {
             glass_blur: 12,
             ..Settings::default()
         };
-        assert_eq!(glass(true, &blurred).blur, 12);
+        let expected = Glass {
+            transparent: true,
+            wallpaper: true,
+            blur: 12,
+        };
+        assert_eq!(glass(true, &blurred), expected);
         let opaque = Glass {
             transparent: false,
+            wallpaper: false,
             blur: 0,
         };
         let off = Settings {
@@ -81,6 +103,20 @@ mod tests {
             ..blurred
         };
         assert_eq!(glass(true, &high_contrast), opaque);
+    }
+
+    #[test]
+    fn the_blur_never_changes_what_is_behind() {
+        for (glass_behind, wallpaper) in [(Behind::Wallpaper, true), (Behind::Windows, false)] {
+            for glass_blur in [0, 1, MAX_BLUR] {
+                let settings = Settings {
+                    glass_behind,
+                    glass_blur,
+                    ..Settings::default()
+                };
+                assert_eq!(glass(true, &settings).wallpaper, wallpaper);
+            }
+        }
     }
 
     #[test]
