@@ -289,6 +289,44 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
           />
         </label>
       </fieldset>
+      <fieldset>
+        <legend>Effects</legend>
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={settings.glassTransparency}
+            onChange={(e) => apply({ ...settings, glassTransparency: e.target.checked })}
+          />
+          Glass transparency: the desktop shows through the window&apos;s frame
+        </label>
+        {settings.glassTransparency && (
+          <label>
+            Behind the glass
+            <select
+              value={settings.glassBehind}
+              onChange={(e) =>
+                apply({ ...settings, glassBehind: e.target.value as Settings["glassBehind"] })
+              }
+            >
+              <option value="wallpaper">Your wallpaper</option>
+              <option value="windows">Everything behind the window (no blur)</option>
+            </select>
+          </label>
+        )}
+        {settings.glassTransparency && settings.glassBehind === "wallpaper" && (
+          <label>
+            Blur: {settings.glassBlur === 0 ? "none" : settings.glassBlur}
+            <input
+              type="range"
+              min={0}
+              max={60}
+              step={1}
+              value={settings.glassBlur}
+              onChange={(e) => apply({ ...settings, glassBlur: Number(e.target.value) })}
+            />
+          </label>
+        )}
+      </fieldset>
       <ThemeSettings
         theme={loadSavedTheme(settings.theme).theme}
         onSave={(theme) => apply({ ...settings, theme })}

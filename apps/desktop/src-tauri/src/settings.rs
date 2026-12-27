@@ -11,6 +11,8 @@ use tracing::warn;
 use vocal_audio::{Backend, DeviceOptions, ProcessingSettings};
 use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
 
+use crate::glass::{Behind, MAX_BLUR};
+
 /// File name inside the application data folder.
 pub const FILE_NAME: &str = "settings.json";
 
@@ -192,6 +194,12 @@ pub struct Settings {
     pub play_gifs: Option<PlayGifs>,
     /// Pace of every upload, in MiB/s; 0 = no limit (decision D9).
     pub max_upload_mib_per_s: u64,
+    /// The window's frame is translucent ([`crate::glass`]).
+    pub glass_transparency: bool,
+    /// What shows through the frame.
+    pub glass_behind: Behind,
+    /// Blur of the wallpaper seen through the frame, 0 to [`MAX_BLUR`].
+    pub glass_blur: u8,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -221,6 +229,9 @@ impl Default for Settings {
             notification_text: false,
             play_gifs: None,
             max_upload_mib_per_s: 1,
+            glass_transparency: true,
+            glass_behind: Behind::Wallpaper,
+            glass_blur: 20,
             theme: Value::Null,
             unknown: Map::new(),
         }
@@ -278,6 +289,7 @@ impl Settings {
         }
         self.vad_threshold_db = self.vad_threshold_db.clamp(-90.0, 0.0);
         self.max_upload_mib_per_s = self.max_upload_mib_per_s.min(1000);
+        self.glass_blur = self.glass_blur.min(MAX_BLUR);
         if serde_json::to_string(&self.theme).map_or(true, |t| t.len() > MAX_THEME_BYTES) {
             self.theme = Value::Null;
         }

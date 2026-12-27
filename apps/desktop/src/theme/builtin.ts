@@ -46,6 +46,11 @@ const dark: BasePalette = {
   "chat-link": "#a5b4fc",
   "chat-code-bg": "#2b2d35",
   "chat-unread": "#f87171",
+  frame: "#123c52",
+  "frame-shine": "#8fd3f059",
+  "frame-edge": "#000000cc",
+  "text-glow": "#000000cc",
+  "close-button": "#b93a1c",
 };
 
 const light: BasePalette = {
@@ -82,6 +87,11 @@ const light: BasePalette = {
   "chat-link": "#4338ca",
   "chat-code-bg": "#eef0f7",
   "chat-unread": "#c81e1e",
+  frame: "#a9d3e8",
+  "frame-shine": "#ffffffb3",
+  "frame-edge": "#0d3f5caa",
+  "text-glow": "#ffffffe6",
+  "close-button": "#cf5232",
 };
 
 const highContrast: BasePalette = {
@@ -118,6 +128,11 @@ const highContrast: BasePalette = {
   "chat-link": "#ffff00",
   "chat-code-bg": "#1f1f1f",
   "chat-unread": "#ff6b6b",
+  frame: "#000000",
+  "frame-shine": "#00000000",
+  "frame-edge": "#ffffff",
+  "text-glow": "#00000000",
+  "close-button": "#c00000",
 };
 
 export const BASES: Record<BaseName, BasePalette> = { dark, light, highContrast };

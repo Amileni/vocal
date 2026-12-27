@@ -1,7 +1,7 @@
 // The interface's colors (decision D16). Each one is the CSS variable `--<name>`; styles use
 // only these variables, and only this folder holds color values.
 
-export type ColorGroup = "background" | "text" | "accent" | "status" | "chat";
+export type ColorGroup = "background" | "text" | "accent" | "status" | "chat" | "glass";
 
 export const GROUPS: { id: ColorGroup; label: string }[] = [
   { id: "background", label: "Background" },
@@ -9,6 +9,7 @@ export const GROUPS: { id: ColorGroup; label: string }[] = [
   { id: "accent", label: "Accent" },
   { id: "status", label: "Status" },
   { id: "chat", label: "Chat" },
+  { id: "glass", label: "Glass" },
 ];
 
 export const COLORS = [
@@ -51,6 +52,11 @@ export const COLORS = [
   { name: "chat-link", group: "chat", label: "Links in messages" },
   { name: "chat-code-bg", group: "chat", label: "Code in messages" },
   { name: "chat-unread", group: "chat", label: "Unread count" },
+  { name: "frame", group: "glass", label: "Window frame" },
+  { name: "frame-shine", group: "glass", label: "Reflections on the frame" },
+  { name: "frame-edge", group: "glass", label: "Edge of the frame" },
+  { name: "text-glow", group: "glass", label: "Glow behind the text on the frame" },
+  { name: "close-button", group: "glass", label: "Window close button" },
 ] as const satisfies readonly { name: string; group: ColorGroup; label: string }[];
 
 export type ColorName = (typeof COLORS)[number]["name"];

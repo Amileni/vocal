@@ -1,11 +1,18 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: the event stream and opening the source code page.",
+  "description": "The main window: the event stream, its own title bar, its place on the desktop and opening the source code page.",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-available-monitors",
+    "core:window:allow-close",
+    "core:window:allow-inner-position",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-minimize",
+    "core:window:allow-start-dragging",
+    "core:window:allow-toggle-maximize",
     {
       "identifier": "opener:allow-open-url",
       "allow": [{ "url": "https://github.com/Amileni/vocal*" }]

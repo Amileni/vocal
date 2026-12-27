@@ -3,6 +3,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+/** Glass of the frame. `wallpaper`: it is drawn behind the frame, with this blur. */
+export type Glass = { transparent: boolean; wallpaper: boolean; blur: number };
+
+/** The desktop wallpaper; `version` changes with the picture, null: a plain color. */
+export type Wallpaper = {
+  version: string | null;
+  placement: "fill" | "fit" | "stretch" | "center" | "tile" | "span";
+  color: string;
+};
+
 export type Channel = {
   id: number;
   parentId: number;
@@ -208,6 +218,12 @@ export type Settings = {
   playGifs: "always" | "onHover" | null;
   /** Pace of uploads in MiB/s; 0 = no limit. */
   maxUploadMibPerS: number;
+  /** The window's frame is translucent. */
+  glassTransparency: boolean;
+  /** What shows through the frame, whatever the blur. */
+  glassBehind: "wallpaper" | "windows";
+  /** Blur of the wallpaper seen through the frame, 0 to 60. */
+  glassBlur: number;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */
@@ -259,6 +275,10 @@ export const api = {
   deleteChannel: (channelId: number) => invoke<void>("delete_channel", { channelId }),
   getSettings: () => invoke<Settings>("get_settings"),
   updateSettings: (settings: Settings) => invoke<void>("update_settings", { settings }),
+  glass: () => invoke<Glass>("glass"),
+  wallpaper: () => invoke<Wallpaper>("wallpaper"),
+  onGlass: (handler: (glass: Glass) => void): Promise<UnlistenFn> =>
+    listen<Glass>("vocal:glass", (e) => handler(e.payload)),
   setVolume: (userId: number, volume: PersonVolume) =>
     invoke<void>("set_volume", { userId, volume }),
   listDevices: () => invoke<DeviceLists>("list_devices"),

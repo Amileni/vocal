@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { Frame } from "./components/TitleBar";
 import "./styles.css";
 import { applyTheme, cachedTheme } from "./theme/apply";
 
@@ -12,7 +13,9 @@ const root = document.getElementById("root");
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <App />
+      <Frame>
+        <App />
+      </Frame>
     </StrictMode>,
   );
 }
