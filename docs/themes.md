@@ -79,3 +79,8 @@ Each color is the CSS variable `--<name>`.
 | `chat-link` | chat | Links in messages |
 | `chat-code-bg` | chat | Code in messages |
 | `chat-unread` | chat | Unread count |
+| `frame` | glass | Window frame |
+| `frame-shine` | glass | Reflections on the frame |
+| `frame-edge` | glass | Edge of the frame |
+| `text-glow` | glass | Glow behind the text on the frame |
+| `close-button` | glass | Window close button |

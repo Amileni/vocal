@@ -194,6 +194,7 @@ const MIN_CONTRAST = 4.5;
 
 const CHECKED_PAIRS: [ColorName, ColorName][] = [
   ["text", "bg-app"],
+  ["text", "frame"],
   ["text", "bg-surface"],
   ["text", "bg-raised"],
   ["text", "bg-input"],

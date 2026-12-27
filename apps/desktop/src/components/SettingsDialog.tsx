@@ -289,6 +289,17 @@ export function SettingsDialog({ levelDb, speaking, profile, onPlayGifs, onClose
           />
         </label>
       </fieldset>
+      <fieldset>
+        <legend>Effects</legend>
+        <label className="inline">
+          <input
+            type="checkbox"
+            checked={settings.glassTransparency}
+            onChange={(e) => apply({ ...settings, glassTransparency: e.target.checked })}
+          />
+          Glass transparency: the desktop shows through the window&apos;s frame (Windows 11)
+        </label>
+      </fieldset>
       <ThemeSettings
         theme={loadSavedTheme(settings.theme).theme}
         onSave={(theme) => apply({ ...settings, theme })}

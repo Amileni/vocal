@@ -2,9 +2,32 @@
 :root {
   font-family: system-ui, "Segoe UI", sans-serif;
   color: var(--text);
-  background: var(--bg-app);
+  /* The window is transparent: unless Windows blurs the desktop, the page paints the frame. */
+  background: var(--frame);
 }
+:root[data-glass="desktop"] { background: transparent; }
 body { margin: 0; }
+
+/* The glass frame (phase 3.5, decision D2): the same drawing, opaque over the frame's color or
+   translucent over the blurred desktop. */
+.frame {
+  display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; padding: 0 8px 8px;
+  border: 1px solid var(--frame-edge); box-shadow: inset 0 0 0 1px var(--frame-shine);
+  --glass: var(--frame);
+  background:
+    linear-gradient(115deg, var(--frame-shine), transparent 28%, transparent 40%, var(--frame-shine) 47%, transparent 58%),
+    var(--glass);
+}
+:root[data-glass="desktop"] .frame { --glass: color-mix(in srgb, var(--frame) 45%, transparent); }
+:root[data-focused="false"] .title-bar { opacity: 0.65; }
+.title-bar { flex: none; display: flex; align-items: center; height: 2rem; padding-left: 0.4rem; user-select: none; cursor: default; }
+.title-name, .app > header .who { text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
+.title-name { flex: 1; font-size: 0.85rem; font-weight: 600; line-height: 2rem; }
+.window-buttons { align-self: flex-start; display: flex; border: 1px solid var(--frame-edge); border-top: none; border-radius: 0 0 6px 6px; overflow: hidden; }
+.window-button, .window-button.close { display: grid; place-items: center; width: 2.1rem; height: 1.35rem; padding: 0; border: none; border-radius: 0; background: linear-gradient(var(--frame-shine), transparent 50%, var(--frame-shine)); }
+.window-button.close { width: 3rem; background: linear-gradient(var(--frame-shine), transparent 50%), var(--close-button); }
+.window-button:hover:not(:disabled) { background: var(--frame-shine); }
+.window-button.close:hover:not(:disabled) { background: linear-gradient(var(--frame-shine), var(--frame-shine)), var(--close-button); }
 a { color: var(--link); }
 button { font: inherit; color: inherit; padding: 0.35rem 0.8rem; border-radius: 6px; border: 1px solid var(--border-strong); background: var(--bg-input); cursor: pointer; }
 button:hover:not(:disabled) { background: var(--bg-hover); }
@@ -18,12 +41,12 @@ button.primary:active:not(:disabled) { background: var(--accent-pressed); }
 button.link { border: none; background: none; color: var(--link); text-decoration: underline; padding: 0; }
 button.link:hover:not(:disabled) { background: none; }
 input, textarea { font: inherit; color: inherit; background: var(--bg-input); padding: 0.4rem; border: 1px solid var(--border-strong); border-radius: 6px; }
-.login-page { display: flex; flex-direction: column; align-items: center; gap: 1rem; padding-top: 3rem; }
+.login-page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 1rem; padding-top: 3rem; }
 .login { display: flex; flex-direction: column; gap: 0.8rem; width: min(26rem, 90vw); background: var(--bg-surface); padding: 1.5rem; border-radius: 10px; }
 .login label { display: flex; flex-direction: column; gap: 0.25rem; }
 .login h1 { margin: 0; color: var(--accent); }
 .notice { overflow-wrap: anywhere; background: var(--warning-bg); border: 1px solid var(--warning-border); padding: 0.5rem; border-radius: 6px; margin: 0.5rem 0; }
-.app > header { display: flex; align-items: center; gap: 0.5rem; padding: 0.6rem 1rem; background: var(--bg-surface); border-bottom: 1px solid var(--border); }
+.app > header { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.4rem 0.4rem 0.7rem; }
 .app .notice { margin: 0.5rem 1rem; }
 .who { font-weight: 600; }
 .status { color: var(--warning); }
@@ -40,8 +63,9 @@ input, textarea { font: inherit; color: inherit; background: var(--bg-input); pa
 .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--idle); }
 .member.speaking .dot { background: var(--speaking); box-shadow: 0 0 0 3px var(--speaking-ring); }
 .flag, .you { color: var(--text-muted); font-size: 0.85em; }
-.overlay { position: fixed; inset: 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; }
-.dialog { background: var(--bg-raised); border-radius: 10px; width: min(30rem, 90vw); max-height: 88vh; display: flex; flex-direction: column; overflow: hidden; }
+/* The title bar stays free: the window can still be moved and closed. */
+.overlay { position: fixed; inset: 2rem 0 0; background: var(--overlay); display: flex; align-items: center; justify-content: center; }
+.dialog { background: var(--bg-raised); border-radius: 10px; width: min(30rem, 90vw); max-height: calc(100vh - 4rem); display: flex; flex-direction: column; overflow: hidden; }
 .dialog-header { display: flex; align-items: center; gap: 1rem; padding: 0.8rem 1rem 0.8rem 1.5rem; border-bottom: 1px solid var(--border); }
 .dialog-header h2 { margin: 0; flex: 1; font-size: 1.25rem; }
 .dialog-close { border: none; background: none; line-height: 1; padding: 0.5rem 0.6rem; }
@@ -84,8 +108,8 @@ select { max-width: 100%; min-width: 0; font: inherit; padding: 0.3rem; border-r
 .preview .badge { color: var(--chat-unread); font-weight: 600; font-size: 0.85em; }
 
 /* Chat (T3.9). Colors come from the theme's `chat` group. */
-.app { display: flex; flex-direction: column; height: 100vh; }
-.workspace { flex: 1; display: flex; min-height: 0; }
+.app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.workspace { flex: 1; display: flex; min-height: 0; background: var(--bg-app); border: 1px solid var(--frame-edge); border-radius: 4px; overflow: hidden; }
 .workspace > .tree { width: 18rem; flex-shrink: 0; overflow-y: auto; margin: 0; padding: 0.5rem 0.5rem 0.5rem 1rem; border-right: 1px solid var(--border); }
 .channel.open { background: var(--bg-hover); border-radius: 6px; }
 .unread { margin-left: 0.4rem; font-size: 0.75em; font-weight: 700; color: var(--chat-unread); }

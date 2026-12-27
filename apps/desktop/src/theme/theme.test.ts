@@ -13,7 +13,7 @@ import {
   withoutColor,
   type ThemeFile,
 } from "./model";
-import { BASE_NAMES, COLOR_NAMES } from "./variables";
+import { BASE_NAMES, COLOR_NAMES, COLORS } from "./variables";
 
 const valid = (): ThemeFile => ({
   format: "vocal-theme",
@@ -86,6 +86,20 @@ describe("export and import", () => {
     const parsed = JSON.parse(text) as ThemeFile;
     expect(Object.keys(parsed)).toEqual(["format", "version", "name", "base", "colors"]);
     expect(Object.keys(parsed.colors).sort()).toEqual([...COLOR_NAMES].sort());
+  });
+
+  it("a theme file from before the glass colors still imports", () => {
+    const glass = new Set(COLORS.filter((v) => v.group === "glass").map((v) => v.name));
+    const file = JSON.parse(exportTheme(valid())) as ThemeFile;
+    file.colors = Object.fromEntries(
+      Object.entries(file.colors).filter(([name]) => !glass.has(name as never)),
+    );
+    expect(Object.keys(file.colors)).toHaveLength(39);
+    const back = parseTheme(JSON.stringify(file));
+    expect(back.ok).toBe(true);
+    if (back.ok) {
+      expect(resolvePalette(back.theme).frame).toBe(resolvePalette(DEFAULT_THEME).frame);
+    }
   });
 
   it("a missing color takes the base theme's value", () => {

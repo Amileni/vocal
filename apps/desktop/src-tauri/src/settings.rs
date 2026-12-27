@@ -192,6 +192,9 @@ pub struct Settings {
     pub play_gifs: Option<PlayGifs>,
     /// Pace of every upload, in MiB/s; 0 = no limit (decision D9).
     pub max_upload_mib_per_s: u64,
+    /// The desktop shows through the window's frame, where Windows can blur it
+    /// ([`crate::glass`]).
+    pub glass_transparency: bool,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -221,6 +224,7 @@ impl Default for Settings {
             notification_text: false,
             play_gifs: None,
             max_upload_mib_per_s: 1,
+            glass_transparency: true,
             theme: Value::Null,
             unknown: Map::new(),
         }

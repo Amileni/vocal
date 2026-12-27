@@ -38,6 +38,8 @@ zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
+# Already in the tree through Tauri; tells whether the desktop can show through the frame.
+windows-version = "0.1.7"
 
 [dev-dependencies]
 hound.workspace = true
