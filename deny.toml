@@ -17,6 +17,12 @@ ignore = [
     # only MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519, so no secret goes through these
     # curves. Decision of 2026-12-20 (T3.4); drop once openmls moves to elliptic-curve 0.14.
     { id = "RUSTSEC-2026-0387", reason = "NIST and secp256k1 curves only, never used by vocal's ciphersuite" },
+    # zbus 5.19.0 (through tauri-plugin-notification, -opener and -single-instance, which
+    # require zbus 5): the fix exists only in zbus 6.9.0, which notify-rust already uses. Linux
+    # only, where the application is a client of the session bus: a local peer on that bus could
+    # cut its notifications and single-instance check off, never reach voice, chat or keys.
+    # Windows does not use zbus. Decision of 2026-12-27; drop once the Tauri plugins move to zbus 6.
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 has no fix; Linux session bus client only, local denial of service of notifications" },
 ]
 
 [licenses]
