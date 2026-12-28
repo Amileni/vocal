@@ -9,10 +9,13 @@ use std::time::Duration;
 
 use common::*;
 use vocal_protocol::pb::{self, ErrorCode, client_message::Body as C, server_message::Body as S};
+use vocal_protocol::perm::VIEW_CHANNEL;
 use vocal_server::db::Db;
+use vocal_server::perm::{ADMINISTRATOR, EVERYONE};
 use vocal_server::{Config, LoginGate, ServerHandle, ServerOptions, backup};
 
 const OK: S = S::Ok(pb::Ok {});
+const LOBBY: u64 = 1;
 const MAX_AVATAR: usize = 64 * 1024;
 
 fn set(message: Option<&str>, avatar: Option<&[u8]>) -> C {
@@ -55,6 +58,14 @@ async fn profiles(client: &mut Client, user_ids: &[u64]) -> Vec<pb::Profile> {
     match client.request(request).await {
         S::Profiles(p) => p.profiles,
         other => panic!("expected Profiles, got {other:?}"),
+    }
+}
+
+async fn list_members(client: &mut Client, channel_id: u64) -> Result<Vec<pb::Profile>, ErrorCode> {
+    let request = C::ListMembers(pb::ListMembers { channel_id });
+    match client.request(request).await {
+        S::Profiles(p) => Ok(p.profiles),
+        reply => Err(code(reply)),
     }
 }
 
@@ -292,6 +303,7 @@ async fn profiles_need_a_signed_in_session() {
         set(Some("Hi"), None),
         C::GetProfiles(pb::GetProfiles { user_ids: vec![1] }),
         C::GetAvatar(pb::GetAvatar { hash: vec![0; 32] }),
+        C::ListMembers(pb::ListMembers { channel_id: LOBBY }),
     ] {
         let conn = connect(&endpoint, &server).await.unwrap();
         let mut control = Control::open(&conn).await;
@@ -314,6 +326,43 @@ async fn disabled_account_is_not_listed() {
     assert!(profiles(&mut alice, &[bob.user_id]).await.is_empty());
     let reply = get_avatar(&mut alice, hash(&avatar)).await;
     assert_eq!(code(reply), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn members_of_a_channel_are_listed_present_or_not() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    // Never connected.
+    create_user(&server, "bob").await;
+    let carol = Client::login(&endpoint, &server, "carol").await;
+    disable(&server, carol.user_id).await;
+
+    let listed = list_members(&mut alice, LOBBY).await.unwrap();
+    let names: Vec<&str> = listed.iter().map(|p| p.display_name.as_str()).collect();
+    assert_eq!(names, ["alice", "bob"]);
+    assert_eq!(listed[0].user_id, alice.user_id);
+}
+
+#[tokio::test]
+async fn members_who_cannot_see_the_channel_are_not_listed() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    create_user(&server, "bob").await;
+    let root = create_user(&server, "root").await;
+    add_to_group(&server, root, ADMINISTRATOR).await;
+    set_channel_override(&server, LOBBY, EVERYONE, 0, VIEW_CHANNEL).await;
+    let mut root = Client::login_existing(&endpoint, &server, "root").await;
+    let mut bob = Client::login_existing(&endpoint, &server, "bob").await;
+
+    let listed = list_members(&mut root, LOBBY).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].user_id, root.user_id);
+    // A hidden channel answers like an unknown one.
+    for channel in [LOBBY, 999] {
+        let refused = list_members(&mut bob, channel).await;
+        assert_eq!(refused, Err(ErrorCode::NotFound));
+    }
 }
 
 #[tokio::test]

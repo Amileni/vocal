@@ -120,6 +120,17 @@ impl Client {
         }
     }
 
+    /// The active accounts that may see a channel, connected or not. A server from before this
+    /// request answers `BAD_REQUEST`, which says nothing about its other profile requests.
+    pub async fn channel_members(&self, channel_id: u64) -> Result<Vec<pb::Profile>, ClientError> {
+        let request = Out::ListMembers(pb::ListMembers { channel_id });
+        match self.live()?.request(request).await? {
+            In::Profiles(reply) => Ok(reply.profiles),
+            In::Error(error) => Err(server_error(error)),
+            _ => Err(ClientError::Unexpected("expected Profiles")),
+        }
+    }
+
     /// The picture of this BLAKE3 hash, checked: [`ClientError::BadAvatar`] when the server
     /// gives something else.
     pub async fn avatar(&self, hash: [u8; 32]) -> Result<Vec<u8>, ClientError> {

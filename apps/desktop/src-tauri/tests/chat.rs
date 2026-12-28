@@ -802,6 +802,37 @@ async fn set_picture(app: &App) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn someone_away_can_be_mentioned() {
+    let server = Server::start().await;
+    // Bob has been there, then goes away before Alice comes: they never meet.
+    let mut bob = app(0);
+    sign_in(&mut bob, &server, "bob", PASSWORD).await;
+    bob.core.disconnect().await;
+    let mut alice = app(0);
+    sign_in(&mut alice, &server, "alice", PASSWORD).await;
+    let members = alice.core.channel_members(LOBBY).await.unwrap();
+    let names: Vec<&str> = members.iter().map(|m| m.display_name.as_str()).collect();
+    assert_eq!(names, ["alice", "bob"]);
+    let bob_id = members[1].user_id;
+    alice
+        .core
+        .send_message(SendRequest {
+            mentions: vec![bob_id],
+            ..text(LOBBY, "@bob see you tonight")
+        })
+        .await
+        .unwrap();
+
+    // Bob finds the mention when he is back.
+    bob.core
+        .connect(server.request("bob", PASSWORD))
+        .await
+        .unwrap();
+    unread(&mut bob, 1, 1).await;
+    assert_eq!(bob.user_id, bob_id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn names_of_absent_authors() {
     let server = Server::start().await;
     // Bob has been there, alone, then goes away.

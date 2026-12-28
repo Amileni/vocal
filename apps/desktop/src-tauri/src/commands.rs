@@ -1293,6 +1293,14 @@ impl Core {
         })
     }
 
+    /// Who can be mentioned in a channel: the accounts that may see it, connected or not.
+    pub async fn channel_members(&self, channel_id: u64) -> Result<Vec<ProfileView>, CommandError> {
+        let client = self.client().await?;
+        let found = client.channel_members(channel_id).await?;
+        learn(&client, &self.chat, &found).await;
+        Ok(found.iter().map(ProfileView::from).collect())
+    }
+
     /// Makes a profile picture of a file, to be shown (`avatar/<name>`) and then sent with
     /// [`Core::set_profile`]; returns its name.
     pub fn crop_avatar(&self, bytes: &[u8], crop: Crop) -> Result<String, CommandError> {
@@ -1526,13 +1534,18 @@ async fn look_up(client: &Client, chat: &ChatShared, user_ids: &[u64]) -> Vec<Pr
         }
     };
     chat.profiles.answered(&missing);
-    if chat.learn_profiles(&found)
+    learn(client, chat, &found).await;
+    found.iter().map(ProfileView::from).collect()
+}
+
+/// Learns the profiles the server gave, and keeps the names for the next start.
+async fn learn(client: &Client, chat: &ChatShared, found: &[pb::Profile]) {
+    if chat.learn_profiles(found)
         && let Some(json) = chat.people_json()
         && let Err(error) = client.set_local_value(PEOPLE, Some(json)).await
     {
         info!(%error, "cannot keep the names of people");
     }
-    found.iter().map(ProfileView::from).collect()
 }
 
 /// Looks up the authors of new messages who are not connected, outside the event task: the

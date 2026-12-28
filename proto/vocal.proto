@@ -20,6 +20,7 @@ message ClientMessage {
     SetProfile set_profile = 25;        // 25-27: phase 3.5
     GetProfiles get_profiles = 26;
     GetAvatar get_avatar = 27;
+    ListMembers list_members = 28;      // who can be mentioned in a channel
     SendMessage send_message = 30;      // phase 3
     EditMessage edit_message = 31;
     DeleteMessage delete_message = 32;
@@ -63,7 +64,7 @@ message ServerMessage {
     VoiceState voice_state = 21;        // one member changed
     Pong pong = 23;
     Ok ok = 24;
-    Profiles profiles = 26;             // reply to GetProfiles
+    Profiles profiles = 26;             // reply to GetProfiles and ListMembers
     Avatar avatar = 27;                 // reply to GetAvatar
     MessageEvent message_event = 30;    // phase 3: live event, or the reply to Send/Edit/DeleteMessage
     SyncBatch sync_batch = 33;
@@ -172,6 +173,9 @@ message Profile {
 message Profiles { repeated Profile profiles = 1; }     // unknown and disabled accounts are left out
 message GetAvatar { bytes hash = 1; }                   // NOT_FOUND once no account shows it
 message Avatar { bytes data = 1; }
+// The active accounts that may see a channel, connected or not. NOT_FOUND for a channel the
+// requester cannot see.
+message ListMembers { uint64 channel_id = 1; }
 
 // Invitation into the Member group, valid 7 days, single use.
 message CreateInvite {}
