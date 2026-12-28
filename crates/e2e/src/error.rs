@@ -19,6 +19,8 @@ pub enum E2eError {
     TooLarge,
     #[error("the image is past the decoding limits")]
     ImageTooLarge,
+    #[error("this part is outside the picture")]
+    BadCrop,
     #[error("the operating system's random generator failed")]
     Random,
     #[error("key derivation failed")]

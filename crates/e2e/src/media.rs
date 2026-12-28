@@ -25,6 +25,14 @@ pub const THUMBNAIL_SIDE: u32 = 800;
 pub const SMALL_THUMBNAIL_SIDE: u32 = 400;
 /// A thumbnail heavier than this is made again at [`SMALL_THUMBNAIL_SIDE`].
 pub const MAX_THUMBNAIL_BYTES: usize = 300 * 1024;
+/// Side of a profile picture.
+pub const AVATAR_SIDE: u32 = 256;
+/// Heaviest profile picture the server takes.
+pub const MAX_AVATAR_BYTES: usize = 64 * 1024;
+/// What shows through the transparent parts of a profile picture: a light grey.
+pub const AVATAR_BACKGROUND: [u8; 3] = [0xEE, 0xF1, 0xF5];
+/// JPEG quality of a profile picture, lowered until the picture is light enough.
+const AVATAR_QUALITY: u8 = 85;
 /// The type of bytes that are not recognised.
 pub const OCTET_STREAM: &str = "application/octet-stream";
 
@@ -235,8 +243,8 @@ fn image_error(error: &image::ImageError) -> E2eError {
     }
 }
 
-/// The WebP thumbnail of an image (the first frame of a GIF), turned upright.
-fn thumbnail(bytes: &[u8]) -> Result<Thumbnail, E2eError> {
+/// The pixels of an image (the first frame of a GIF), turned upright.
+fn upright(bytes: &[u8]) -> Result<DynamicImage, E2eError> {
     let mut decoder = reader(bytes)?
         .into_decoder()
         .map_err(|error| image_error(&error))?;
@@ -247,6 +255,74 @@ fn thumbnail(bytes: &[u8]) -> Result<Thumbnail, E2eError> {
     let orientation = decoder.orientation().map_err(|error| image_error(&error))?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(|error| image_error(&error))?;
     image.apply_orientation(orientation);
+    Ok(image)
+}
+
+/// The square of a picture kept for a profile, in pixels of the picture as it is shown
+/// (turned upright).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Crop {
+    pub x: u32,
+    pub y: u32,
+    pub side: u32,
+}
+
+/// Makes a profile picture: a JPEG of [`AVATAR_SIDE`] pixels and [`MAX_AVATAR_BYTES`] at most,
+/// without metadata.
+pub fn prepare_avatar(bytes: &[u8], crop: Crop) -> Result<Vec<u8>, E2eError> {
+    let image = upright(bytes)?;
+    let inside = |start: u32, length: u32| {
+        start
+            .checked_add(crop.side)
+            .is_some_and(|end| end <= length)
+    };
+    if crop.side == 0 || !inside(crop.x, image.width()) || !inside(crop.y, image.height()) {
+        return Err(E2eError::BadCrop);
+    }
+    let square = image.crop_imm(crop.x, crop.y, crop.side, crop.side);
+    // Before the resize: it would mix the colors hidden under transparent pixels.
+    let square = DynamicImage::ImageRgb8(over_background(&square.to_rgba8()));
+    let square = square
+        .resize_exact(AVATAR_SIDE, AVATAR_SIDE, FilterType::Triangle)
+        .to_rgb8();
+    let mut quality = AVATAR_QUALITY;
+    loop {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
+            .encode_image(&square)
+            .map_err(|_| E2eError::Malformed)?;
+        if jpeg.len() <= MAX_AVATAR_BYTES {
+            return Ok(jpeg);
+        }
+        quality = match quality {
+            11.. => quality - 10,
+            _ => return Err(E2eError::TooLarge),
+        };
+    }
+}
+
+fn over_background(image: &image::RgbaImage) -> image::RgbImage {
+    image::RgbImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, alpha] = image.get_pixel(x, y).0;
+        let alpha = u32::from(alpha);
+        let mix = |color: u8, behind: u8| {
+            ((u32::from(color) * alpha + u32::from(behind) * (255 - alpha) + 127) / 255) as u8
+        };
+        let [br, bg, bb] = AVATAR_BACKGROUND;
+        image::Rgb([mix(r, br), mix(g, bg), mix(b, bb)])
+    })
+}
+
+/// Whether received bytes may be shown as a profile picture. Reads the header only.
+pub fn is_valid_avatar(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_AVATAR_BYTES
+        && detect_mime(bytes) == JPEG
+        && dimensions(bytes).is_ok_and(|size| size == (AVATAR_SIDE, AVATAR_SIDE))
+}
+
+/// The WebP thumbnail of an image.
+fn thumbnail(bytes: &[u8]) -> Result<Thumbnail, E2eError> {
+    let image = upright(bytes)?;
     let thumbnail = encode_thumbnail(&image, THUMBNAIL_SIDE)?;
     if thumbnail.webp.len() <= MAX_THUMBNAIL_BYTES {
         return Ok(thumbnail);

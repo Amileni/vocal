@@ -9,6 +9,7 @@ pub mod chat;
 mod commands;
 pub mod glass;
 pub mod links;
+pub mod profiles;
 pub mod ptt;
 pub mod settings;
 mod tokens;
@@ -490,6 +491,36 @@ fn chat_attach(
     core.attach_file(name, bytes.clone())
 }
 
+/// Makes a profile picture of a file: its bytes as the raw request body, the square to keep
+/// in the `x-crop` header (`x,y,side`, in pixels of the upright picture). Returns its name.
+#[tauri::command]
+async fn crop_avatar(
+    core: State<'_, Arc<Core>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, CommandError> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CommandError::Invalid(
+            "expected the picture's bytes".to_owned(),
+        ));
+    };
+    let crop = request
+        .headers()
+        .get("x-crop")
+        .and_then(|v| v.to_str().ok())
+        .and_then(profiles::parse_crop)
+        .ok_or_else(|| CommandError::Invalid("expected the part to keep".to_owned()))?;
+    let bytes = bytes.clone();
+    blocking(core.inner(), move |core| core.crop_avatar(&bytes, crop)).await
+}
+
+#[tauri::command]
+async fn set_profile(
+    core: State<'_, Arc<Core>>,
+    request: profiles::ProfileRequest,
+) -> Result<(), CommandError> {
+    core.set_profile(request).await
+}
+
 #[tauri::command]
 fn chat_discard_attachment(core: State<'_, Arc<Core>>, id: u64) {
     core.discard_attachment(id);
@@ -579,7 +610,7 @@ fn open_link(app: AppHandle, url: String) -> Result<(), CommandError> {
 }
 
 /// Answers a `vocal-media` request: a picture of a message, decrypted in Rust (decision D11),
-/// or the desktop wallpaper.
+/// a profile picture or the desktop wallpaper.
 fn serve_media(
     app: &AppHandle,
     request: &tauri::http::Request<Vec<u8>>,
@@ -619,12 +650,24 @@ fn serve_media(
         });
         return;
     }
-    let Some((message_id, index, kind)) = chat::parse_media_path(request.uri().path()) else {
-        responder.respond(refuse(StatusCode::NOT_FOUND));
-        return;
-    };
     let Some(core) = app.try_state::<Arc<Core>>().map(|c| c.inner().clone()) else {
         responder.respond(refuse(StatusCode::SERVICE_UNAVAILABLE));
+        return;
+    };
+    if let Some(hash) = profiles::parse_avatar_path(&path) {
+        tauri::async_runtime::spawn(async move {
+            responder.respond(match core.avatar(hash).await {
+                Ok(bytes) => answer("image/jpeg", bytes.as_ref().clone()),
+                Err(error) => {
+                    tracing::debug!(%error, "profile picture not served");
+                    refuse(StatusCode::NOT_FOUND)
+                }
+            });
+        });
+        return;
+    }
+    let Some((message_id, index, kind)) = chat::parse_media_path(&path) else {
+        responder.respond(refuse(StatusCode::NOT_FOUND));
         return;
     };
     tauri::async_runtime::spawn(async move {
@@ -765,6 +808,8 @@ pub fn run() -> tauri::Result<()> {
             chat_cancel_send,
             chat_attach,
             chat_discard_attachment,
+            crop_avatar,
+            set_profile,
             chat_edit,
             chat_delete,
             chat_mark_read,

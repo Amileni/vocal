@@ -8,7 +8,7 @@ use std::io::Cursor;
 use image::{ImageEncoder, RgbImage, RgbaImage};
 use img_parts::{Bytes, ImageEXIF, jpeg::Jpeg, png::PngChunk};
 use vocal_e2e::E2eError;
-use vocal_e2e::media::{self, Preview};
+use vocal_e2e::media::{self, Crop, Preview};
 
 // ---------------------------------------------------------------- fixtures
 
@@ -447,4 +447,132 @@ fn broken_images_are_refused_rather_than_sent_with_metadata() {
         media::prepare(truncated),
         Err(E2eError::Malformed)
     ));
+}
+
+// ---------------------------------------------------------------- profile pictures (T3.5.2)
+
+const AVATAR: u32 = media::AVATAR_SIDE;
+
+fn crop(x: u32, y: u32, side: u32) -> Crop {
+    Crop { x, y, side }
+}
+
+/// The pixel in the middle of a picture.
+fn middle(bytes: &[u8]) -> [u8; 3] {
+    let image = decode(bytes).to_rgb8();
+    image.get_pixel(image.width() / 2, image.height() / 2).0
+}
+
+fn close(pixel: [u8; 3], expected: [u8; 3]) -> bool {
+    pixel
+        .iter()
+        .zip(expected)
+        .all(|(&a, b)| a.abs_diff(b) <= 12)
+}
+
+/// Four quarters: red, green, blue and white, from the top left to the bottom right.
+fn quarters(side: u32) -> RgbImage {
+    RgbImage::from_fn(side, side, |x, y| {
+        image::Rgb(match (x < side / 2, y < side / 2) {
+            (true, true) => [255, 0, 0],
+            (false, true) => [0, 255, 0],
+            (true, false) => [0, 0, 255],
+            (false, false) => [255, 255, 255],
+        })
+    })
+}
+
+#[test]
+fn avatar_is_cropped_resized_and_clean() {
+    // The second quarter of a photo that says where it was taken.
+    let mut photo = Jpeg::from_bytes(Bytes::from(jpeg(&quarters(600)))).unwrap();
+    photo.set_exif(Some(Bytes::from(exif_with_gps(1))));
+    let photo = photo.encoder().bytes().to_vec();
+    let avatar = media::prepare_avatar(&photo, crop(320, 20, 260)).unwrap();
+    assert_eq!(media::detect_mime(&avatar), "image/jpeg");
+    let image = decode(&avatar);
+    assert_eq!((image.width(), image.height()), (AVATAR, AVATAR));
+    assert!(close(middle(&avatar), [0, 255, 0]));
+    assert!(!contains(&avatar, b"GPS-SECRET"));
+    assert!(!contains(&avatar, b"Exif"));
+    assert!(media::is_valid_avatar(&avatar));
+
+    // What is transparent shows a light grey.
+    let clear = png_rgba(&RgbaImage::from_pixel(
+        300,
+        300,
+        image::Rgba([255, 0, 0, 0]),
+    ));
+    let avatar = media::prepare_avatar(&clear, crop(0, 0, 300)).unwrap();
+    assert!(close(middle(&avatar), media::AVATAR_BACKGROUND));
+
+    // Noise does not compress: the quality goes down until it fits.
+    let avatar = media::prepare_avatar(&png_rgba(&noise(256, 256)), crop(0, 0, 256)).unwrap();
+    assert!(avatar.len() <= media::MAX_AVATAR_BYTES, "{}", avatar.len());
+    assert!(media::is_valid_avatar(&avatar));
+
+    // A small picture is enlarged.
+    let avatar = media::prepare_avatar(&png_rgb(&gradient(40, 30)), crop(0, 0, 30)).unwrap();
+    assert!(media::is_valid_avatar(&avatar));
+}
+
+#[test]
+fn crop_follows_the_orientation() {
+    // Orientation 6: the file is shown turned a quarter clockwise, so its bottom left corner
+    // (blue) is at the top left of what the person sees, and its top left (red) at the top
+    // right.
+    let mut photo = Jpeg::from_bytes(Bytes::from(jpeg(&quarters(400)))).unwrap();
+    photo.set_exif(Some(Bytes::from(exif_with_gps(6))));
+    let photo = photo.encoder().bytes().to_vec();
+    let top_left = media::prepare_avatar(&photo, crop(10, 10, 180)).unwrap();
+    assert!(close(middle(&top_left), [0, 0, 255]));
+    let top_right = media::prepare_avatar(&photo, crop(210, 10, 180)).unwrap();
+    assert!(close(middle(&top_right), [255, 0, 0]));
+}
+
+#[test]
+fn crop_outside_the_picture_is_refused() {
+    let picture = png_rgb(&gradient(300, 200));
+    for outside in [
+        crop(0, 0, 0),
+        crop(0, 0, 201),
+        crop(101, 0, 200),
+        crop(300, 0, 1),
+        crop(u32::MAX, 0, 2),
+        crop(0, 1, u32::MAX),
+    ] {
+        assert!(
+            matches!(
+                media::prepare_avatar(&picture, outside),
+                Err(E2eError::BadCrop)
+            ),
+            "{outside:?}"
+        );
+    }
+    media::prepare_avatar(&picture, crop(100, 0, 200)).unwrap();
+    // Not a picture.
+    assert!(matches!(
+        media::prepare_avatar(b"<svg xmlns='http://www.w3.org/2000/svg'/>", crop(0, 0, 1)),
+        Err(E2eError::Malformed)
+    ));
+}
+
+#[test]
+fn avatar_size_is_read_from_the_header() {
+    let right = jpeg(&gradient(AVATAR, AVATAR));
+    assert!(media::is_valid_avatar(&right));
+    assert!(!media::is_valid_avatar(&jpeg(&gradient(AVATAR, 255))));
+    assert!(!media::is_valid_avatar(&jpeg(&gradient(512, 512))));
+    // Another type.
+    assert!(!media::is_valid_avatar(&png_rgb(&gradient(AVATAR, AVATAR))));
+    assert!(!media::is_valid_avatar(b""));
+    // Padded after the end of the picture.
+    let mut heavy = right.clone();
+    heavy.resize(media::MAX_AVATAR_BYTES + 1, 0);
+    assert!(!media::is_valid_avatar(&heavy));
+    // A header that claims 60000 × 60000: refused without its pixels.
+    let mut huge = right;
+    let frame = huge.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    huge[frame + 5..frame + 9].copy_from_slice(&[0xEA, 0x60, 0xEA, 0x60]);
+    assert!(!media::is_valid_avatar(&huge));
 }

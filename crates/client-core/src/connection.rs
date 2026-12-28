@@ -24,6 +24,7 @@ use vocal_protocol::{
 
 use crate::chat::{Chat, ChatOptions, Inbox, Push};
 use crate::identity::LoginPassword;
+use crate::profiles::ProfileSupport;
 use crate::trust::Verifier;
 use crate::{ClientError, ClientEvent, ServerTrust};
 
@@ -481,6 +482,7 @@ pub(crate) struct Session {
     send: tokio::sync::Mutex<SendStream>,
     pending: Pending,
     next_request_id: AtomicU64,
+    pub(crate) profile_support: ProfileSupport,
     tasks: [JoinHandle<()>; 2],
 }
 
@@ -522,6 +524,7 @@ impl Session {
             pending,
             // 1 and 2 were used by the handshake.
             next_request_id: AtomicU64::new(3),
+            profile_support: ProfileSupport::default(),
             tasks,
         })
     }

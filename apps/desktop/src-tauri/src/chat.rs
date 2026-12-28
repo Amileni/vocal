@@ -17,6 +17,7 @@ use vocal_protocol::pb;
 
 use crate::background::{Attention, Focus, NotificationRequest, NotifyPrefs};
 use crate::commands::CommandError;
+use crate::profiles::{ProfileView, Profiles};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -113,6 +114,8 @@ pub struct HistoryPage {
     /// Oldest first.
     pub items: Vec<MessageView>,
     pub has_more: bool,
+    /// The authors, as far as the server tells: also those who are away.
+    pub profiles: Vec<ProfileView>,
 }
 
 /// A message to send. Attachments are ids from [`crate::Core::attach_file`], used once.
@@ -179,8 +182,8 @@ pub struct ChatSummary {
 /// Shows a Windows notification.
 pub type Notifier = Arc<dyn Fn(NotificationRequest) + Send + Sync>;
 
-/// What is known of a person: names are only learned from connected members, so they are
-/// kept in the local store for authors who are offline.
+/// What is known of a person, kept in the local store for authors who are away: badges are
+/// only learned from connected members, and a server from before profiles only names those.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Person {
     pub name: String,
@@ -247,6 +250,7 @@ pub struct ChatShared {
     attachments: Mutex<HashMap<u64, Vec<pb::ContentAttachment>>>,
     last_seq: Mutex<HashMap<u64, u64>>,
     people: Mutex<HashMap<u64, Person>>,
+    pub(crate) profiles: Profiles,
     focus: Mutex<Focus>,
     prefs: Mutex<NotifyPrefs>,
     notifier: Mutex<Option<Notifier>>,
@@ -266,6 +270,7 @@ impl ChatShared {
         lock(&self.attachments).clear();
         lock(&self.last_seq).clear();
         lock(&self.people).clear();
+        self.profiles.reset();
         *lock(&self.media) = MediaCache::default();
         lock(&self.typing).clear();
     }
@@ -349,6 +354,24 @@ impl ChatShared {
                 people.insert(member.user_id, person);
                 changed = true;
             }
+        }
+        changed
+    }
+
+    /// Learns the names of accounts that are away. Returns whether anything changed.
+    pub(crate) fn learn_profiles(&self, profiles: &[pb::Profile]) -> bool {
+        let mut people = lock(&self.people);
+        let mut changed = false;
+        for profile in profiles {
+            let person = people.entry(profile.user_id).or_default();
+            if person.name != profile.display_name {
+                person.name.clone_from(&profile.display_name);
+                changed = true;
+            }
+        }
+        drop(people);
+        for profile in profiles {
+            self.profiles.learn(profile.into());
         }
         changed
     }

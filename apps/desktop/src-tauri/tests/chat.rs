@@ -8,8 +8,10 @@ use std::time::Duration;
 use image::ImageEncoder;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
+use vocal_client_core::Crop;
 use vocal_desktop::background::NotificationRequest;
 use vocal_desktop::chat::{DraftView, MediaKind, MessageKind, SendRequest};
+use vocal_desktop::profiles::{AvatarChange, ProfileRequest, parse_avatar_path};
 use vocal_desktop::settings::{NotifyOn, Settings};
 use vocal_desktop::{
     AudioDevices, AudioPair, ChatPasswordStatus, ChatPasswordView, ChatStatus, CommandError,
@@ -748,4 +750,125 @@ async fn the_chat_goes_on_when_channels_change() {
         .await
         .unwrap();
     assert_eq!(message(&mut bob, id, false).await.text, "still here");
+}
+
+/// A picture of the user's own, prepared as the profile window does it.
+async fn set_picture(app: &App) -> String {
+    let avatar = app
+        .core
+        .crop_avatar(
+            &photo(),
+            Crop {
+                x: 4,
+                y: 0,
+                side: 32,
+            },
+        )
+        .unwrap();
+    app.core
+        .set_profile(ProfileRequest {
+            personal_message: Some("Coffee ready".to_owned()),
+            avatar: Some(AvatarChange::Picture {
+                avatar: avatar.clone(),
+            }),
+        })
+        .await
+        .unwrap();
+    avatar
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_of_absent_authors() {
+    let server = Server::start().await;
+    // Bob has been there, alone, then goes away.
+    let mut bob = app(0);
+    sign_in(&mut bob, &server, "bob", PASSWORD).await;
+    bob.core.disconnect().await;
+
+    // Meanwhile Alice writes and leaves: they never meet.
+    let mut alice = app(0);
+    sign_in(&mut alice, &server, "alice", PASSWORD).await;
+    let avatar = set_picture(&alice).await;
+    let id = alice
+        .core
+        .send_message(text(LOBBY, "anyone?"))
+        .await
+        .unwrap();
+    alice.core.disconnect().await;
+
+    bob.core
+        .connect(server.request("bob", PASSWORD))
+        .await
+        .unwrap();
+    // The message arrives while catching up, then who wrote it.
+    let event = wait(&mut bob, |e| matches!(e, UiEvent::Profiles { .. })).await;
+    let UiEvent::Profiles { profiles } = event else {
+        unreachable!()
+    };
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].user_id, alice.user_id);
+    assert_eq!(profiles[0].display_name, "alice");
+    assert_eq!(profiles[0].personal_message, "Coffee ready");
+    assert_eq!(profiles[0].avatar, avatar);
+
+    let page = bob.core.history(LOBBY, 0).await.unwrap();
+    let shown = page.items.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(shown.author_name, "alice");
+    assert_eq!(page.profiles, profiles);
+    let path = format!("/avatar/{avatar}");
+    let picture = bob
+        .core
+        .avatar(parse_avatar_path(&path).unwrap())
+        .await
+        .unwrap();
+    assert!(picture.starts_with(&[0xFF, 0xD8, 0xFF]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_reaches_the_others_and_history_names_its_authors() {
+    let (server, mut alice, mut bob) = two().await;
+    let avatar = set_picture(&alice).await;
+    let event = wait(
+        &mut bob,
+        |e| matches!(e, UiEvent::Member { member } if !member.avatar.is_empty()),
+    )
+    .await;
+    let UiEvent::Member { member } = event else {
+        unreachable!()
+    };
+    assert_eq!(member.avatar, avatar);
+    assert_eq!(member.personal_message, "Coffee ready");
+
+    let id = alice.core.send_message(text(LOBBY, "hello")).await.unwrap();
+    message(&mut bob, id, false).await;
+    let page = bob.core.history(LOBBY, 0).await.unwrap();
+    assert!(
+        page.profiles
+            .iter()
+            .any(|p| p.user_id == alice.user_id && p.avatar == avatar)
+    );
+
+    // A refused message says why; the picture goes away on its own.
+    let refused = alice
+        .core
+        .set_profile(ProfileRequest {
+            personal_message: Some("two\nlines".to_owned()),
+            avatar: None,
+        })
+        .await;
+    assert!(matches!(refused, Err(CommandError::Invalid(_))));
+    alice
+        .core
+        .set_profile(ProfileRequest {
+            personal_message: None,
+            avatar: Some(AvatarChange::Remove),
+        })
+        .await
+        .unwrap();
+    wait(&mut alice, |e| {
+        matches!(e, UiEvent::Member { member }
+            if member.avatar.is_empty() && member.personal_message == "Coffee ready")
+    })
+    .await;
+    drop(server);
 }
