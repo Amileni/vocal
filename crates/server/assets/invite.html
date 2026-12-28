@@ -6,22 +6,126 @@
 <meta name="referrer" content="no-referrer">
 <title>{{title}} · vocal</title>
 <style>
-:root { color-scheme: light dark; --accent: #4f46e5; }
-body { font-family: system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
-h1 { font-size: 1.5rem; }
-label { display: block; margin-top: 1rem; font-weight: 600; }
-input { width: 100%; box-sizing: border-box; padding: 0.5rem; font-size: 1rem; margin-top: 0.25rem; }
-button, .button { display: inline-block; margin-top: 1.5rem; padding: 0.6rem 1.2rem; font-size: 1rem; border: 0; border-radius: 0.4rem; background: var(--accent); color: #fff; text-decoration: none; cursor: pointer; }
-code { font-size: 1.05rem; word-break: break-all; }
-.hint { font-size: 0.9rem; opacity: 0.8; }
-.error { border-left: 4px solid #dc2626; padding-left: 0.75rem; }
-footer { margin-top: 3rem; font-size: 0.85rem; opacity: 0.7; }
+:root {
+  color-scheme: light dark;
+  --text: #16323f; --dim: #4d6a79; --link: #0b67a3; --on-link: #fff; --heading: #16516f; --bad: #b3261e;
+  --panel: #fff; --field: #fff; --field-edge: #6f9fb5; --line: #c3dfeb;
+  --bar: linear-gradient(#fff, #dff1f9); --foot: linear-gradient(#eef8fc, #d3eaf4);
+  --glass: linear-gradient(115deg, #ffffff85, #c9ecfa70 30%, #ffffff95 45%, #bfe4f570 60%);
+  --glass-edge: #0d3f5caa; --glass-light: #ffffffc0; --title-glow: 0 0 8px #fff, 0 0 8px #fff;
+  --number: #cfdbe6; --on-number: #40586d; --page-text: #0b2c3b; --sky: #1b6796;
+  --back: radial-gradient(56rem 26rem at 78% 108%, #d8f3a4 0, #7fc97400 70%),
+    radial-gradient(68rem 31rem at 15% 112%, #5fbf8a 0, #3fae9a00 70%),
+    linear-gradient(#17608f, #3985ae 60%, #7cc9e2 85%, #8fd0b4);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #e2f1f7; --dim: #92b1bf; --link: #74cdf5; --on-link: #04212f; --heading: #bfe6f7; --bad: #ffa28b;
+    --panel: #0e1c25; --field: #08141b; --field-edge: #5b8598; --line: #25414f;
+    --bar: linear-gradient(#1c3543, #122530); --foot: linear-gradient(#162c38, #0f212b);
+    --glass: linear-gradient(115deg, #8fd3f038, #0a2a3bb0 30%, #7fc6e440 45%, #08222fb8 60%);
+    --glass-edge: #000c; --glass-light: #bfeaff55; --title-glow: 0 1px 3px #000, 0 0 8px #000;
+    --number: #2c4b5a; --on-number: #c4dde8; --page-text: #e2f1f7; --sky: #04141f;
+    --back: radial-gradient(56rem 26rem at 78% 108%, #356b2a 0, #2c6f5a00 70%),
+      radial-gradient(68rem 31rem at 15% 112%, #14705f 0, #14705f00 70%),
+      radial-gradient(56rem 37rem at 60% -10%, #1f6f96 0, #0c3a5600 70%),
+      linear-gradient(#04141f, #0b3a52 70%, #0f4a4a);
+  }
+}
+* { box-sizing: border-box; margin: 0; }
+body { min-height: 100vh; display: flex; flex-direction: column; padding: 1.5rem 1rem 1rem; color: var(--text);
+  font: 0.9375rem/1.5 "Segoe UI", system-ui, sans-serif; background: var(--back) no-repeat var(--sky); }
+.site { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5.5rem; }
+.brand { width: 24rem; color: #fff; text-shadow: 0 1px 5px #06293f; }
+.brand h1 { font-size: 3.25rem; font-weight: 600; line-height: 1.1; margin-top: 0.75rem; }
+.brand p { font-size: 1.15rem; margin-top: 0.4rem; }
+.logo { display: block; flex: none; }
+.brand .logo { width: 3.4rem; height: 3.4rem; }
+.crew { display: flex; gap: 1rem; margin-top: 2rem; }
+.crew span { position: relative; width: 5.25rem; height: 5.25rem; overflow: hidden; border: 3px solid #cfeaf6; border-radius: 7px;
+  outline: 1px solid #2d5f7a90; box-shadow: 0 2px 6px #06293f55; }
+.crew span::after { content: ""; position: absolute; inset: 0 0 52%; background: linear-gradient(#ffffff9a, #ffffff18); border-radius: 4px 4px 50% 50% / 4px 4px 14% 14%; }
+.crew svg { display: block; width: 100%; height: 100%; }
+.crew .speaking { border-color: #a5e04c; outline-color: #3f7d10; box-shadow: 0 0 14px 3px #9be33a; }
+.defs { position: absolute; }
+.panel { width: 31rem; max-width: 100%; padding: 0 8px 8px; border: 1px solid var(--glass-edge); border-radius: 9px;
+  background: var(--glass); box-shadow: inset 0 0 0 1px var(--glass-light), 0 14px 40px #06293f80; }
+.title { display: flex; align-items: center; gap: 0.5rem; padding: 0.45rem 0.25rem; font-weight: 600; text-shadow: var(--title-glow); }
+.title .logo { width: 1.15rem; height: 1.15rem; }
+.steps { display: flex; flex-wrap: wrap; gap: 0.4rem 1.4rem; margin: 0; padding: 0.8rem 1.4rem; list-style: none; color: var(--dim);
+  background: var(--bar); border-bottom: 1px solid var(--line); }
+.steps li { display: flex; align-items: center; gap: 0.45rem; }
+i { display: inline-grid; place-items: center; flex: none; width: 1.35rem; height: 1.35rem; border-radius: 50%;
+  font: 600 0.75rem/1 "Segoe UI", system-ui, sans-serif; background: var(--number); color: var(--on-number); }
+.steps [aria-current], h3 { color: var(--text); font-weight: 700; }
+.steps [aria-current] i, h3 i { background: var(--link); color: var(--on-link); }
+.content { padding: 1.25rem 1.4rem 1.5rem; background: var(--panel); }
+h2 { margin-bottom: 0.5rem; font-size: 1.3rem; font-weight: 600; line-height: 1.35; color: var(--heading); }
+section { margin-top: 1.2rem; }
+h3 { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.3rem; font-size: 1rem; }
+label { display: block; margin: 1.1rem 0 0.3rem; font-weight: 700; }
+input { display: block; width: 100%; padding: 0.55rem 0.65rem; font: inherit; font-size: 1rem; color: inherit; background: var(--field);
+  border: 1px solid var(--field-edge); border-radius: 3px; box-shadow: inset 0 1px 3px #0d3f5c30; }
+input[aria-invalid] { border-color: var(--bad); box-shadow: 0 0 6px var(--bad); }
+.hint, .error { margin-top: 0.3rem; font-size: 0.85rem; }
+.hint { color: var(--dim); }
+.error { color: var(--bad); }
+.actions { padding: 0.8rem 1.4rem; text-align: right; background: var(--foot); border-top: 1px solid var(--line); }
+button, .button { display: inline-block; padding: 0.45rem 1.4rem; font: inherit; font-weight: 600; color: #fff; text-decoration: none; cursor: pointer;
+  text-shadow: 0 1px 1px #04304d; border: 1px solid #1d5c80; border-radius: 4px; box-shadow: inset 0 0 0 1px #ffffff70;
+  background: linear-gradient(#3f80a5, #2a76a1 50%, #125e8d 50%, #1f77a6); }
+.button { margin-top: 0.6rem; }
+button:hover, .button:hover { filter: brightness(1.1); }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.manual { padding: 0.9rem 1.4rem 1rem; font-size: 0.85rem; background: var(--foot); border-top: 1px solid var(--line); }
+dt { margin-top: 0.5rem; font-weight: 600; }
+dd { margin: 0; }
+code { font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+footer { margin-top: 1.5rem; font-size: 0.8rem; text-align: center; color: var(--page-text); }
+footer a { color: inherit; }
+@media (max-width: 62rem) {
+  body { padding-top: 1rem; }
+  .site { flex-direction: column; justify-content: flex-start; gap: 1.25rem; }
+  .brand { display: grid; grid-template-columns: auto 1fr; gap: 0 0.8rem; align-items: center; width: 31rem; max-width: 100%; }
+  .brand .logo { grid-row: span 2; }
+  .brand h1 { margin: 0; font-size: 1.8rem; }
+  .brand p { margin: 0; font-size: 1rem; line-height: 1.3; }
+  .crew { display: none; }
+}
+@media (max-width: 26rem) {
+  body { padding-inline: 0.5rem; }
+  .panel { padding: 0 4px 4px; }
+  .steps, .content, .actions, .manual { padding-inline: 0.9rem; }
+  .steps { gap: 0.4rem 0.9rem; font-size: 0.85rem; }
+  button { width: 100%; }
+}
 </style>
 </head>
 <body>
-<main>
+<svg class="defs" width="0" height="0" aria-hidden="true"><defs>
+<linearGradient id="v" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#3F8CFF"/><stop offset="1" stop-color="#3B2DB8"/></linearGradient>
+<linearGradient id="dusk" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#2b3f8c"/><stop offset=".6" stop-color="#d77a9b"/><stop offset="1" stop-color="#ffc37a"/></linearGradient>
+<linearGradient id="mint" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#c9f2df"/><stop offset="1" stop-color="#6cc7a4"/></linearGradient>
+<linearGradient id="sun" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffe9a8"/><stop offset="1" stop-color="#ffb13d"/></linearGradient>
+<symbol id="logo" viewBox="0 0 1024 1024"><rect x="32" y="32" width="960" height="960" rx="220" fill="url(#v)"/><path d="M232 300 392 724 552 300" fill="none" stroke="#fff" stroke-width="112" stroke-linecap="round" stroke-linejoin="round"/><g fill="none" stroke="#fff" stroke-width="64" stroke-linecap="round"><path d="M640 400a150 150 0 0 1 0 224"/><path d="M744 312a270 270 0 0 1 0 400" opacity=".75"/></g></symbol>
+</defs></svg>
+<div class="site">
+<header class="brand">
+<svg class="logo" aria-hidden="true"><use href="#logo"/></svg>
+<h1>vocal</h1>
+<p>Talk with your friends, on their own server.</p>
+<div class="crew" aria-hidden="true">
+<span class="speaking"><svg viewBox="0 0 96 96"><rect width="96" height="96" fill="url(#mint)"/><path d="M40 78V30a9 9 0 0 1 18 0v48z" fill="#2f8f5b"/><path d="M42 58H30a7 7 0 0 1-7-7V41" fill="none" stroke="#2f8f5b" stroke-width="10" stroke-linecap="round"/><path d="M56 50h9a7 7 0 0 0 7-7v-6" fill="none" stroke="#2f8f5b" stroke-width="10" stroke-linecap="round"/><path d="M49 28v44" stroke="#8fdcae" stroke-width="2.5" stroke-dasharray="4 6"/><path d="M28 74h42l-5 22H33z" fill="#d9683c"/><path d="M25 70h48v9H25z" fill="#ef8656"/></svg></span>
+<span><svg viewBox="0 0 96 96"><rect width="96" height="96" fill="url(#sun)"/><rect x="13" y="25" width="70" height="46" rx="6" fill="#56408f"/><rect x="21" y="32" width="54" height="22" rx="3" fill="#fff5dd"/><circle cx="36" cy="43" r="7" fill="#56408f"/><circle cx="60" cy="43" r="7" fill="#56408f"/><circle cx="36" cy="43" r="2.6" fill="#fff"/><circle cx="60" cy="43" r="2.6" fill="#fff"/><path d="M28 71l5-10h30l5 10z" fill="#ef6a5a"/></svg></span>
+<span><svg viewBox="0 0 96 96"><rect width="96" height="96" fill="url(#dusk)"/><circle cx="66" cy="30" r="13" fill="#fff3d0"/><path d="M0 66q24-10 48 0t48 0v30H0z" fill="#33438f"/><path d="M0 78q24-8 48 0t48 0v18H0z" fill="#1f2c69"/><path d="M58 50h16M56 58h20" stroke="#fff3d0" stroke-width="3" stroke-linecap="round" opacity=".6"/></svg></span>
+</div>
+</header>
+<main class="panel">
+<div class="title"><svg class="logo" aria-hidden="true"><use href="#logo"/></svg><span>{{title}}</span></div>
+{{steps}}
 {{body}}
 </main>
-<footer>vocal is free software under the AGPL-3.0 license. <a href="/source">Source code of this server</a>.</footer>
+</div>
+<footer>vocal is free software under the AGPL-3.0 license. <a href="/source">Source code of this server</a></footer>
 </body>
 </html>

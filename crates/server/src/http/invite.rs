@@ -32,7 +32,7 @@ pub(super) async fn page(
         .call(move |conn| invites::is_valid(conn, &hash, now_ms()))
         .await
     {
-        Ok(true) => Html(page::invite_form(&invites::token_hex(&token))).into_response(),
+        Ok(true) => Html(page::invite_form(&invites::token_hex(&token), "", None)).into_response(),
         Ok(false) => invalid_page(),
         Err(error) => {
             warn!(%error, "database error on the invitation page");
@@ -82,8 +82,56 @@ struct ErrorBody {
 
 /// The outcome of a redemption, before it is written as JSON or HTML.
 enum Outcome {
-    Created { user_id: u64, username: String },
+    Created {
+        user_id: u64,
+        username: String,
+    },
     Refused(StatusCode, String),
+    /// The username or the password: the page gives the form back.
+    Field(StatusCode, FieldError),
+}
+
+/// Why a field was refused.
+enum FieldError {
+    Policy(AuthError),
+    PasswordTooShort,
+    UsernameTaken,
+}
+
+const USERNAME_TAKEN: &str = "This username is already taken. Choose another one.";
+
+impl FieldError {
+    /// For JSON clients.
+    fn message(&self) -> String {
+        match self {
+            FieldError::Policy(error) => policy_message(error),
+            FieldError::PasswordTooShort => policy_message(&AuthError::InvalidPassword),
+            FieldError::UsernameTaken => USERNAME_TAKEN.to_owned(),
+        }
+    }
+
+    /// For the page, under the field.
+    fn on_page(&self) -> page::Refusal {
+        let (field, message) = match self {
+            FieldError::PasswordTooShort => (
+                page::Field::Password,
+                format!(
+                    "Too short: use at least {} characters.",
+                    PasswordPolicy::PASSWORD_MIN
+                ),
+            ),
+            FieldError::Policy(AuthError::InvalidPassword) => (
+                page::Field::Password,
+                format!(
+                    "Too long: use at most {} characters.",
+                    PasswordPolicy::PASSWORD_MAX
+                ),
+            ),
+            FieldError::Policy(_) => (page::Field::Username, page::username_rule()),
+            FieldError::UsernameTaken => (page::Field::Username, USERNAME_TAKEN.to_owned()),
+        };
+        page::Refusal { field, message }
+    }
 }
 
 /// Creates the account of an invitation. JSON in, JSON out; a form in, a page out.
@@ -110,6 +158,8 @@ pub(super) async fn redeem(
             .ok()
     };
 
+    // What the form gives back after an error; never the password.
+    let mut submitted = None;
     let outcome = if !state
         .redeem_limiter()
         .try_begin(ip, "", std::time::Instant::now())
@@ -120,7 +170,12 @@ pub(super) async fn redeem(
         )
     } else {
         match parsed {
-            Some(request) => redeem_request(&state, request).await,
+            Some(request) => {
+                if !json {
+                    submitted = Some((request.token.clone(), request.username.clone()));
+                }
+                redeem_request(&state, request).await
+            }
             None => Outcome::Refused(StatusCode::BAD_REQUEST, "Malformed request.".to_owned()),
         }
     };
@@ -139,6 +194,18 @@ pub(super) async fn redeem(
             )),
         )
             .into_response(),
+        (Outcome::Field(status, error), true) => (
+            status,
+            Json(ErrorBody {
+                error: error.message(),
+            }),
+        )
+            .into_response(),
+        (Outcome::Field(status, error), false) => {
+            let (token, username) = submitted.unwrap_or_default();
+            let form = page::invite_form(&token, &username, Some(&error.on_page()));
+            (status, Html(form)).into_response()
+        }
         (Outcome::Refused(status, error), true) => {
             (status, Json(ErrorBody { error })).into_response()
         }
@@ -155,10 +222,17 @@ async fn redeem_request(state: &HttpState, request: RedeemRequest) -> Outcome {
     };
     // Usernames are compared without case; they are stored in lowercase.
     let username = request.username.to_ascii_lowercase();
-    if let Err(error) = PasswordPolicy::check_username(&username)
-        .and_then(|()| PasswordPolicy::check_password(&request.password))
-    {
-        return Outcome::Refused(StatusCode::BAD_REQUEST, policy_message(&error));
+    if let Err(error) = PasswordPolicy::check_username(&username) {
+        return Outcome::Field(StatusCode::BAD_REQUEST, FieldError::Policy(error));
+    }
+    if let Err(error) = PasswordPolicy::check_password(&request.password) {
+        let short = request.password.chars().count() < PasswordPolicy::PASSWORD_MIN;
+        let error = if short {
+            FieldError::PasswordTooShort
+        } else {
+            FieldError::Policy(error)
+        };
+        return Outcome::Field(StatusCode::BAD_REQUEST, error);
     }
     let hash = auth::token_hash(&token);
     // Cheap check first, so an invalid token never costs a password hash.
@@ -207,10 +281,9 @@ async fn redeem_request(state: &HttpState, request: RedeemRequest) -> Outcome {
             Outcome::Created { user_id, username }
         }
         Ok(Err(RedeemError::Invalid)) => invalid(),
-        Ok(Err(RedeemError::UsernameTaken)) => Outcome::Refused(
-            StatusCode::CONFLICT,
-            "This username is already taken. Choose another one.".to_owned(),
-        ),
+        Ok(Err(RedeemError::UsernameTaken)) => {
+            Outcome::Field(StatusCode::CONFLICT, FieldError::UsernameTaken)
+        }
         Ok(Err(RedeemError::Db(error))) | Err(error) => internal(&error),
     }
 }

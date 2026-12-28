@@ -293,6 +293,180 @@ async fn form_redeem_answers_with_a_page() {
     server.shutdown().await;
 }
 
+/// Posts the invitation page's form; the values are already encoded.
+async fn redeem_form(
+    server: &ServerHandle,
+    token: &str,
+    username: &str,
+    password: &str,
+) -> Response {
+    http(
+        server.http_addr(),
+        "POST",
+        "/api/v1/invites/redeem",
+        &[("Content-Type", "application/x-www-form-urlencoded")],
+        &format!("token={token}&username={username}&password={password}"),
+    )
+    .await
+}
+
+/// The `<input>` tag of a field of the page.
+fn input<'a>(page: &'a str, id: &str) -> &'a str {
+    let start = page.find(&format!("<input id=\"{id}\"")).unwrap();
+    let rest = &page[start..];
+    &rest[..=rest.find('>').unwrap()]
+}
+
+/// The field is marked wrong and points to its message, which is the only error of the page.
+fn assert_error_at(page: &str, id: &str, message: &str) {
+    let field = input(page, id);
+    assert!(field.contains("aria-invalid=\"true\""), "{field}");
+    assert!(
+        field.contains(&format!("aria-describedby=\"{id}-error\"")),
+        "{field}"
+    );
+    assert!(
+        page.contains(&format!("id=\"{id}-error\">{message}")),
+        "{page}"
+    );
+    assert_eq!(page.matches("aria-invalid=").count(), 1);
+}
+
+#[tokio::test]
+async fn error_shows_next_to_its_field() {
+    let (_dir, server) = start_server().await;
+    create_user(&server, "alice").await;
+    let token = member_invite(&server).await;
+
+    let short = redeem_form(&server, &token, "dave", "hunter2").await;
+    assert_eq!(short.status, 400);
+    assert_error_at(&short.body, "password", "Too short: use at least 10");
+    assert!(input(&short.body, "username").contains("value=\"dave\""));
+    assert!(!short.body.contains("hunter2"), "the password comes back");
+
+    let long = redeem_form(&server, &token, "dave", &"x".repeat(129)).await;
+    assert_eq!(long.status, 400);
+    assert_error_at(&long.body, "password", "Too long: use at most 128");
+
+    let name = redeem_form(&server, &token, "d", "correct+horse+battery").await;
+    assert_eq!(name.status, 400);
+    assert_error_at(&name.body, "username", "Use 3 to 32");
+    assert!(!name.body.contains("correct"), "the password comes back");
+
+    let taken = redeem_form(&server, &token, "alice", "correct+horse+battery").await;
+    assert_eq!(taken.status, 409);
+    assert_error_at(&taken.body, "username", "This username is already taken");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn invitation_still_works_after_an_error() {
+    let (_dir, server) = start_server().await;
+    let token = member_invite(&server).await;
+    let refused = redeem_form(&server, &token, "dave", "short").await;
+    assert_eq!(refused.status, 400);
+    // The form that came back holds the same invitation.
+    assert!(
+        refused
+            .body
+            .contains(&format!("name=\"token\" value=\"{token}\""))
+    );
+    let created = redeem_form(&server, &token, "dave", "correct+horse+battery").await;
+    assert_eq!(created.status, 201);
+
+    // Used: its own page, without a form.
+    let used = redeem_form(&server, &token, "erin", "correct+horse+battery").await;
+    assert_eq!(used.status, 404);
+    assert!(!used.body.contains("<form"), "{}", used.body);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn submitted_username_is_escaped() {
+    let (_dir, server) = start_server().await;
+    let token = member_invite(&server).await;
+    let page = redeem_form(
+        &server,
+        &token,
+        "%22%3E%3Cscript%3Ealert(1)%3C/script%3E",
+        "correct+horse+battery",
+    )
+    .await;
+    assert_eq!(page.status, 400);
+    assert!(!page.body.contains("<script"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("value=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\""),
+        "{}",
+        page.body
+    );
+    server.shutdown().await;
+}
+
+/// The messages of the JSON interface do not follow the page's.
+#[tokio::test]
+async fn json_errors_are_unchanged() {
+    let (_dir, server) = start_server().await;
+    create_user(&server, "alice").await;
+    let token = member_invite(&server).await;
+    for (name, password, status, error) in [
+        (
+            "a",
+            PASSWORD,
+            400,
+            "Usernames have 3 to 32 characters among a-z, 0-9, '_', '.' and '-'.",
+        ),
+        ("bob", "short", 400, "Passwords have 10 to 128 characters."),
+        (
+            "alice",
+            PASSWORD,
+            409,
+            "This username is already taken. Choose another one.",
+        ),
+    ] {
+        let response = redeem(&server, &token, name, password).await;
+        assert_eq!(response.status, status);
+        assert_eq!(response.body, format!("{{\"error\":\"{error}\"}}"));
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn page_loads_nothing() {
+    let (_dir, server) = start_server().await;
+    let token = member_invite(&server).await;
+    let form = get(&server, &format!("/invite/{token}")).await;
+    let created = redeem_form(&server, &token, "dave", "correct+horse+battery").await;
+    let gone = get(&server, &format!("/invite/{token}")).await;
+    assert_eq!((form.status, created.status, gone.status), (200, 201, 404));
+    for page in [form, created, gone] {
+        let csp = page.header("content-security-policy").unwrap();
+        assert!(csp.starts_with("default-src 'none'; style-src 'sha256-"));
+        for absent in [
+            "<script",
+            "<link",
+            "<img",
+            "<iframe",
+            "<object",
+            "@import",
+            "http://",
+            "https://",
+            // `url(...)` only refers to a gradient of the page.
+            "src=",
+            "url(h",
+            "url(/",
+            "url(\"",
+            "url(d",
+            // The policy refuses inline style attributes.
+            " style=",
+            " onclick=",
+        ] {
+            assert!(!page.body.contains(absent), "{absent} in {}", page.body);
+        }
+    }
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn first_admin_file_created_once() {
     let dir = tempfile::tempdir().unwrap();

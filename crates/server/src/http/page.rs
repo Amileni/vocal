@@ -61,30 +61,103 @@ pub(crate) fn escape(text: &str) -> String {
     out
 }
 
-fn page(title: &str, body: &str) -> String {
+/// Where the visitor stands in the three steps shown at the top.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Account,
+    /// The account exists: download, then open.
+    Application,
+}
+
+fn page(title: &str, step: Option<Step>, body: &str) -> String {
     TEMPLATE
-        .replacen("{{title}}", &escape(title), 1)
+        .replace("{{title}}", &escape(title))
+        .replacen("{{steps}}", &step.map_or_else(String::new, steps), 1)
         .replacen("{{body}}", body, 1)
 }
 
-/// The account form of a valid invitation.
-pub(crate) fn invite_form(token_hex: &str) -> String {
+fn steps(step: Step) -> String {
+    let (account, download) = match step {
+        Step::Account => (r#"<li aria-current="step"><i>1</i>Account</li>"#, "<li>"),
+        Step::Application => (
+            r#"<li class="done"><i>✓</i>Account</li>"#,
+            r#"<li aria-current="step">"#,
+        ),
+    };
+    format!(
+        r#"<ol class="steps">{account}{download}<i>2</i>Download</li><li><i>3</i>Open in vocal</li></ol>"#
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Field {
+    Username,
+    Password,
+}
+
+/// Why a submitted form comes back, shown under the field.
+pub(crate) struct Refusal {
+    pub(crate) field: Field,
+    pub(crate) message: String,
+}
+
+pub(crate) fn username_rule() -> String {
+    format!(
+        "Use {} to {} characters: lowercase letters, digits, \"_\", \".\" and \"-\".",
+        PasswordPolicy::USERNAME_MIN,
+        PasswordPolicy::USERNAME_MAX
+    )
+}
+
+/// The attributes of a field and the line under it: its rule, or why it was refused.
+fn described(field: Field, id: &str, hint: &str, refusal: Option<&Refusal>) -> (String, String) {
+    match refusal.filter(|r| r.field == field) {
+        Some(refusal) => (
+            format!(r#"aria-invalid="true" aria-describedby="{id}-error" autofocus"#),
+            format!(
+                r#"<p class="error" id="{id}-error">{}</p>"#,
+                escape(&refusal.message)
+            ),
+        ),
+        None => (
+            format!(r#"aria-describedby="{id}-hint""#),
+            format!(r#"<p class="hint" id="{id}-hint">{}</p>"#, escape(hint)),
+        ),
+    }
+}
+
+/// The account form of a valid invitation, or the form given back with what was refused. The
+/// password is never sent back.
+pub(crate) fn invite_form(token_hex: &str, username: &str, refusal: Option<&Refusal>) -> String {
+    let (name_attributes, name_line) =
+        described(Field::Username, "username", &username_rule(), refusal);
+    let password_rule = format!(
+        "{} to {} characters.",
+        PasswordPolicy::PASSWORD_MIN,
+        PasswordPolicy::PASSWORD_MAX
+    );
+    let (password_attributes, password_line) =
+        described(Field::Password, "password", &password_rule, refusal);
     page(
         "Create your account",
+        Some(Step::Account),
         &format!(
-            r#"<h1>You are invited to a vocal server</h1>
+            r#"<form method="post" action="/api/v1/invites/redeem">
+<div class="content">
+<h2>You are invited to a vocal server</h2>
 <p>Choose a username and a password. You will type them in the vocal application.</p>
-<form method="post" action="/api/v1/invites/redeem">
 <input type="hidden" name="token" value="{token}">
 <label for="username">Username</label>
-<input id="username" name="username" required autocomplete="username" minlength="{umin}" maxlength="{umax}" pattern="[a-z0-9_.\-]+">
-<p class="hint">{umin} to {umax} characters: lowercase letters, digits, "_", "." and "-".</p>
+<input id="username" name="username" value="{username}" required autocomplete="username" autocapitalize="none" spellcheck="false" minlength="{umin}" maxlength="{umax}" pattern="[a-z0-9_.\-]+" {name_attributes}>
+{name_line}
 <label for="password">Password</label>
-<input id="password" name="password" type="password" required autocomplete="new-password" minlength="{pmin}" maxlength="{pmax}">
-<p class="hint">{pmin} to {pmax} characters.</p>
-<button type="submit">Create my account</button>
+<input id="password" name="password" type="password" required autocomplete="new-password" minlength="{pmin}" maxlength="{pmax}" {password_attributes}>
+{password_line}
+</div>
+<div class="actions"><button type="submit">Create my account</button></div>
 </form>"#,
             token = escape(token_hex),
+            username = escape(username),
             umin = PasswordPolicy::USERNAME_MIN,
             umax = PasswordPolicy::USERNAME_MAX,
             pmin = PasswordPolicy::PASSWORD_MIN,
@@ -101,32 +174,38 @@ pub(crate) fn account_created(
     download: bool,
 ) -> String {
     let download = if download {
-        r#"<li>Download and install the application.<br><a class="button" href="/download">Download vocal</a></li>"#
-            .to_owned()
+        r#"<p>Download and install the application, for Windows.</p>
+<a class="button" href="/download">Download vocal</a>"#
     } else {
-        "<li>Install the vocal application (ask the administrator for the download link).</li>"
-            .to_owned()
+        "<p>Install the vocal application (ask the administrator for the download link).</p>"
     };
     let fingerprint_item = fingerprint.map_or_else(String::new, |fp| {
         format!(
-            "<li>Certificate fingerprint (under \"Advanced\"): <code>{}</code></li>",
+            "<dt>Certificate fingerprint (under \"Advanced\")</dt><dd><code>{}</code></dd>",
             escape(fp)
         )
     });
     page(
         "Account created",
+        Some(Step::Application),
         &format!(
-            r#"<h1>Your account <code>{user}</code> is ready</h1>
-<ol>
+            r#"<div class="content">
+<h2>Your account <code>{user}</code> is ready</h2>
+<section><h3><i>2</i>Download</h3>
 {download}
-<li>Open the application with this server filled in, then type your password:<br><a class="button" href="{link}">Open in vocal</a></li>
-</ol>
-<p>If the button does nothing, type these in the application:</p>
-<ul>
-<li>Server address: <code>{address}</code></li>
+</section>
+<section><h3><i>3</i>Open in vocal</h3>
+<p>Opens the application with this server filled in. Then type your password.</p>
+<a class="button" href="{link}">Open in vocal</a>
+</section>
+</div>
+<div class="manual">
+<p>If the button does nothing, type these in the application, with your username and password:</p>
+<dl>
+<dt>Server address</dt><dd><code>{address}</code></dd>
 {fingerprint_item}
-<li>Your username and password.</li>
-</ul>"#,
+</dl>
+</div>"#,
             user = escape(username),
             link = escape(&open_link(server_address, username, fingerprint)),
             address = escape(server_address),
@@ -166,8 +245,9 @@ fn query_value(text: &str) -> String {
 pub(crate) fn error(title: &str, message: &str) -> String {
     page(
         title,
+        None,
         &format!(
-            r#"<h1>{}</h1><p class="error">{}</p>"#,
+            r#"<div class="content"><h2>{}</h2><p>{}</p></div>"#,
             escape(title),
             escape(message)
         ),
