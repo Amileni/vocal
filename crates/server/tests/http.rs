@@ -356,6 +356,22 @@ async fn error_shows_next_to_its_field() {
     let taken = redeem_form(&server, &token, "alice", "correct+horse+battery").await;
     assert_eq!(taken.status, 409);
     assert_error_at(&taken.body, "username", "This username is already taken");
+
+    // A name that someone shows is taken too.
+    server
+        .db()
+        .call(|conn| {
+            conn.execute(
+                "UPDATE users SET display_name = 'Zoe' WHERE username = 'alice'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let shown = redeem_form(&server, &token, "zoe", "correct+horse+battery").await;
+    assert_eq!(shown.status, 409);
+    assert_error_at(&shown.body, "username", "This username is already taken");
     server.shutdown().await;
 }
 

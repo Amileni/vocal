@@ -176,6 +176,7 @@ async fn display_name_is_checked() {
         "two\nlines",
         "\u{202E}reversed",
         "\u{200B}",
+        "\u{2800}\u{3164}",
     ] {
         let reply = alice.request(set_name(refused)).await;
         assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
@@ -193,7 +194,7 @@ async fn nobody_takes_the_name_of_someone_else() {
     assert_eq!(alice.request(set_name("Élise")).await, OK);
 
     // Neither the name shown nor the username, whatever the case and invisible characters.
-    for refused in ["élise", "Alice", "al\u{200B}ice"] {
+    for refused in ["élise", "Alice", "al\u{200B}ice", "E\u{301}lise"] {
         let reply = bob.request(set_name(refused)).await;
         assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
     }

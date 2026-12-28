@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["fs", "io-util"] }
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+unicode-normalization.workspace = true
 vocal-protocol = { workspace = true, features = ["pacing"] }
 
 [dev-dependencies]

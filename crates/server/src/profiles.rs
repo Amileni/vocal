@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use unicode_normalization::UnicodeNormalization;
 use vocal_protocol::pb;
 
 use crate::db::DbError;
@@ -120,23 +121,44 @@ fn check_name(name: &str) -> Result<String, ProfileError> {
     Ok(name.to_owned())
 }
 
-/// What makes two names the same: neither case, spaces nor invisible characters count.
+/// What makes two names the same: neither case, spaces, invisible characters nor the way an
+/// accent is written count.
 fn name_key(name: &str) -> String {
-    name.chars()
-        .filter(|c| {
-            !c.is_whitespace()
-                && !matches!(
-                    c,
-                    '\u{00AD}' | '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}'
-                )
-        })
+    name.nfkc()
+        .filter(|&c| !c.is_whitespace() && !is_invisible(c))
         .flat_map(char::to_lowercase)
+        .nfkc()
         .collect()
 }
 
+/// The default-ignorable code points of Unicode, and the blank braille pattern.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
 /// Whether another account shows this name or signs in with it. Disabled accounts count:
-/// their messages are still there.
-fn is_taken(conn: &Connection, user_id: i64, name: &str) -> Result<bool, DbError> {
+/// their messages are still there. `user_id` is 0 for an account to come.
+pub(crate) fn is_taken(conn: &Connection, user_id: i64, name: &str) -> Result<bool, DbError> {
     let key = name_key(name);
     let mut statement = conn.prepare("SELECT username, display_name FROM users WHERE id <> ?1")?;
     let mut rows = statement.query([user_id])?;
@@ -308,6 +330,25 @@ impl ChangeLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_look_the_same_are_the_same() {
+        for name in [
+            "Alice",
+            " al ice ",
+            "alice\u{2800}",
+            "alice\u{3164}",
+            "alice\u{FE0F}",
+            "al\u{34F}ice",
+            "alice\u{2063}",
+            "alice\u{E0061}",
+            "ａｌｉｃｅ",
+        ] {
+            assert_eq!(name_key(name), "alice", "{name:?}");
+        }
+        assert_eq!(name_key("Zoe\u{301}"), name_key("ZOÉ"));
+        assert_ne!(name_key("Zoe"), name_key("Zoé"));
+    }
 
     #[test]
     fn five_changes_a_minute_then_the_window_slides() {
