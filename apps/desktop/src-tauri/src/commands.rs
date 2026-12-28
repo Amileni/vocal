@@ -23,6 +23,7 @@ use crate::chat::{
 use crate::profiles::{AvatarHash, ProfileRequest, ProfileView, avatar_name};
 use crate::settings::{AudioSettings, PersonVolume, Settings, Transmit};
 use crate::shortcuts::{GlobalAction, Globals, Watched};
+use crate::sounds::{Cue, Output, Sound, Sounds};
 use crate::tokens::TokenStore;
 use crate::view::View;
 
@@ -327,6 +328,12 @@ impl From<KickScope> for pb::KickScope {
 /// Opens the audio devices for a call.
 pub trait AudioDevices: Send + Sync {
     fn open(&self, settings: &AudioSettings) -> AudioPair;
+    /// The output device in shared mode, for the notification sounds outside a call; `None`
+    /// where live audio is not supported.
+    fn open_playback(&self, settings: &AudioSettings) -> Option<Box<dyn PlaybackBackend>> {
+        let _ = settings;
+        None
+    }
     /// Device names for the settings screen; empty where live audio is not supported.
     fn list(&self, settings: &AudioSettings) -> DeviceLists {
         let _ = settings;
@@ -377,8 +384,8 @@ pub struct Core {
     live: tokio::sync::Mutex<Option<Live>>,
     /// The live connection's pipeline holder and server, for the push-to-talk thread and
     /// settings changes, which do not wait for `live`.
-    current: Mutex<Option<(Arc<LiveShared>, String)>>,
-    settings: Mutex<Settings>,
+    current: Current,
+    settings: Arc<Mutex<Settings>>,
     /// `None`: settings are not saved (tests).
     settings_path: Option<std::path::PathBuf>,
     ptt_pressed: std::sync::atomic::AtomicBool,
@@ -394,7 +401,11 @@ pub struct Core {
     pacer: Mutex<Arc<Pacer>>,
     /// Called when the notification area icon may have to change.
     on_tray: TrayHook,
+    /// The notification sounds.
+    sounds: Arc<Sounds>,
 }
+
+type Current = Arc<Mutex<Option<(Arc<LiveShared>, String)>>>;
 
 /// Set once the notification area icon exists.
 type TrayHook = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
@@ -432,12 +443,16 @@ impl Core {
             settings.max_upload_mib_per_s,
         )));
         let on_tray = TrayHook::default();
-        let (follow, hook) = (view.clone(), on_tray.clone());
+        let settings = Arc::new(Mutex::new(settings));
+        let current = Current::default();
+        let sounds = Arc::new(sounds(&settings, &current, &audio));
+        let (follow, hook, heard) = (view.clone(), on_tray.clone(), sounds.clone());
         let emit: Emit = Arc::new(move |event| {
             let changed = lock(&follow).apply(&event);
             if changed {
                 call(&hook);
             }
+            heard.on_event(&event);
             emit(event);
         });
         Self {
@@ -445,8 +460,8 @@ impl Core {
             audio,
             emit,
             live: tokio::sync::Mutex::new(None),
-            current: Mutex::new(None),
-            settings: Mutex::new(settings),
+            current,
+            settings,
             settings_path,
             ptt_pressed: std::sync::atomic::AtomicBool::new(false),
             shortcuts,
@@ -455,6 +470,7 @@ impl Core {
             chat_dir: None,
             pacer,
             on_tray,
+            sounds,
         }
     }
 
@@ -594,6 +610,10 @@ impl Core {
             // The next connection uses it.
             *lock(&self.pacer) = Arc::new(Pacer::mib_per_second(new.max_upload_mib_per_s));
         }
+        if old.audio != new.audio {
+            // Opened again on the new device.
+            self.sounds.release();
+        }
         let current = lock(&self.current).as_ref().map(|(s, _)| s.clone());
         let Some(shared) = current else {
             return Ok(());
@@ -727,6 +747,7 @@ impl Core {
                 key,
                 client: Arc::downgrade(&client),
                 on_tray: self.on_tray.clone(),
+                sounds: self.sounds.clone(),
             },
         ));
         *lock(&self.current) = Some((shared.clone(), server.clone()));
@@ -761,6 +782,7 @@ impl Core {
         lock(&self.current).take();
         live.task.abort();
         lock(&self.view).clear();
+        self.sounds.reset();
         call(&self.on_tray);
         self.chat.reset();
         stop_pipeline(&live.shared);
@@ -779,10 +801,14 @@ impl Core {
             .find(|c| c.id == channel_id)
             .map(|c| (c.profile(), c.bitrate_kbps))
             .unwrap_or((AudioProfile::Voice, 0));
+        let before = live.client.current_channel();
         live.client.join(channel_id).await?;
         stop_pipeline(&live.shared);
         *lock(&live.shared.joined) = Some(channel_id);
         let settings = self.settings();
+        if settings.audio.exclusive {
+            self.sounds.release();
+        }
         let devices = self.audio.open(&settings.audio);
         let missing = match (&devices.capture, &devices.playback) {
             (None, None) => Some("no microphone and no speakers"),
@@ -833,6 +859,10 @@ impl Core {
                 });
             }
         }
+        // Not when the audio only starts again, for a changed profile.
+        if before != Some(channel_id) {
+            self.sounds.play(Sound::SelfJoined);
+        }
         Ok(())
     }
 
@@ -840,8 +870,12 @@ impl Core {
     pub async fn leave(&self) -> Result<(), CommandError> {
         let live = self.live.lock().await;
         let live = live.as_ref().ok_or(CommandError::NotConnected)?;
+        let was_in = live.client.current_channel().is_some();
         stop_pipeline(&live.shared);
         live.client.leave().await?;
+        if was_in {
+            self.sounds.play(Sound::SelfLeft);
+        }
         Ok(())
     }
 
@@ -941,8 +975,40 @@ impl Core {
         let live = self.live.lock().await;
         let live = live.as_ref().ok_or(CommandError::NotConnected)?;
         live.client.set_voice_state(muted, deafened).await?;
+        self.sounds.on_voice_state(muted, deafened);
         Ok(())
     }
+
+    /// Plays the sounds of one switch of the settings, even when it is off.
+    pub fn preview_sound(&self, cue: Cue) {
+        self.sounds.preview(cue);
+    }
+}
+
+/// The notification sounds, through the current call or on the chosen output device.
+fn sounds(
+    settings: &Arc<Mutex<Settings>>,
+    current: &Current,
+    audio: &Arc<dyn AudioDevices>,
+) -> Sounds {
+    let (current, audio) = (current.clone(), audio.clone());
+    let (switches, chosen) = (settings.clone(), settings.clone());
+    Sounds::new(
+        move || lock(&switches).sounds,
+        Output {
+            call: Box::new(move |samples, gain| {
+                let shared = lock(&current).as_ref().map(|(shared, _)| shared.clone());
+                shared.is_some_and(|shared| {
+                    let pipeline = lock(&shared.pipeline);
+                    pipeline.as_ref().map(|p| p.play(samples, gain)).is_some()
+                })
+            }),
+            device: Box::new(move || {
+                let settings = lock(&chosen).audio.clone();
+                audio.open_playback(&settings)
+            }),
+        },
+    )
 }
 
 /// One of the account's devices.
@@ -1408,6 +1474,7 @@ struct Forward {
     key: String,
     client: Weak<Client>,
     on_tray: TrayHook,
+    sounds: Arc<Sounds>,
     chat_on: bool,
 }
 
@@ -1633,8 +1700,12 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 }
                 let message = f.chat.view(&item);
                 let channel_name = f.channel_name(message.channel_id);
-                if f.chat.notify(&message, &channel_name) {
+                let notified = f.chat.notify(&message, &channel_name);
+                if notified.dot {
                     call(&f.on_tray);
+                }
+                if notified.sound {
+                    f.sounds.play(Sound::Mention);
                 }
                 UiEvent::Message { message }
             }

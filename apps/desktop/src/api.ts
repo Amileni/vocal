@@ -251,6 +251,8 @@ export type Settings = {
   notificationText: boolean;
   /** Absent: always, or on hover when the system asks for reduced motion. */
   playGifs: "always" | "onHover" | null;
+  /** Notification sounds: volume 0 to 100, and a switch per cue. */
+  sounds: { volume: number } & Record<SoundCue, boolean>;
   /** Pace of uploads in MiB/s; 0 = no limit. */
   maxUploadMibPerS: number;
   /** The window's frame is translucent. */
@@ -266,6 +268,16 @@ export type Settings = {
   /** Keys from newer versions, kept as they are. */
   [unknown: string]: unknown;
 };
+
+/** What makes a sound: one switch of the settings. */
+export type SoundCue =
+  | "peerJoined"
+  | "peerLeft"
+  | "ownChannel"
+  | "mute"
+  | "deafen"
+  | "mention"
+  | "connectionLost";
 
 export type DeviceLists = { inputs: string[]; outputs: string[] };
 
@@ -324,6 +336,7 @@ export const api = {
     listen<Glass>("vocal:glass", (e) => handler(e.payload)),
   setVolume: (userId: number, volume: PersonVolume) =>
     invoke<void>("set_volume", { userId, volume }),
+  previewSound: (cue: SoundCue) => invoke<void>("preview_sound", { cue }),
   listDevices: () => invoke<DeviceLists>("list_devices"),
   /** The full state when signed in (also after a start in the background), else null. */
   currentView: () => invoke<UiEvent | null>("current_view"),

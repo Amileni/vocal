@@ -19,6 +19,7 @@ use vocal_audio::{
 use vocal_protocol::{FLAG_END_OF_TALK, FLAG_STEREO, VoiceHeader};
 
 use crate::sim::Impairment;
+use crate::sounds::SoundMix;
 use crate::transmit::SharedMode;
 use crate::volume::Volumes;
 use crate::{Client, ClientError, ClientEvent, LossSim, TransmitMode, VoiceSender};
@@ -192,6 +193,8 @@ struct Control {
     processing: Mutex<Option<ProcessingSettings>>,
     new_input: Mutex<Option<rtrb::Consumer<f32>>>,
     new_output: Mutex<Option<rtrb::Producer<f32>>>,
+    /// Sounds to start, with their gain.
+    sounds: Mutex<Vec<(Arc<[f32]>, f32)>>,
 }
 
 #[derive(Default)]
@@ -229,6 +232,7 @@ impl Pipeline {
                 processing: Mutex::new(None),
                 new_input: Mutex::new(None),
                 new_output: Mutex::new(None),
+                sounds: Mutex::new(Vec::new()),
             }),
             input: VoiceInput {
                 inbound: Arc::new(Mutex::new(Inbound {
@@ -345,6 +349,12 @@ impl Pipeline {
     /// The push-to-talk key: pressed or released.
     pub fn set_ptt(&self, pressed: bool) {
         self.control.ptt.store(pressed, Ordering::Release);
+    }
+
+    /// Plays a sound for this user only: mono samples at 48 kHz, mixed after the voices.
+    /// Never sent; nothing happens without a playback device.
+    pub fn play(&self, samples: Arc<[f32]>, gain: f32) {
+        lock(&self.control.sounds).push((samples, gain));
     }
 
     /// The channel's bitrate changed (`0`: the profile's own). Takes effect at the next frame.
@@ -675,11 +685,19 @@ impl Mixer {
         let mut due = Vec::new();
         let mut mix = vec![0.0f32; self.frame_len];
         let mut decoded = vec![0.0f32; self.frame_len];
+        let mut sounds = SoundMix::default();
         while !self.control.stop.load(Ordering::Acquire) {
             if let Ok(mut slot) = self.control.new_output.try_lock()
                 && let Some(out) = slot.take()
             {
                 self.out = Some(out);
+            }
+            if let Ok(mut started) = self.control.sounds.try_lock() {
+                for (samples, gain) in started.drain(..) {
+                    if self.out.is_some() {
+                        sounds.play(samples, gain);
+                    }
+                }
             }
             let now = self.epoch.elapsed();
             {
@@ -766,6 +784,8 @@ impl Mixer {
                         // Hard limit: the sum of several voices stays within [-1, 1].
                         *sample = sample.clamp(-1.0, 1.0);
                     }
+                    // Before the echo reference: the microphone may hear them too.
+                    sounds.add_to(&mut mix, self.channels);
                     let mut full = false;
                     for sample in &mix {
                         if out.push(*sample).is_err() {
@@ -847,5 +867,67 @@ mod tests {
             preroll.clear();
             assert!(preroll.pop().is_none());
         }
+    }
+
+    /// A mixer without speakers or client, with the end the device reads and the reference.
+    fn quiet_mixer(control: &Arc<Control>) -> (Mixer, rtrb::Consumer<f32>, rtrb::Consumer<f32>) {
+        let profile = settings(AudioProfile::Voice);
+        let (out, played) = rtrb::RingBuffer::new(48_000);
+        let (reference_in, reference) = rtrb::RingBuffer::new(48_000);
+        let (events, _) = tokio::sync::mpsc::channel(1);
+        let mixer = Mixer {
+            inbound: Arc::new(Mutex::new(Inbound {
+                active: true,
+                queue: Vec::new(),
+                forgotten: Vec::new(),
+                sim: None,
+                frame: Duration::from_millis(10),
+                volumes: Volumes::default(),
+            })),
+            epoch: Instant::now(),
+            control: control.clone(),
+            out: Some(out),
+            reference: reference_in,
+            events: Events(events.downgrade()),
+            profile: AudioProfile::Voice,
+            frame_len: profile.frame_samples,
+            fill: 24_000,
+            stages: StageChain::default(),
+            channels: 1,
+        };
+        (mixer, played, reference)
+    }
+
+    #[test]
+    fn sound_is_in_the_echo_reference() {
+        let control = Arc::new(Control {
+            stop: AtomicBool::new(false),
+            end_talk: AtomicBool::new(false),
+            mode: SharedMode::new(TransmitMode::Continuous),
+            ptt: AtomicBool::new(false),
+            bitrate_kbps: AtomicU32::new(0),
+            processing: Mutex::new(None),
+            new_input: Mutex::new(None),
+            new_output: Mutex::new(None),
+            // Together they pass the full scale.
+            sounds: Mutex::new(vec![
+                (Arc::from(vec![0.8f32; 4800]), 1.0),
+                (Arc::from(vec![0.6f32; 2400]), 1.0),
+            ]),
+        });
+        let (mixer, mut played, mut reference) = quiet_mixer(&control);
+        let thread = std::thread::spawn(move || mixer.run());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while played.slots() < 24_000 {
+            assert!(Instant::now() < deadline, "nothing played");
+            std::thread::sleep(POLL);
+        }
+        control.stop.store(true, Ordering::Release);
+        thread.join().unwrap();
+        let heard: Vec<f32> = std::iter::from_fn(|| played.pop().ok()).collect();
+        let referenced: Vec<f32> = std::iter::from_fn(|| reference.pop().ok()).collect();
+        assert_eq!(heard, referenced);
+        assert_eq!(heard[0], 1.0, "kept within the full scale");
+        assert_eq!((heard[3000], heard[6000]), (0.8, 0.0));
     }
 }

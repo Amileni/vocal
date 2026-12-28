@@ -13,6 +13,7 @@ pub mod profiles;
 pub mod ptt;
 pub mod settings;
 pub mod shortcuts;
+pub mod sounds;
 mod tokens;
 mod tray;
 mod updates;
@@ -59,6 +60,18 @@ impl AudioDevices for DefaultDevices {
     #[cfg(not(windows))]
     fn open(&self, _settings: &AudioSettings) -> AudioPair {
         AudioPair::default()
+    }
+
+    #[cfg(windows)]
+    fn open_playback(
+        &self,
+        settings: &AudioSettings,
+    ) -> Option<Box<dyn vocal_audio::PlaybackBackend>> {
+        let options = vocal_audio::DeviceOptions {
+            exclusive: false,
+            ..settings.device_options()
+        };
+        Some(Box::new(vocal_audio::DevicePlayback::new(options)))
     }
 
     fn list(&self, settings: &AudioSettings) -> DeviceLists {
@@ -355,6 +368,12 @@ async fn set_volume(
 #[tauri::command]
 async fn list_devices(core: State<'_, Arc<Core>>) -> Result<DeviceLists, CommandError> {
     blocking(core.inner(), |core| Ok(core.devices())).await
+}
+
+/// Plays the sounds of one switch of the settings.
+#[tauri::command]
+fn preview_sound(core: State<'_, Arc<Core>>, cue: sounds::Cue) {
+    core.preview_sound(cue);
 }
 
 /// Waits up to 10 s for the next shortcut pressed anywhere; `None` if nothing came or after
@@ -835,6 +854,7 @@ pub fn run() -> tauri::Result<()> {
             wallpaper,
             set_volume,
             list_devices,
+            preview_sound,
             capture_shortcut,
             pause_shortcuts,
             current_view,

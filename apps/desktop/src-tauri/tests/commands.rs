@@ -737,3 +737,37 @@ async fn channels_are_managed_with_the_permission_only() {
     alice.core.disconnect().await;
     admin.core.disconnect().await;
 }
+
+/// The loudest sample of a WAV file.
+fn loudest(path: &Path) -> f32 {
+    hound::WavReader::open(path)
+        .unwrap()
+        .samples::<f32>()
+        .map(|s| s.unwrap().abs())
+        .fold(0.0, f32::max)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joining_is_heard_in_the_call_unless_it_is_off() {
+    let server = Server::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    for (name, on) in [("on.wav", true), ("off.wav", false)] {
+        let output = dir.path().join(name);
+        let alice = app(Files {
+            output: Some(output.clone()),
+            ..Files::default()
+        });
+        let mut settings = alice.core.settings();
+        settings.sounds.own_channel = on;
+        alice.core.update_settings(settings).unwrap();
+        alice
+            .core
+            .connect(server.request("alice", PASSWORD))
+            .await
+            .unwrap();
+        alice.core.join(1).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        alice.core.disconnect().await;
+        assert_eq!(loudest(&output) > 0.1, on, "{name}");
+    }
+}

@@ -15,6 +15,7 @@ name = "vocal_desktop"
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
+rtrb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 device_query = "4.0.1"

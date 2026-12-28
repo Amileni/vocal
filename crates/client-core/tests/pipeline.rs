@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -925,4 +926,70 @@ async fn software_latency() {
     // the bound leaves room for a slow CI machine.
     let median = delays[delays.len() / 2];
     assert!(median < 100.0, "software latency {median:.1} ms");
+}
+
+/// What a listener receives, by sequence number, while someone speaks from `input`, with a
+/// sound playing on the speaker's own device or not.
+async fn packets_of(
+    server: &TestServer,
+    input: &Path,
+    run: &str,
+    sound: bool,
+) -> BTreeMap<u16, Vec<u8>> {
+    let alice = member(server, &format!("alice{run}")).await;
+    let mut bob = member(server, &format!("bob{run}")).await;
+    let packets: Arc<Mutex<BTreeMap<u16, Vec<u8>>>> = Arc::default();
+    let sink = packets.clone();
+    let mut events = bob.events.take().unwrap();
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if let ClientEvent::Voice {
+                header, payload, ..
+            } = event
+            {
+                sink.lock().unwrap().insert(header.seq, payload.to_vec());
+            }
+        }
+    });
+    let output = input.with_extension(format!("{run}.wav"));
+    let capture = FileCapture::open(input).unwrap();
+    let finished = capture.finished();
+    let pipeline = Pipeline::start(
+        &alice.client,
+        PipelineOptions {
+            capture: Some(Box::new(capture)),
+            playback: Some(Box::new(FileSink::new(&output))),
+            processing: off(),
+            ..PipelineOptions::default()
+        },
+    )
+    .unwrap();
+    if sound {
+        for _ in 0..4 {
+            pipeline.play(Arc::from(vec![0.7f32; 48_000]), 1.0);
+        }
+    }
+    finish_talking(vec![(pipeline, finished)]).await;
+    let heard = read_mono(&output).iter().any(|s| s.abs() > 0.5);
+    assert_eq!(heard, sound, "played on the own device only");
+    alice.client.close().await;
+    bob.client.close().await;
+    packets.lock().unwrap().clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sounds_are_never_sent() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    write_tone(&input, 440.0, 0.3, 1.0);
+    let quiet = packets_of(&server, &input, "1", false).await;
+    let with_sound = packets_of(&server, &input, "2", true).await;
+    // The first packets can arrive before the server knows of the join.
+    let both: Vec<_> = quiet
+        .iter()
+        .filter_map(|(seq, payload)| Some((payload, with_sound.get(seq)?)))
+        .collect();
+    assert!(both.len() > 30, "{} packets to compare", both.len());
+    assert!(both.iter().all(|(quiet, sound)| quiet == sound));
 }

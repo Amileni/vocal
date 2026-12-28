@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -66,11 +67,23 @@ impl Server {
     }
 }
 
-struct NoAudio;
+#[derive(Default)]
+struct NoAudio {
+    /// How many times a sound wanted the output device.
+    sounds: AtomicUsize,
+}
 
 impl AudioDevices for NoAudio {
     fn open(&self, _settings: &vocal_desktop::settings::AudioSettings) -> AudioPair {
         AudioPair::default()
+    }
+
+    fn open_playback(
+        &self,
+        _settings: &vocal_desktop::settings::AudioSettings,
+    ) -> Option<Box<dyn vocal_audio::PlaybackBackend>> {
+        self.sounds.fetch_add(1, Ordering::SeqCst);
+        None
     }
 }
 
@@ -78,6 +91,7 @@ struct App {
     core: Core,
     events: mpsc::UnboundedReceiver<UiEvent>,
     notifications: Arc<Mutex<Vec<NotificationRequest>>>,
+    audio: Arc<NoAudio>,
     user_id: u64,
     _chat_dir: TempDir,
 }
@@ -90,13 +104,9 @@ fn app(upload_mib: u64) -> App {
         let _ = tx.lock().unwrap().send(event);
     });
     let chat_dir = tempfile::tempdir().unwrap();
-    let core = Core::new(
-        Arc::new(MemoryStore::default()),
-        Arc::new(NoAudio),
-        emit,
-        None,
-    )
-    .with_chat_dir(chat_dir.path().to_path_buf());
+    let audio = Arc::new(NoAudio::default());
+    let core = Core::new(Arc::new(MemoryStore::default()), audio.clone(), emit, None)
+        .with_chat_dir(chat_dir.path().to_path_buf());
     core.update_settings(Settings {
         max_upload_mib_per_s: upload_mib,
         ..Settings::default()
@@ -108,6 +118,7 @@ fn app(upload_mib: u64) -> App {
     App {
         core,
         events,
+        audio,
         notifications,
         user_id: 0,
         _chat_dir: chat_dir,
@@ -450,6 +461,15 @@ async fn mentions_notify_unless_seen_and_focus_opens_the_channel() {
     message(&mut bob, id, false).await;
     assert_eq!(bob.notifications.lock().unwrap().len(), 1);
 
+    // One sound for the mention not seen, outside voice too; none for the one read at once.
+    tokio::time::timeout(STEP, async {
+        while bob.audio.sounds.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
     // "All messages", with the text.
     bob.core.window_focus(false);
     bob.core
@@ -471,6 +491,9 @@ async fn mentions_notify_unless_seen_and_focus_opens_the_channel() {
     assert_eq!(shown[1].body, "in #Lobby: plain news");
     // Own messages never notify.
     assert!(alice.notifications.lock().unwrap().is_empty());
+    // A message without a mention has no sound.
+    assert_eq!(bob.audio.sounds.load(Ordering::SeqCst), 1);
+    assert_eq!(alice.audio.sounds.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

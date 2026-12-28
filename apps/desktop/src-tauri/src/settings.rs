@@ -13,6 +13,7 @@ use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
 
 use crate::glass::{Behind, MAX_BLUR};
 use crate::shortcuts::Shortcuts;
+use crate::sounds::SoundSettings;
 
 /// File name inside the application data folder.
 pub const FILE_NAME: &str = "settings.json";
@@ -192,6 +193,8 @@ pub struct Settings {
     /// `None`: always, or on hover when the system asks for reduced motion (the interface
     /// decides, since only it knows that preference).
     pub play_gifs: Option<PlayGifs>,
+    /// Notification sounds ([`crate::sounds`]).
+    pub sounds: SoundSettings,
     /// Pace of every upload, in MiB/s; 0 = no limit (decision D9).
     pub max_upload_mib_per_s: u64,
     /// The window's frame is translucent ([`crate::glass`]).
@@ -230,6 +233,7 @@ impl Default for Settings {
             notify_on: NotifyOn::default(),
             notification_text: false,
             play_gifs: None,
+            sounds: SoundSettings::default(),
             max_upload_mib_per_s: 1,
             glass_transparency: true,
             glass_behind: Behind::Wallpaper,
@@ -299,6 +303,7 @@ impl Settings {
         self.vad_threshold_db = self.vad_threshold_db.clamp(-90.0, 0.0);
         self.max_upload_mib_per_s = self.max_upload_mib_per_s.min(1000);
         self.glass_blur = self.glass_blur.min(MAX_BLUR);
+        self.sounds.volume = self.sounds.volume.min(100);
         if serde_json::to_string(&self.theme).map_or(true, |t| t.len() > MAX_THEME_BYTES) {
             self.theme = Value::Null;
         }
@@ -413,6 +418,23 @@ mod tests {
         // An older file without these keys gets the defaults.
         std::fs::write(&path, "{}").unwrap();
         assert_eq!(Settings::load(&path).notify_on, NotifyOn::Mentions);
+    }
+
+    #[test]
+    fn sound_settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            r#"{ "sounds": { "volume": 200, "mention": false } }"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&path);
+        assert_eq!(settings.sounds.volume, 100);
+        assert!(!settings.sounds.mention);
+        assert!(settings.sounds.peer_joined, "others keep their default");
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path), settings);
     }
 
     #[test]
