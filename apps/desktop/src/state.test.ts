@@ -21,6 +21,8 @@ const member = (sessionId: number, displayName: string, channelId: number): Memb
   channelId,
   muted: false,
   deafened: false,
+  personalMessage: "",
+  avatar: "",
   connected: true,
 });
 

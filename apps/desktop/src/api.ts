@@ -35,6 +35,25 @@ export type Member = {
   muted: boolean;
   deafened: boolean;
   connected: boolean;
+  /** One line under the name; empty without one. */
+  personalMessage: string;
+  /** Names the picture, see `avatarUrl`; empty without one. */
+  avatar: string;
+};
+
+/** What an account shows beside its name, also when it is away. */
+export type Profile = { userId: number; displayName: string; personalMessage: string; avatar: string };
+
+/** The drawings of `assets/avatars`, for those who have no picture at hand. */
+export type Drawing = "moon" | "cactus" | "cassette" | "plane" | "gamepad" | "tea" | "light" | "vinyl";
+
+/** A square of a picture, in pixels of the picture as it is shown. */
+export type Crop = { x: number; y: number; side: number };
+
+/** An absent field is unchanged. */
+export type ProfileChange = {
+  personalMessage?: string;
+  avatar?: { type: "remove" } | { type: "drawing"; name: Drawing } | { type: "picture"; avatar: string };
 };
 
 export type ChatStatus = "off" | "waiting" | "needsSetup" | "needsRecovery" | "ready";
@@ -75,7 +94,7 @@ export type Message = {
   attachments: Attachment[];
 };
 
-export type HistoryPage = { items: Message[]; hasMore: boolean };
+export type HistoryPage = { items: Message[]; hasMore: boolean; /** The authors. */ profiles: Profile[] };
 
 export type Draft = { text: string; replyTo: number };
 
@@ -121,6 +140,7 @@ export type UiEvent =
   | { type: "upload"; sendId: number; sent: number; total: number }
   | { type: "membership"; channelId: number; userId: number; name: string; joined: boolean }
   | { type: "identityChanged"; userId: number; name: string }
+  | { type: "profiles"; profiles: Profile[] }
   | { type: "openChat"; channelId: number };
 
 export type Device = {
@@ -267,6 +287,12 @@ export const api = {
   about: () => invoke<About>("about"),
   checkUpdate: () => invoke<UpdateInfo | null>("check_update"),
   installUpdate: () => invoke<void>("install_update"),
+  /** Makes a profile picture of a file and returns its name, for `avatarUrl` and `setProfile`. */
+  cropAvatar: async (file: Blob, crop: Crop) =>
+    invoke<string>("crop_avatar", new Uint8Array(await file.arrayBuffer()), {
+      headers: { "x-crop": `${crop.x},${crop.y},${crop.side}` },
+    }),
+  setProfile: (request: ProfileChange) => invoke<void>("set_profile", { request }),
   createInvite: () => invoke<Invite>("create_invite"),
   /** Removes someone from their voice channel or from the server; not a ban. */
   kick: (sessionId: number, scope: KickScope) => invoke<void>("kick", { sessionId, scope }),

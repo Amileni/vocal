@@ -91,7 +91,8 @@ impl View {
             | UiEvent::Upload { .. }
             | UiEvent::Membership { .. }
             | UiEvent::IdentityChanged { .. }
-            | UiEvent::OpenChat { .. } => {}
+            | UiEvent::OpenChat { .. }
+            | UiEvent::Profiles { .. } => {}
         }
     }
 
@@ -158,6 +159,8 @@ mod tests {
             muted,
             deafened: false,
             connected,
+            personal_message: String::new(),
+            avatar: String::new(),
         }
     }
 

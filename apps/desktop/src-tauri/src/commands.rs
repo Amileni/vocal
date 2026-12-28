@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use vocal_audio::{AudioProfile, CaptureBackend, PlaybackBackend};
 use vocal_client_core::{
-    ChatOptions, Client, ClientError, ClientEvent, ConnectOptions, Credentials, Draft,
+    ChatOptions, Client, ClientError, ClientEvent, ConnectOptions, Credentials, Crop, Draft,
     IdentityStatus, MembershipChange, Pacer, PasswordStatus, Pipeline, PipelineOptions, Progress,
     RecoveryPhrase, ServerTrust, VoiceInput, parse_fingerprint, server_host,
 };
@@ -20,6 +20,7 @@ use crate::chat::{
     ChatShared, ChatStatus, ChatSummary, DraftView, HistoryPage, Media, MediaKind, MessageView,
     Notifier, PEOPLE, Person, SendRequest, draft_name,
 };
+use crate::profiles::{AvatarHash, ProfileRequest, ProfileView, avatar_name};
 use crate::ptt::{Binding, Watched};
 use crate::settings::{AudioSettings, PersonVolume, Settings};
 use crate::tokens::TokenStore;
@@ -126,6 +127,9 @@ pub struct MemberView {
     pub muted: bool,
     pub deafened: bool,
     pub connected: bool,
+    pub personal_message: String,
+    /// Names the picture in `vocal-media` (`avatar/<this>`); empty without one.
+    pub avatar: String,
 }
 
 impl From<&pb::VoiceState> for MemberView {
@@ -138,6 +142,8 @@ impl From<&pb::VoiceState> for MemberView {
             muted: m.muted,
             deafened: m.deafened,
             connected: m.connected,
+            personal_message: m.personal_message.clone(),
+            avatar: avatar_name(&m.avatar_hash),
         }
     }
 }
@@ -289,6 +295,10 @@ pub enum UiEvent {
     IdentityChanged {
         user_id: u64,
         name: String,
+    },
+    /// Profiles of people who are away, whose messages are shown.
+    Profiles {
+        profiles: Vec<ProfileView>,
     },
     /// Open this channel's chat: the window gained the focus just after its notification.
     #[serde(rename_all = "camelCase")]
@@ -1200,15 +1210,51 @@ impl Core {
 
     /// Messages before `before` (0: the latest), oldest first.
     pub async fn history(&self, channel_id: u64, before: u64) -> Result<HistoryPage, CommandError> {
-        let page = self
-            .client()
-            .await?
-            .load_history(channel_id, before)
-            .await?;
+        let client = self.client().await?;
+        let page = client.load_history(channel_id, before).await?;
+        let authors: Vec<u64> = page.items.iter().map(|item| item.author_id).collect();
+        look_up(&client, &self.chat, &authors).await;
         Ok(HistoryPage {
+            profiles: self.chat.profiles.of(&authors),
             items: page.items.iter().map(|item| self.chat.view(item)).collect(),
             has_more: page.has_more,
         })
+    }
+
+    /// Makes a profile picture of a file, to be shown (`avatar/<name>`) and then sent with
+    /// [`Core::set_profile`]; returns its name.
+    pub fn crop_avatar(&self, bytes: &[u8], crop: Crop) -> Result<String, CommandError> {
+        self.chat.profiles.crop(bytes, crop)
+    }
+
+    /// Changes the user's own personal message and picture.
+    pub async fn set_profile(&self, request: ProfileRequest) -> Result<(), CommandError> {
+        let client = self.client().await?;
+        let change = self.chat.profiles.change(request)?;
+        match client.set_profile(change).await {
+            Err(ClientError::Server {
+                code: pb::ErrorCode::RateLimited,
+                ..
+            }) => Err(CommandError::Failed(
+                "too many changes in a minute: wait a little and try again".to_owned(),
+            )),
+            Err(ClientError::Server {
+                code: pb::ErrorCode::BadRequest,
+                message,
+            }) => Err(CommandError::Invalid(message)),
+            other => Ok(other?),
+        }
+    }
+
+    /// A profile picture for the webview: from the memory, or from the server once.
+    pub async fn avatar(&self, hash: AvatarHash) -> Result<Arc<Vec<u8>>, CommandError> {
+        self.chat
+            .profiles
+            .avatar(hash, || async {
+                let client = self.client().await.map_err(|_| ClientError::NotConnected)?;
+                client.avatar(hash).await
+            })
+            .await
     }
 
     /// The channel was read up to its latest message.
@@ -1390,6 +1436,52 @@ impl Forward {
     }
 }
 
+/// Asks the server about the accounts of `user_ids` that are not known yet; returns what it
+/// told. Nothing to show for a failure: the names learned earlier, or the initials, stay.
+async fn look_up(client: &Client, chat: &ChatShared, user_ids: &[u64]) -> Vec<ProfileView> {
+    let missing = chat.profiles.missing(user_ids);
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let found = match client.profiles(&missing).await {
+        Ok(found) => found,
+        Err(error) => {
+            debug!(%error, "no profiles");
+            return Vec::new();
+        }
+    };
+    chat.profiles.answered(&missing);
+    if chat.learn_profiles(&found)
+        && let Some(json) = chat.people_json()
+        && let Err(error) = client.set_local_value(PEOPLE, Some(json)).await
+    {
+        info!(%error, "cannot keep the names of people");
+    }
+    found.iter().map(ProfileView::from).collect()
+}
+
+/// Looks up the authors of new messages who are not connected, outside the event task: the
+/// server's answer comes through the connection that fills it. Ends with the event task.
+async fn look_up_authors(
+    mut authors: mpsc::UnboundedReceiver<u64>,
+    client: Weak<Client>,
+    chat: Arc<ChatShared>,
+    emit: Emit,
+) {
+    let mut batch = Vec::new();
+    while authors.recv_many(&mut batch, 100).await > 0 {
+        let Some(client) = client.upgrade() else {
+            return;
+        };
+        let profiles = look_up(&client, &chat, &batch).await;
+        drop(client);
+        batch.clear();
+        if !profiles.is_empty() {
+            emit(UiEvent::Profiles { profiles });
+        }
+    }
+}
+
 /// The bitrate of the channel this session is in, if it changed during the call.
 fn follow_bitrate(shared: &LiveShared, session_id: Option<u32>, state: &pb::ServerState) {
     let here = state
@@ -1415,6 +1507,13 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
     };
     let mut remembered = false;
     let mut new_connection = true;
+    let (authors, wanted) = mpsc::unbounded_channel();
+    tokio::spawn(look_up_authors(
+        wanted,
+        f.client.clone(),
+        f.chat.clone(),
+        f.emit.clone(),
+    ));
     while let Some(event) = events.recv().await {
         if let Some(voice) = lock(&f.shared.voice).as_ref() {
             voice.observe(&event);
@@ -1431,6 +1530,12 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 follow_bitrate(&f.shared, session_id(), &state);
                 if let Some(user_id) = f.client.upgrade().and_then(|c| c.user_id()) {
                     f.chat.set_user(user_id);
+                }
+                if new_connection {
+                    f.chat.profiles.reconnected();
+                }
+                for member in &state.members {
+                    f.chat.profiles.learn(member.into());
                 }
                 let chat_on = f.chat_on;
                 if chat_on && !remembered {
@@ -1466,6 +1571,9 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 continue;
             }
             ClientEvent::Member(member) => {
+                if member.connected {
+                    f.chat.profiles.learn((&member).into());
+                }
                 if member.connected && f.chat_on {
                     f.learn(std::slice::from_ref(&member)).await;
                 }
@@ -1511,6 +1619,9 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
                 }
             }
             ClientEvent::Chat(item) => {
+                if !f.chat.profiles.missing(&[item.author_id]).is_empty() {
+                    let _ = authors.send(item.author_id);
+                }
                 let message = f.chat.view(&item);
                 let channel_name = f.channel_name(message.channel_id);
                 if f.chat.notify(&message, &channel_name) {

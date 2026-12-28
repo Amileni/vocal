@@ -66,9 +66,9 @@ describe("message list", () => {
 
   it("merges older history pages before live messages", () => {
     let state = run([{ type: "message", message: message(10, "live") }]);
-    state = addPage(state, 1, { items: [message(8, "a"), message(10, "live")], hasMore: true }, false);
+    state = addPage(state, 1, { items: [message(8, "a"), message(10, "live")], hasMore: true, profiles: [] }, false);
     expect(channelChat(state, 1).hasMore).toBe(true);
-    state = addPage(state, 1, { items: [message(5, "old")], hasMore: false }, true);
+    state = addPage(state, 1, { items: [message(5, "old")], hasMore: false, profiles: [] }, true);
     const chat = channelChat(state, 1);
     expect(chat.messages.map((m) => m.id)).toEqual([5, 8, 10]);
     expect(chat.hasMore).toBe(false);
@@ -221,10 +221,10 @@ describe("drafts", () => {
 
 describe("mentions", () => {
   const members = [
-    { sessionId: 1, userId: 7, displayName: "Alice", channelId: 0, muted: false, deafened: false, connected: true },
-    { sessionId: 2, userId: 8, displayName: "Albert", channelId: 1, muted: false, deafened: false, connected: true },
-    { sessionId: 3, userId: 7, displayName: "Alice", channelId: 1, muted: false, deafened: false, connected: true },
-    { sessionId: 4, userId: 9, displayName: "Bob", channelId: 1, muted: false, deafened: false, connected: true },
+    { sessionId: 1, userId: 7, displayName: "Alice", channelId: 0, muted: false, deafened: false, connected: true, personalMessage: "", avatar: "" },
+    { sessionId: 2, userId: 8, displayName: "Albert", channelId: 1, muted: false, deafened: false, connected: true, personalMessage: "", avatar: "" },
+    { sessionId: 3, userId: 7, displayName: "Alice", channelId: 1, muted: false, deafened: false, connected: true, personalMessage: "", avatar: "" },
+    { sessionId: 4, userId: 9, displayName: "Bob", channelId: 1, muted: false, deafened: false, connected: true, personalMessage: "", avatar: "" },
   ];
 
   it("autocompletes after @", () => {
