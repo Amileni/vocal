@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::*;
 use tokio::sync::mpsc;
 use vocal_client_core::{Client, ClientError, ClientEvent, Credentials, ServerTrust};
-use vocal_protocol::perm::MANAGE_USERS;
+use vocal_protocol::perm::{ALL, MANAGE_USERS};
 use vocal_protocol::{VoiceHeader, pb};
 use vocal_server::perm::ADMINISTRATOR;
 
@@ -383,6 +383,23 @@ async fn connect_admin(server: &TestServer) -> (Client, mpsc::Receiver<ClientEve
         .await
         .unwrap();
     connect(server.options("admin").await).await
+}
+
+/// The application reads the permissions when it gets the new state, before `Reconnected`.
+#[tokio::test]
+async fn permissions_are_known_with_the_state_of_a_reconnection() {
+    let mut server = TestServer::start().await;
+    let (admin, mut events) = connect_admin(&server).await;
+    admin.join(1).await.unwrap();
+    server.stop().await;
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnecting)).await;
+    server.restart().await;
+
+    wait_event(&mut events, |e| matches!(e, ClientEvent::State(_))).await;
+    assert_eq!(admin.global_permissions(), Some(ALL));
+    wait_event(&mut events, |e| matches!(e, ClientEvent::Reconnected)).await;
+    assert_eq!(admin.global_permissions(), Some(ALL));
+    admin.close().await;
 }
 
 #[tokio::test]
