@@ -2,8 +2,11 @@
 
 Self-hosted, low-latency voice chat with text chat and images. Rust server, Windows client.
 
-Status: phase 2 in progress. The server keeps accounts in a SQLite database, logs people in
-with a password or a session token, and relays voice within channels. `vocal-cli` talks through
+Status: phase 3.5 (look and feel) is written, its tests on real computers remain
+([report](docs/phase-3.5-report.md)). The Windows application has voice channels, a chat
+encrypted from end to end with images and files, profile pictures, themes and shortcuts. The
+server keeps the accounts in a SQLite database, relays voice within channels and stores messages
+it cannot read. `vocal-cli` talks through
 the microphone and speakers on Windows, and sends and records WAV files on Linux and Windows.
 
 ## Trying `vocal-cli`
@@ -49,7 +52,7 @@ cargo test --workspace --locked
 
 - Instructions for the coding agent: [`AGENTS.md`](AGENTS.md)
 - Specifications: [`docs/spec/`](docs/spec/)
-- Plan: [`docs/plans/phase-1.md`](docs/plans/phase-1.md), then
+- Plans: one per phase in [`docs/plans/`](docs/plans/), and the
   [`roadmap.md`](docs/plans/roadmap.md)
 
 First message to give the agent:
