@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { api, errorText, type Channel, type Draft, type Member, type UiEvent } from "./api";
+import { useCallback, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
+import { api, errorText, type Channel, type Draft, type Member, type Shortcuts, type UiEvent } from "./api";
 import { ChatPane, LinkDialog } from "./chat/ChatPane";
 import {
   addPage,
@@ -25,7 +25,8 @@ import { MemberMenu } from "./components/MemberMenu";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import type { TabId } from "./settings/tabs";
-import { initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
+import { channelFrom, channelOrder, DEFAULT_SHORTCUTS, frontAction } from "./shortcuts";
+import { buildTree, initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
 import { applyTheme } from "./theme/apply";
 import { applyTransitions } from "./transitions";
 import { loadSavedTheme } from "./theme/model";
@@ -74,6 +75,8 @@ export function App() {
   /** Open settings; `tab` when they open on one in particular. */
   const [settings, setSettings] = useState<{ tab?: TabId } | null>(null);
   const settingsOpen = settings !== null;
+  const [shortcuts, setShortcuts] = useState<Shortcuts>(DEFAULT_SHORTCUTS);
+  const attachRef = useRef<HTMLInputElement>(null);
   const [showInvite, setShowInvite] = useState(false);
   const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
   const [channelMenu, setChannelMenu] = useState<{ channel: Channel; x: number; y: number } | null>(null);
@@ -116,6 +119,16 @@ export function App() {
       () => {},
     );
   }, []);
+
+  // They may have changed in the settings, where none of them acts.
+  useEffect(() => {
+    if (!settingsOpen) {
+      api.getSettings().then(
+        (saved) => setShortcuts(saved.shortcuts),
+        () => {},
+      );
+    }
+  }, [settingsOpen]);
 
   useEffect(() => {
     const unlisten = api.onEvent((event) => {
@@ -289,6 +302,37 @@ export function App() {
     action.catch((e: unknown) => setError(errorText(e)));
   };
 
+  const onShortcut = useEffectEvent((e: KeyboardEvent) => {
+    // A dialog or a menu is a layer of its own.
+    if (e.defaultPrevented || document.querySelector('[role="dialog"], .menu')) {
+      return;
+    }
+    const action = frontAction(e, shortcuts);
+    if (!action || (!connected && action !== "openSettings")) {
+      return;
+    }
+    e.preventDefault();
+    const show = (channelId: number | null) => channelId !== null && open(channelId);
+    const order = channelOrder(buildTree(state.channels, []));
+    switch (action) {
+      case "previousChannel":
+        return show(channelFrom(order, openChannel, -1));
+      case "nextChannel":
+        return show(channelFrom(order, openChannel, 1));
+      case "nextUnread":
+        return show(channelFrom(order, openChannel, 1, (id) => chat.unread.has(id)));
+      case "attachFile":
+        return e.repeat ? undefined : attachRef.current?.click();
+      case "openSettings":
+        return setSettings({});
+    }
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => onShortcut(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const settingsDialog = settings && (
     <SettingsDialog
       initialTab={settings.tab}
@@ -423,6 +467,7 @@ export function App() {
               onComposer={changeComposer}
               gifMode={gifMode}
               onLink={setLink}
+              attachRef={attachRef}
               onAccept={(userId) =>
                 api.acceptIdentityChange(userId).then(
                   () => loadChanges(dispatchChat),

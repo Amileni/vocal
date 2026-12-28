@@ -51,6 +51,12 @@ const DRAWINGS = {
       <path d="M3 8h18" strokeWidth="4" />
     </>
   ),
+  keyboard: (
+    <>
+      <rect x="2" y="6" width="20" height="12" rx="2" />
+      <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" />
+    </>
+  ),
   about: (
     <>
       <circle cx="12" cy="12" r="9" />

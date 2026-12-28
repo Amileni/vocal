@@ -2,24 +2,26 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Settings } from "../api";
+import { DEFAULT_SHORTCUTS } from "../shortcuts";
 import { DEFAULT_THEME } from "../theme/model";
 import { AboutTab } from "./AboutTab";
 import { AppearanceTab } from "./AppearanceTab";
 import { ApplicationTab } from "./ApplicationTab";
 import { ChatDevicesTab } from "./ChatDevicesTab";
 import { ChatTab } from "./ChatTab";
+import { ShortcutsTab } from "./ShortcutsTab";
 import { TABS, lastTab, rememberTab, tabAfterKey, type TabId } from "./tabs";
 import { VoiceTab } from "./VoiceTab";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: () => Promise.reject(new Error("no server")) }));
 
 const SETTINGS: Required<Settings> = {
-  settingsVersion: 1,
+  settingsVersion: 2,
   server: "vocal.example.org:4433",
   username: "alice",
   fingerprint: "",
   transmit: "voiceActivity",
-  pttKey: null,
+  shortcuts: DEFAULT_SHORTCUTS,
   vadThresholdDb: -45,
   processing: { enabled: true, noiseSuppression: true, gainControl: true, echoCancellation: false },
   audio: { api: "wasapi", exclusive: false, inputDevice: null, outputDevice: null },
@@ -51,7 +53,7 @@ const ELSEWHERE = [
 /** `audio.api` and the like; a theme is one setting. */
 function keys(settings: Settings): string[] {
   return Object.entries(settings).flatMap(([key, value]) =>
-    key === "processing" || key === "audio" ? Object.keys(value as object).map((k) => `${key}.${k}`) : [key],
+    ["processing", "audio", "shortcuts"].includes(key) ? Object.keys(value as object).map((k) => `${key}.${k}`) : [key],
   );
 }
 
@@ -67,10 +69,10 @@ function controls(tab: TabId): Set<string> {
           levelDb: -60,
           speaking: false,
           profile: null,
-          capturing: false,
-          onCapturing: () => {},
-          onError: () => {},
+          onShortcuts: () => {},
         }),
+      shortcuts: () =>
+        h(ShortcutsTab, { ...common, capturing: false, onCapturing: () => {}, onError: () => {} }),
       appearance: () => h(AppearanceTab, common),
       chat: () => h(ChatTab, common),
       chatDevices: () => h(ChatDevicesTab, { access: "ready", userId: 1 }),
@@ -92,7 +94,7 @@ describe("settings", () => {
   });
 
   it("keys move between the tabs and wrap", () => {
-    expect(tabAfterKey("voice", "ArrowDown")).toBe("appearance");
+    expect(tabAfterKey("voice", "ArrowDown")).toBe("shortcuts");
     expect(tabAfterKey("voice", "ArrowUp")).toBe("about");
     expect(tabAfterKey("about", "ArrowRight")).toBe("voice");
     expect(tabAfterKey("chat", "Home")).toBe("voice");

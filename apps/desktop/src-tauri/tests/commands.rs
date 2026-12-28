@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use tokio::sync::mpsc;
 use vocal_audio::{FileCapture, FileSink};
 use vocal_desktop::settings::{PersonVolume, Settings, Transmit};
+use vocal_desktop::shortcuts::Shortcuts;
 use vocal_desktop::{
     AudioDevices, AudioPair, CommandError, ConnectRequest, Core, Emit, KickScope, MemoryStore,
     TokenStore, UiEvent,
@@ -359,7 +360,10 @@ async fn push_to_talk_setting_gates_the_voice() {
         .core
         .update_settings(Settings {
             transmit: Transmit::PushToTalk,
-            ptt_key: Some("F13".to_owned()),
+            shortcuts: Shortcuts {
+                push_to_talk: Some("F13".to_owned()),
+                ..Shortcuts::default()
+            },
             ..alice.core.settings()
         })
         .unwrap();
@@ -433,7 +437,10 @@ async fn settings_are_saved_without_secrets_and_volumes_per_server() {
     alice.core.set_volume(bob_id, quiet).unwrap();
     assert!(matches!(
         alice.core.update_settings(Settings {
-            ptt_key: Some("NoSuchKey".to_owned()),
+            shortcuts: Shortcuts {
+                push_to_talk: Some("NoSuchKey".to_owned()),
+                ..Shortcuts::default()
+            },
             ..alice.core.settings()
         }),
         Err(CommandError::Invalid(_))

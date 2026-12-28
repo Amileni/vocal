@@ -27,24 +27,3 @@ export function processingShown(
 ): boolean {
   return settings.processing.enabled && settings.processing[step];
 }
-
-const KEY_NAMES: Record<string, string> = {
-  LControl: "Left Ctrl",
-  RControl: "Right Ctrl",
-  LShift: "Left Shift",
-  RShift: "Right Shift",
-  LAlt: "Left Alt",
-  RAlt: "Right Alt",
-  CapsLock: "Caps Lock",
-};
-
-export function keyLabel(key: string | null): string {
-  if (!key) {
-    return "not set";
-  }
-  const mouse = /^Mouse(\d+)$/.exec(key);
-  if (mouse) {
-    return `Mouse button ${mouse[1]}`;
-  }
-  return KEY_NAMES[key] ?? key;
-}

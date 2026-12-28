@@ -1,6 +1,6 @@
 // The chat of one channel: messages, older pages, replies, edits, deletions, the composer with
 // mentions, attachments and the typing indicator (T3.9).
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message } from "../api";
 import { ContextMenu, MenuItem } from "../components/ContextMenu";
 import { Dialog } from "../components/Dialog";
@@ -32,6 +32,8 @@ type Props = {
   onComposer: (draft: Draft) => void;
   gifMode: GifMode;
   onLoadOlder: () => void;
+  /** The file field, which a shortcut opens too. */
+  attachRef: RefObject<HTMLInputElement | null>;
   onLink: (href: string) => void;
   /** Accepts an account's new identity key. */
   onAccept: (userId: number) => void;
@@ -46,7 +48,7 @@ function time(ms: number) {
 }
 
 export function ChatPane(props: Props) {
-  const { channel, chat, state, members, myUserId, composer, onComposer } = props;
+  const { channel, chat, state, members, myUserId, composer, onComposer, attachRef } = props;
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -460,6 +462,7 @@ export function ChatPane(props: Props) {
         {channel.canAttach && (
           <label className="chat-attach">
             <input
+              ref={attachRef}
               className="visually-hidden"
               type="file"
               multiple

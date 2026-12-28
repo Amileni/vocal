@@ -57,7 +57,7 @@ Backends: `FileCapture` / `FileSink` (WAV, for tests and CI); `Wasapi*` and `Cpa
 Noise suppression (`nnnoiseless`), automatic gain, echo cancellation: each can be turned off,
 all are disabled by a single button and always disabled in the `Music` profile. Voice activity
 detection with adjustable threshold and 200 ms hold; when it opens, the 30 ms before are sent too, so
-that the start of a word is not cut. Push-to-talk with a global shortcut.
+that the start of a word is not cut. Push-to-talk with a global shortcut (Settings, Shortcuts).
 
 Order on the capture side, on 10 ms mono blocks: echo cancellation (`aec3`, with what the
 speakers played as reference), noise suppression, automatic gain (towards −18 dBFS, at most

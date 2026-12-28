@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type DeviceLists, type Settings, type Transmit } from "../api";
-import { keyLabel, meterPercent, processingShown, withProcessing } from "../settings";
+import { api, type DeviceLists, type Settings, type Transmit } from "../api";
+import { meterPercent, processingShown, withProcessing } from "../settings";
+import { keyLabels } from "../shortcuts";
 import type { TabProps } from "./tabs";
 
 type Props = TabProps & {
@@ -9,10 +10,8 @@ type Props = TabProps & {
   speaking: boolean;
   /** Profile of the channel the user is in, if any. */
   profile: string | null;
-  /** A key is being chosen. */
-  capturing: boolean;
-  onCapturing: (capturing: boolean) => void;
-  onError: (message: string) => void;
+  /** Shows the Shortcuts tab. */
+  onShortcuts: () => void;
 };
 
 const TRANSMIT: { value: Transmit; label: string }[] = [
@@ -22,20 +21,13 @@ const TRANSMIT: { value: Transmit; label: string }[] = [
 ];
 
 export function VoiceTab(props: Props) {
-  const { settings, apply, levelDb, speaking, profile, capturing, onCapturing, onError } = props;
+  const { settings, apply, levelDb, speaking, profile, onShortcuts } = props;
   const [devices, setDevices] = useState<DeviceLists>({ inputs: [], outputs: [] });
   const { api: audioApi } = settings.audio;
   useEffect(() => {
     api.listDevices().then(setDevices, () => setDevices({ inputs: [], outputs: [] }));
   }, [audioApi]);
-  const setKey = () => {
-    onCapturing(true);
-    api
-      .capturePttKey()
-      .then((key) => key && apply({ ...settings, pttKey: key }))
-      .catch((e: unknown) => onError(errorText(e)))
-      .finally(() => onCapturing(false));
-  };
+  const { shortcuts } = settings;
   const processingOff = !settings.processing.enabled;
   return (
     <>
@@ -131,10 +123,8 @@ export function VoiceTab(props: Props) {
         ))}
         {settings.transmit === "pushToTalk" && (
           <p>
-            Key: <strong>{keyLabel(settings.pttKey)}</strong>{" "}
-            <button data-setting="pttKey" onClick={setKey} disabled={capturing}>
-              {capturing ? "Press a key or a side mouse button…" : "Set key"}
-            </button>
+            Key: <strong>{shortcuts.pushToTalk ? keyLabels(shortcuts.pushToTalk).join(" + ") : "not set"}</strong>{" "}
+            <button onClick={onShortcuts}>Change it in Shortcuts</button>
           </p>
         )}
         {settings.transmit === "voiceActivity" && (

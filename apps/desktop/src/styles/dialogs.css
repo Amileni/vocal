@@ -26,7 +26,13 @@
 .settings fieldset { border: none; padding: 0; margin: 0 0 1.4rem; }
 .settings legend, .settings-panel > h3 { box-sizing: border-box; width: 100%; margin: 0 0 0.6rem; padding: 0 0 0.25rem; border-bottom: 1px solid var(--border); color: var(--link); font-size: 1rem; }
 .settings-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.6rem 1rem; }
+.shortcut { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr) auto auto auto; align-items: center; gap: 0.35rem; padding: 0.2rem 0; }
+.shortcut-keys { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+.shortcut-none { color: var(--text-muted); }
+.shortcut-keys kbd { padding: 0.1rem 0.45rem; background: var(--gloss), var(--button); border: 1px solid var(--border-strong); border-radius: 4px; font: inherit; font-size: 0.85rem; }
 @media (max-width: 40rem) {
+  .shortcut { grid-template-columns: 1fr auto auto auto; }
+  .shortcut-name { grid-column: 1 / -1; }
   .settings > .dialog-body { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
   .settings-tabs { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); padding: 0.3rem; }
   .settings-tab { padding: 0.25rem 0.45rem; }

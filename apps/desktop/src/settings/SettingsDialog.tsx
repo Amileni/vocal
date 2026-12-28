@@ -7,6 +7,7 @@ import { AppearanceTab } from "./AppearanceTab";
 import { ApplicationTab } from "./ApplicationTab";
 import { ChatDevicesTab, type ChatAccess } from "./ChatDevicesTab";
 import { ChatTab } from "./ChatTab";
+import { ShortcutsTab } from "./ShortcutsTab";
 import { TABS, lastTab, rememberTab, tabAfterKey, type TabId } from "./tabs";
 import { VoiceTab } from "./VoiceTab";
 
@@ -21,6 +22,9 @@ type Props = {
   onPlayGifs?: (mode: Settings["playGifs"]) => void;
   onClose: () => void;
 };
+
+/** The tabs are then a row above, as in `dialogs.css`. */
+const NARROW = "(max-width: 40rem)";
 
 export function SettingsDialog(props: Props) {
   const { initialTab, levelDb, speaking, profile, chat, userId, onPlayGifs, onClose } = props;
@@ -57,7 +61,7 @@ export function SettingsDialog(props: Props) {
         className="settings-tabs"
         role="tablist"
         aria-label="Settings"
-        aria-orientation="vertical"
+        aria-orientation={matchMedia(NARROW).matches ? "horizontal" : "vertical"}
         onKeyDown={(e) => {
           const next = tabAfterKey(tab, e.key);
           if (next && !capturing) {
@@ -76,6 +80,8 @@ export function SettingsDialog(props: Props) {
             aria-selected={t.id === tab}
             aria-controls="settings-panel"
             tabIndex={t.id === tab ? 0 : -1}
+            // Another tab would lose the key being chosen.
+            disabled={capturing}
             onClick={() => show(t.id)}
           >
             <Icon name={t.icon} />
@@ -103,6 +109,13 @@ export function SettingsDialog(props: Props) {
                 levelDb={levelDb}
                 speaking={speaking}
                 profile={profile}
+                onShortcuts={() => show("shortcuts")}
+              />
+            )}
+            {tab === "shortcuts" && (
+              <ShortcutsTab
+                settings={settings}
+                apply={apply}
                 capturing={capturing}
                 onCapturing={setCapturing}
                 onError={setError}

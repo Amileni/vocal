@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Settings } from "./api";
-import { keyLabel, meterPercent, processingShown, volumeOf, withProcessing } from "./settings";
+import { meterPercent, processingShown, volumeOf, withProcessing } from "./settings";
 
 const base = {
   server: "vocal.example.org:4433",
@@ -38,10 +38,4 @@ describe("settings helpers", () => {
     expect(processingShown(on, "gainControl")).toBe(false);
   });
 
-  it("names keys and mouse buttons for people", () => {
-    expect(keyLabel(null)).toBe("not set");
-    expect(keyLabel("Mouse4")).toBe("Mouse button 4");
-    expect(keyLabel("LControl")).toBe("Left Ctrl");
-    expect(keyLabel("F13")).toBe("F13");
-  });
 });
