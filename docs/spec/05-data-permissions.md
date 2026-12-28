@@ -3,7 +3,9 @@
 ## Schema (SQLite, numbered migrations, foreign keys enabled)
 
 ```sql
-users(id, username UNIQUE COLLATE NOCASE, password_hash, display_name, disabled, created_at)
+users(id, username UNIQUE COLLATE NOCASE, password_hash, display_name, disabled, created_at,
+      personal_message)
+avatars(user_id PRIMARY KEY, hash, data)           -- phase 3.5
 sessions(token_hash PRIMARY KEY, user_id, device_name, created_at, last_used_at, expires_at)
 invites(token_hash PRIMARY KEY, created_by, group_id, expires_at, used_by, used_at)
 groups(id, name UNIQUE, color, icon, position, permissions INTEGER, builtin)
@@ -32,6 +34,9 @@ audit_log(id, actor_id, action, target, created_at)
 Dates in Unix milliseconds. Phase 3 tables come from migrations 0002 (chat), 0003
 (encryption) and 0004 (files); phase 2 databases upgrade in place.
 
+- `avatars` holds the profile pictures (JPEG, 64 KiB at most) in the database itself, so that a
+  backup has them; `hash` is their BLAKE3. Migration 0007 adds the table and
+  `users.personal_message` (empty: none).
 - `messages` holds no plaintext: `mls_message` is the MLS application message,
   `ciphertext` the encrypted body (`06-security.md`); `mentions` holds user ids. A deleted
   message keeps its row with `mls_message` and `ciphertext` emptied; its files that are no

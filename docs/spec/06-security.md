@@ -29,6 +29,8 @@ The server is exposed to the Internet. Every input is hostile.
 | Control messages | 30 per second per session |
 | Message text | 4000 characters |
 | File | 25 MiB (configurable) |
+| Profile picture | 64 KiB |
+| Profile changes | 5 per minute per account |
 | Decoded image | 8000 × 8000 pixels, 64 MiB of memory |
 
 ## End-to-end chat encryption (phase 3)
@@ -145,8 +147,21 @@ identity.
 - Markdown without raw HTML. Strict CSP in the webview, no remote content loaded
   automatically. Tauri commands limited to the strict minimum.
 
+## Profiles (phase 3.5)
+
+- Personal messages and profile pictures are not end-to-end encrypted: like usernames, they
+  show everywhere at once, before the chat is unlocked and for absent people. Whoever controls
+  the server reads them.
+- Any member can list the active accounts with `GetProfiles`, since ids follow each other;
+  before, a member only saw the people it met. Accepted among people invited to one server;
+  disabled accounts are left out.
+- The server never decodes a picture. It comes from another member: the receiving client checks
+  its hash, type, size and dimensions before it shows it.
+- A personal message cannot hold line breaks, control characters or bidirectional controls, so
+  it cannot pass for other parts of the interface.
+
 ## Logs
 
-Never a password, token, invitation or message content; from phase 3 also never a file
+Never a password, token, invitation, personal message or message content; from phase 3 also never a file
 name, file content, content key, chat password, account secret, recovery phrase or
 identity key, on either side.

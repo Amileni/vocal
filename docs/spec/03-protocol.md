@@ -207,6 +207,27 @@ group position; `color` is `#rrggbb` or empty.
   (a `VoiceState` with `channel_id = 0`), sessions of disabled accounts and revoked tokens are
   closed (code 2), and every member gets a new `ServerState`.
 
+## Profiles (phase 3.5)
+
+An account shows a personal message and a picture beside its name. They are in every
+`VoiceState` of its sessions (`personal_message`, `avatar_hash`), whatever the channel.
+
+- `SetProfile { personal_message, avatar }`: an absent field is unchanged, an empty one
+  removed; reply `Ok`, and every member gets a `VoiceState` for each session of the account.
+  Everything is stored or nothing. At most 5 changes a minute per account
+  (`Error { RATE_LIMITED }`); a refused request does not count.
+  - `personal_message`: 80 characters (Unicode scalar values) at most, on one line. Spaces at
+    both ends are removed. Line breaks, control characters and bidirectional controls:
+    `BAD_REQUEST`.
+  - `avatar`: a JPEG of 256 × 256 pixels, 64 KiB at most (`TOO_LARGE`). The server checks only
+    the size and the first bytes (`BAD_REQUEST`), never the pixels: the receiving client does.
+- `GetProfiles { user_ids }`: `Profiles`, for present and absent accounts alike; 100 ids at most
+  (`BAD_REQUEST`). Unknown and disabled accounts are left out.
+- `GetAvatar { hash }`: `Avatar { data }`, by the BLAKE3 of the picture; `NOT_FOUND` when no
+  active account shows it any more.
+
+An older server answers `BAD_REQUEST` to the three requests.
+
 ## Kick
 
 `Kick { session_id, scope }` needs `KICK_MOVE` (`Error { FORBIDDEN }` otherwise, whether or

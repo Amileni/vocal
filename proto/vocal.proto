@@ -17,6 +17,9 @@ message ClientMessage {
     SetVoiceState set_voice_state = 22;
     Ping ping = 23;
     Logout logout = 24;                 // revokes the session token, reply Ok, then close
+    SetProfile set_profile = 25;        // 25-27: phase 3.5
+    GetProfiles get_profiles = 26;
+    GetAvatar get_avatar = 27;
     SendMessage send_message = 30;      // phase 3
     EditMessage edit_message = 31;
     DeleteMessage delete_message = 32;
@@ -60,6 +63,8 @@ message ServerMessage {
     VoiceState voice_state = 21;        // one member changed
     Pong pong = 23;
     Ok ok = 24;
+    Profiles profiles = 26;             // reply to GetProfiles
+    Avatar avatar = 27;                 // reply to GetAvatar
     MessageEvent message_event = 30;    // phase 3: live event, or the reply to Send/Edit/DeleteMessage
     SyncBatch sync_batch = 33;
     History history = 34;
@@ -136,6 +141,8 @@ message VoiceState {
   bool deafened = 6;
   bool connected = 7;      // false = the session is gone
   repeated Badge badges = 8;
+  string personal_message = 9;   // phase 3.5
+  bytes avatar_hash = 10;        // BLAKE3 of the profile picture, empty = none
 }
 message ServerState { repeated Channel channels = 1; repeated VoiceState members = 2; }
 
@@ -146,6 +153,24 @@ message Ping { uint64 client_time_ms = 1; }
 message Pong { uint64 client_time_ms = 1; }
 message Ok {}
 message Logout {}
+
+// Profiles (phase 3.5): what an account shows beside its name. The server reads them.
+// An absent field is unchanged, an empty one removed. Every member then receives a VoiceState
+// for each session of the account.
+message SetProfile {
+  optional string personal_message = 1;   // one line of 80 characters at most
+  optional bytes avatar = 2;              // JPEG, 256 x 256, 64 KiB at most
+}
+message GetProfiles { repeated uint64 user_ids = 1; }   // 100 at most
+message Profile {
+  uint64 user_id = 1;
+  string display_name = 2;
+  string personal_message = 3;
+  bytes avatar_hash = 4;
+}
+message Profiles { repeated Profile profiles = 1; }     // unknown and disabled accounts are left out
+message GetAvatar { bytes hash = 1; }                   // NOT_FOUND once no account shows it
+message Avatar { bytes data = 1; }
 
 // Invitation into the Member group, valid 7 days, single use.
 message CreateInvite {}
