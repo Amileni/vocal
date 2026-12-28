@@ -2,6 +2,7 @@
 // text, and only after validation, so a theme cannot inject CSS.
 import { isHexColor } from "./color";
 import { loadSavedTheme, resolvePalette, type ThemeFile } from "./model";
+import { personColors } from "./people";
 import { COLOR_NAMES } from "./variables";
 
 export function applyTheme(theme: ThemeFile, root: HTMLElement = document.documentElement) {
@@ -11,6 +12,9 @@ export function applyTheme(theme: ThemeFile, root: HTMLElement = document.docume
     if (isHexColor(value)) {
       root.style.setProperty(`--${name}`, value);
     }
+  }
+  for (const [i, color] of personColors(palette).entries()) {
+    root.style.setProperty(`--person-${i}`, color);
   }
   root.style.setProperty("color-scheme", theme.base === "light" ? "light" : "dark");
   try {

@@ -312,6 +312,15 @@ export function mentionedIds(text: string, people: Iterable<{ userId: number; na
   return [...ids];
 }
 
+// ---------------------------------------------------------------- time
+
+/** The time of a message: the hour today, the date as well before. */
+export function shortTime(ms: number, now: number, locale?: string): string {
+  const at = new Date(ms);
+  const today = at.toDateString() === new Date(now).toDateString();
+  return at.toLocaleString(locale, today ? { timeStyle: "short" } : { dateStyle: "short", timeStyle: "short" });
+}
+
 // ---------------------------------------------------------------- media
 
 /** The `vocal-media` URL of a message's picture (decision D11). */

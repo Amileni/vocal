@@ -20,18 +20,44 @@ export function InviteDialog({ onClose }: { onClose: () => void }) {
   };
   return (
     // The link is shown once: only the close buttons lose it.
-    <Dialog title="Invite a friend" label="Invite" keepOnOutsideClick ignoreEscape onClose={onClose}>
+    <Dialog
+      title="Invite a friend"
+      label="Invite"
+      keepOnOutsideClick
+      ignoreEscape
+      onClose={onClose}
+      footer={
+        <>
+          <span className="spacer" />
+          <button onClick={onClose}>Close</button>
+        </>
+      }>
       {error && <p className="notice">{error}</p>}
       {invite && (
         <>
-          <p>Send this link to one person. It works once, until {new Date(invite.expiresAtMs).toLocaleDateString()}.</p>
-          <input className="invite-url" readOnly value={invite.url} onFocus={(e) => e.target.select()} />
           <p>
-            <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+            Send this link to <strong>one person</strong>. It creates one account and stops working after
+            that.
           </p>
+          <div className="invite-row">
+            <input
+              className="invite-url"
+              aria-label="Invitation link"
+              readOnly
+              value={invite.url}
+              onFocus={(e) => e.target.select()}
+            />
+            <button className="primary" autoFocus onClick={copy}>
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <p className="hint">
+            Valid until {new Date(invite.expiresAtMs).toLocaleDateString(undefined, { dateStyle: "long" })}. This
+            link is shown only once.
+          </p>
+          <p className="notice good">Your friend picks a name, downloads vocal and joins.</p>
         </>
       )}
-      <button onClick={onClose}>Close</button>
     </Dialog>
   );
 }

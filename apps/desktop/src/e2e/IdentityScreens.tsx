@@ -45,18 +45,21 @@ function PasswordField({
   label,
   value,
   isNew = false,
+  wrong = false,
   onChange,
 }: {
   label: string;
   value: string;
   isNew?: boolean;
+  wrong?: boolean;
   onChange: (value: string) => void;
 }) {
   return (
     <label>
-      {label}
+      <strong>{label}</strong>
       <input
         type="password"
+        aria-invalid={wrong}
         autoComplete={isNew ? "new-password" : "off"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -73,23 +76,24 @@ function NewPasswordFields({ value, onChange }: { value: NewPassword; onChange: 
   const problem = passwordProblem(value.password, value.again);
   return (
     <>
-      <p>
-        At least 10 characters, and not your account password: the server receives that one. A few
-        unrelated words are easy to remember and hard to guess.
-      </p>
       <PasswordField
         label="New chat password"
         isNew
         value={value.password}
         onChange={(password) => onChange({ ...value, password })}
       />
+      <p className="hint">
+        At least 10 characters, and not your account password: the server receives that one. A few
+        unrelated words are easy to remember and hard to guess.
+      </p>
       <PasswordField
         label="Same password again"
         isNew
+        wrong={value.again !== "" && problem !== null}
         value={value.again}
         onChange={(again) => onChange({ ...value, again })}
       />
-      {value.again !== "" && problem && <p className="chat-time">{problem}</p>}
+      {value.again !== "" && problem && <p className="hint field-error">{problem}</p>}
     </>
   );
 }

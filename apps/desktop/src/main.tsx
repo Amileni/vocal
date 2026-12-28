@@ -7,6 +7,7 @@ import "./styles/frame.css";
 import "./styles/controls.css";
 import "./styles/chat.css";
 import "./styles/dialogs.css";
+import "./styles/people.css";
 import { applyTheme, cachedTheme } from "./theme/apply";
 
 // Colors are set before the first render, from the last theme applied; the saved theme

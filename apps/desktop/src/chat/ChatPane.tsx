@@ -5,6 +5,8 @@ import { api, errorText, type Attachment, type Channel, type Draft, type Member,
 import { ContextMenu, MenuItem } from "../components/ContextMenu";
 import { Dialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
+import { Avatar } from "../components/Avatar";
+import { personClass, personOf, type People } from "../people";
 import { nativeMenuAllowed } from "../ui";
 import { MessageText } from "./Markdown";
 import {
@@ -13,6 +15,7 @@ import {
   mentionCandidates,
   mentionQuery,
   mentionedIds,
+  shortTime,
   timeline,
   typingNames,
   typingText,
@@ -27,6 +30,8 @@ type Props = {
   state: ChatState;
   /** Connected members, for mentions. */
   members: Member[];
+  /** Pictures and names of the authors. */
+  people: People;
   myUserId: number | undefined;
   composer: Draft;
   onComposer: (draft: Draft) => void;
@@ -43,9 +48,9 @@ type Pending = { key: number; name: string; size: number; id: number | null; err
 
 let nextKey = 1;
 
-function time(ms: number) {
-  return new Date(ms).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
-}
+const fullTime = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
+
+const messageId = (id: number) => `chat-message-${id}`;
 
 export function ChatPane(props: Props) {
   const { channel, chat, state, members, myUserId, composer, onComposer, attachRef } = props;
@@ -97,7 +102,8 @@ export function ChatPane(props: Props) {
     if (list && atBottom.current) {
       list.scrollTop = list.scrollHeight;
     }
-  }, [last, channel.id]);
+    // The quote above the field takes some of the list's height.
+  }, [last, channel.id, composer.replyTo]);
 
   // Attachments waiting are dropped when the channel changes.
   useEffect(() => {
@@ -200,12 +206,16 @@ export function ChatPane(props: Props) {
     const parent = m.replyTo ? byId.get(m.replyTo) : undefined;
     const mayDelete = m.own || channel.canManageMessages;
     const edited = m.editedAtMs !== 0 && m.kind === "content";
-    const classes = ["chat-message", m.mentionsMe && "mention", continued && "continued"];
+    const author = personOf(props.people, m.authorId, m.authorName);
+    const classes = ["chat-message", personClass(m.authorId), m.mentionsMe && "mention", continued && "continued"];
     return (
       <article
         key={m.id}
+        id={messageId(m.id)}
+        // A quote of this message moves here.
+        tabIndex={-1}
         className={classes.filter(Boolean).join(" ")}
-        aria-label={`${m.authorName}, ${time(m.createdAtMs)}`}
+        aria-label={`${m.authorName}, ${fullTime(m.createdAtMs)}`}
         onContextMenu={(e) => {
           const target = e.target as Element;
           if (m.kind !== "content" || nativeMenuAllowed(target)) {
@@ -221,13 +231,7 @@ export function ChatPane(props: Props) {
           });
         }}
       >
-        {m.replyTo !== 0 && (
-          <blockquote className="chat-quote">
-            {parent
-              ? `${parent.authorName}: ${parent.kind === "content" ? parent.text.slice(0, 140) : "message deleted"}`
-              : "Reply to an earlier message"}
-          </blockquote>
-        )}
+        {!continued && <Avatar person={author} size="small" />}
         <header>
           {!continued && <span className="chat-author">{m.authorName}</span>}
           {(continued ? [] : m.authorBadges).map((b) => (
@@ -244,7 +248,9 @@ export function ChatPane(props: Props) {
               {b.name}
             </span>
           ))}
-          <time className="chat-time">{time(m.createdAtMs)}</time>
+          <time className="chat-time" title={fullTime(m.createdAtMs)}>
+            {shortTime(m.createdAtMs, now)}
+          </time>
           {edited && !continued && <span className="chat-time">(edited)</span>}
           <span className="spacer" />
           {m.kind === "content" && channel.canSend && (
@@ -263,6 +269,16 @@ export function ChatPane(props: Props) {
             </button>
           )}
         </header>
+        {m.replyTo !== 0 && (
+          <Quote
+            message={parent}
+            onClick={() => {
+              const original = parent && document.getElementById(messageId(parent.id));
+              original?.scrollIntoView({ block: "center" });
+              original?.focus({ preventScroll: true });
+            }}
+          />
+        )}
         {confirmDelete === m.id && (
           <p className="chat-confirm">
             Delete this message for everyone?{" "}
@@ -353,7 +369,7 @@ export function ChatPane(props: Props) {
         }
       }}
     >
-      <h2 className="chat-title">#{channel.name}</h2>
+      <h2 className="chat-title">{channel.name}</h2>
       <div
         className="chat-list"
         ref={listRef}
@@ -368,7 +384,10 @@ export function ChatPane(props: Props) {
           </button>
         )}
         {chat.loaded && chat.messages.length === 0 && (
-          <p className="chat-placeholder">No messages yet.</p>
+          <p className="chat-empty">
+            <strong>No message yet</strong>
+            {channel.canSend ? "Write the first one below." : "You may read this channel, not write in it."}
+          </p>
         )}
         {timeline(chat, state.notices.get(channel.id)).map((item) =>
           item.kind === "message" ? (
@@ -388,12 +407,13 @@ export function ChatPane(props: Props) {
         <IdentityWarning key={userId} userId={userId} name={name} onAccept={props.onAccept} />
       ))}
       {replyTarget && (
-        <p className="chat-replying">
-          Replying to {replyTarget.authorName}{" "}
+        <div className="chat-replying">
+          <span>Replying to</span>
+          <Quote message={replyTarget} />
           <button className="link" onClick={() => onComposer({ ...composer, replyTo: 0 })}>
             Cancel
           </button>
-        </p>
+        </div>
       )}
       {pending.length > 0 && (
         <ul className="chat-pending">
@@ -431,7 +451,7 @@ export function ChatPane(props: Props) {
           ref={inputRef}
           rows={2}
           disabled={!channel.canSend}
-          placeholder={channel.canSend ? `Message #${channel.name}` : "You may not write in this channel"}
+          placeholder={channel.canSend ? `Message ${channel.name}` : "You may not write in this channel"}
           value={composer.text}
           maxLength={4000}
           onChange={(e) => {
@@ -498,6 +518,29 @@ export function ChatPane(props: Props) {
         />
       )}
     </section>
+  );
+}
+
+/**
+ * The message a reply answers: in its own frame and in the color of its author, so that it is
+ * not taken for the reply. `message` is undefined when it was not loaded.
+ */
+function Quote({ message, onClick }: { message: Message | undefined; onClick?: () => void }) {
+  if (!message) {
+    return <blockquote className="chat-quote chat-placeholder">Reply to an earlier message</blockquote>;
+  }
+  const text =
+    message.kind !== "content"
+      ? "Message deleted"
+      : message.text.slice(0, 200) || message.attachments.map((a) => a.name).join(", ");
+  return (
+    <blockquote className={`chat-quote ${personClass(message.authorId)}`}>
+      <span className="chat-author">{message.authorName}</span>
+      <span className="chat-quote-text">{text}</span>
+      {onClick && (
+        <button className="chat-quote-go" aria-label="Show the original message" title="Show the original message" onClick={onClick} />
+      )}
+    </blockquote>
   );
 }
 

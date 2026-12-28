@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type KickScope, type Member, type PersonVolume } from "../api";
+import { api, errorText, type KickScope, type Member, type PersonVolume, type Profile } from "../api";
 import { volumeOf } from "../settings";
+import { Avatar } from "./Avatar";
 import { ContextMenu, MenuItem } from "./ContextMenu";
 
 type Props = {
   member: Member;
+  person: Profile;
+  speaking: boolean;
   x: number;
   y: number;
   chatReady?: boolean;
@@ -16,7 +19,7 @@ type Props = {
  * Local volume (0 to 200 %) and local mute of one person, remembered per server and user; with
  * the permission, removing them from the channel or from the server.
  */
-export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props) {
+export function MemberMenu({ member, person, speaking, x, y, chatReady, canKick, onClose }: Props) {
   const [volume, setVolume] = useState<PersonVolume | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -36,12 +39,29 @@ export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props)
     api.kick(member.sessionId, scope).then(onClose, (e: unknown) => setError(errorText(e)));
 
   return (
-    <ContextMenu x={x} y={y} label={member.displayName} onClose={onClose}>
+    <ContextMenu
+      x={x}
+      y={y}
+      label={member.displayName}
+      onClose={onClose}
+      heading={
+        <div className="menu-person">
+          <Avatar person={person} size="medium" speaking={speaking} />
+          <div>
+            <strong>{member.displayName}</strong>
+            {person.personalMessage && <div className="hint">{person.personalMessage}</div>}
+          </div>
+        </div>
+      }
+    >
       {error && <p className="notice">{error}</p>}
+      <hr />
       {volume && (
         <>
           <label>
-            Volume: {Math.round(volume.volume * 100)} %
+            <span className="menu-value">
+              Volume <span>{Math.round(volume.volume * 100)} %</span>
+            </span>
             <input
               type="range"
               min={0}
@@ -61,10 +81,10 @@ export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props)
           </label>
         </>
       )}
+      {chatReady && <hr />}
       {chatReady &&
         (code === null ? (
-          <button
-            className="link"
+          <MenuItem
             onClick={() =>
               api.safetyCode(member.userId).then(
                 (c) => setCode(c ?? "Not met in the chat yet."),
@@ -73,7 +93,7 @@ export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props)
             }
           >
             Safety code
-          </button>
+          </MenuItem>
         ) : (
           <p className="safety-code" title="Compare it with the code their vocal shows for them">
             {code}
@@ -81,10 +101,11 @@ export function MemberMenu({ member, x, y, chatReady, canKick, onClose }: Props)
         ))}
       {canKick && (
         <>
-          <MenuItem danger onClick={() => void kick("channel")}>
+          <hr />
+          <MenuItem icon="leave" danger onClick={() => void kick("channel")}>
             Kick from channel
           </MenuItem>
-          <MenuItem danger onClick={() => void kick("server")}>
+          <MenuItem icon="leave" danger onClick={() => void kick("server")}>
             Kick from server
           </MenuItem>
         </>

@@ -14,6 +14,7 @@ import {
   mentionedIds,
   reduceChat,
   setIdentityChanges,
+  shortTime,
   timeline,
   switchDraft,
   typingNames,
@@ -285,5 +286,14 @@ describe("encryption events", () => {
     expect([...state.identityChanges]).toEqual([[8, "Bob"]]);
     state = setIdentityChanges(state, []);
     expect(state.identityChanges.size).toBe(0);
+  });
+});
+
+describe("shortTime", () => {
+  const now = new Date(2026, 11, 28, 18, 0).getTime();
+
+  it("today shows the time only, any other day its date too", () => {
+    expect(shortTime(new Date(2026, 11, 28, 9, 5).getTime(), now, "en-GB")).toBe("09:05");
+    expect(shortTime(new Date(2026, 11, 27, 9, 5).getTime(), now, "en-GB")).toBe("27/12/2026, 09:05");
   });
 });

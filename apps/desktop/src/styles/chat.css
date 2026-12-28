@@ -1,19 +1,22 @@
 /* Chat (T3.9). Colors come from the theme's `chat` group. */
 .chat { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--chat-bg); color: var(--chat-text); }
-.chat-title { margin: 0; padding: 0.5rem 1rem; font-size: 1rem; color: var(--link); background: linear-gradient(var(--bg-surface), var(--bg-hover)); border-bottom: 1px solid var(--border); }
+.chat-title { flex: none; margin: 0; padding: 0.6rem 1rem; font-size: 1.1rem; color: var(--link); background: linear-gradient(var(--bg-surface), var(--bg-hover)); border-bottom: 1px solid var(--border); }
 .chat-list { flex: 1; overflow-y: auto; padding: 0.5rem 0; }
 .chat-older { margin: 0.3rem 1rem; color: var(--chat-link); }
-.chat-message { position: relative; padding: 0.15rem 1rem; }
-.chat-message:not(.continued) { margin-top: 0.5rem; }
+/* The text stands apart from the names: it starts at the same place, right of the pictures. */
+.chat-message { position: relative; padding: 0.1rem 1rem 0.1rem 3.9rem; border-left: 3px solid transparent; line-height: 1.4; }
+.chat-message:not(.continued) { margin-top: 0.9rem; min-height: 2.1rem; }
+.chat-message > .avatar { position: absolute; left: 1rem; top: 0.25rem; }
+.chat-message:focus { outline: 2px solid var(--field-focus); outline-offset: -2px; }
 /* A message in a row: its time and actions show over its right end, on hover. */
 .chat-message.continued header { position: absolute; top: 0; right: 1rem; padding: 0.1rem 0.4rem; border-radius: 6px; background: var(--bg-raised); visibility: hidden; }
 .chat-message.continued:hover header { visibility: visible; }
 .chat-message:hover { background: var(--chat-hover); }
-.chat-message.mention { background: var(--chat-mention-bg); }
+.chat-message.mention { background: var(--chat-mention-bg); border-left-color: var(--accent-2); }
 .chat-message header { display: flex; align-items: baseline; gap: 0.5rem; }
 .chat-message header button.link { font-size: 0.8em; color: var(--chat-muted); visibility: hidden; }
 .chat-message:hover header button.link { visibility: visible; }
-.chat-author { font-weight: 600; }
+.chat-author { font-weight: 700; color: var(--person); }
 .chat-badge { font-size: 0.75em; color: var(--chat-muted); border: 1px solid var(--border); border-radius: 4px; padding: 0 0.3rem; }
 .chat-time { font-size: 0.75em; color: var(--chat-muted); }
 .chat-text { overflow-wrap: anywhere; }
@@ -21,9 +24,17 @@
 .chat-text code, .chat-text pre { background: var(--chat-code-bg); border-radius: 4px; padding: 0 0.25rem; }
 .chat-text pre { padding: 0.4rem; overflow-x: auto; }
 .chat-link, .chat-text a { color: var(--chat-link); }
-.chat-quote { margin: 0 0 0.2rem; padding-left: 0.5rem; border-left: 3px solid var(--border-strong); color: var(--chat-muted); font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* What a reply answers: a frame of its own, with the color of the person quoted. */
+.chat-quote { position: relative; box-sizing: border-box; width: fit-content; max-width: min(34rem, 100%); margin: 0.2rem 0 0.3rem; padding: 0.25rem 0.7rem 0.3rem; border: 1px solid var(--border); border-left: 4px solid var(--person, var(--border-strong)); border-radius: 4px; background: var(--chat-bg); color: var(--chat-muted); font-size: 0.88em; }
+.chat-quote > .chat-author { display: block; }
+.chat-quote-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.chat-quote:has(.chat-quote-go:hover) { border-color: var(--selection-border); border-left-color: var(--person); }
+/* The whole frame leads to the original. */
+button.chat-quote-go, button.chat-quote-go:hover:not(:disabled), button.chat-quote-go:active:not(:disabled) { position: absolute; inset: 0; padding: 0; border: none; background: none; box-shadow: none; }
 .chat-placeholder { color: var(--chat-muted); font-style: italic; margin: 0.2rem 0; padding: 0 1rem; }
-.chat-message .chat-placeholder { padding: 0; }
+.chat-message .chat-placeholder:not(.chat-quote) { padding: 0; }
+.chat-empty { display: flex; flex-direction: column; gap: 0.3rem; margin: auto; padding: 3rem 1rem; text-align: center; color: var(--chat-muted); }
+.chat-empty strong { font-size: 1.1rem; color: var(--chat-text); }
 .chat-confirm { margin: 0.2rem 0; }
 .chat-edit { width: 100%; box-sizing: border-box; }
 .chat-attachments { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.3rem; }
@@ -38,6 +49,9 @@
 .chat-pending, .chat-mentions { list-style: none; display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .chat-progress { display: flex; align-items: center; gap: 0.5rem; }
 .chat-progress progress { flex: 1; }
+.chat-replying { display: flex; align-items: center; gap: 0.6rem; }
+.chat-replying .chat-quote { flex: 1; min-width: 0; max-width: none; margin: 0; }
+.chat-replying .chat-quote-text { -webkit-line-clamp: 1; }
 .chat-composer { display: flex; align-items: flex-end; gap: 0.5rem; padding: 0.6rem 1rem 0.8rem; background: linear-gradient(var(--bg-surface), var(--bg-hover)); border-top: 1px solid var(--border); }
 .chat-composer textarea { flex: 1; resize: none; }
 .chat-attach { position: relative; }

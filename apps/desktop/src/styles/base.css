@@ -20,7 +20,10 @@ h2, h3 { font-weight: 600; }
 .icon { flex: none; vertical-align: -0.15em; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .spacer { flex: 1; }
+.hint { margin: 0; color: var(--text-muted); font-size: 0.88em; }
+.hint.field-error { color: var(--danger); }
 .status { color: var(--warning); }
 .notice { overflow-wrap: anywhere; background: var(--warning-bg); border: 1px solid var(--warning-border); padding: 0.5rem; border-radius: 4px; margin: 0.5rem 0; }
+.notice.good { background: var(--info-bg); border-color: var(--info-border); }
 .notice.warning { border-left: 4px solid var(--warning); padding-left: 0.5rem; }
 .update { display: flex; align-items: center; gap: 0.6rem; background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 4px; padding: 0.5rem 0.8rem; }
