@@ -499,6 +499,14 @@ async fn chat_history(
 }
 
 #[tauri::command]
+async fn channel_members(
+    core: State<'_, Arc<Core>>,
+    channel_id: u64,
+) -> Result<Vec<profiles::ProfileView>, CommandError> {
+    core.channel_members(channel_id).await
+}
+
+#[tauri::command]
 async fn chat_send(
     core: State<'_, Arc<Core>>,
     request: chat::SendRequest,
@@ -861,6 +869,7 @@ pub fn run() -> tauri::Result<()> {
             mentions_read,
             chat_summary,
             chat_history,
+            channel_members,
             chat_send,
             chat_cancel_send,
             chat_attach,

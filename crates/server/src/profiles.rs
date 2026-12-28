@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use vocal_protocol::pb;
+use vocal_protocol::perm::VIEW_CHANNEL;
 
 use crate::db::DbError;
+use crate::perm;
 use crate::rate::RateWindow;
 
 /// Longest personal message, in Unicode scalar values.
@@ -189,6 +191,33 @@ pub(crate) fn list(conn: &Connection, user_ids: &[u64]) -> Result<Vec<pb::Profil
             })
             .optional()?;
         profiles.extend(profile);
+    }
+    Ok(profiles)
+}
+
+/// The active accounts that may see a channel, by name.
+pub(crate) fn of_channel(conn: &Connection, channel_id: u64) -> Result<Vec<pb::Profile>, DbError> {
+    let mut statement = conn.prepare(
+        "SELECT u.id, u.display_name, u.personal_message, a.hash FROM users u
+         LEFT JOIN avatars a ON a.user_id = u.id WHERE u.disabled = 0
+         ORDER BY u.display_name COLLATE NOCASE, u.id",
+    )?;
+    let accounts = statement
+        .query_map([], |row| {
+            Ok(pb::Profile {
+                user_id: u64::try_from(row.get::<_, i64>(0)?).unwrap_or(0),
+                display_name: row.get(1)?,
+                personal_message: row.get(2)?,
+                avatar_hash: row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut profiles = Vec::new();
+    for account in accounts {
+        let bits = perm::user_permissions(conn, account.user_id, Some(channel_id))?;
+        if bits & VIEW_CHANNEL != 0 {
+            profiles.push(account);
+        }
     }
     Ok(profiles)
 }

@@ -152,7 +152,8 @@ identity.
 - Personal messages and profile pictures are not end-to-end encrypted: like usernames, they
   show everywhere at once, before the chat is unlocked and for absent people. Whoever controls
   the server reads them.
-- Any member can list the active accounts with `GetProfiles`, since ids follow each other;
+- Any member can list the active accounts with `GetProfiles`, since ids follow each other, and
+  who may see a channel it sees with `ListMembers`;
   before, a member only saw the people it met. Accepted among people invited to one server;
   disabled accounts are left out.
 - The server never decodes a picture. It comes from another member: the receiving client checks

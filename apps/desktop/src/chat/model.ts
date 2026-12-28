@@ -264,15 +264,18 @@ export function mentionQuery(text: string, caret: number): string | null {
   return /[\n@]/.test(query) || query.length > 32 ? null : query;
 }
 
-/** Members whose name starts with the query, without repeats, at most `limit`. */
-export function mentionCandidates(members: Iterable<Member>, query: string, limit = 8) {
+/** Someone who can be mentioned. */
+export type Mentionable = Pick<Member, "userId" | "displayName">;
+
+/** People whose name starts with the query, without repeats, at most `limit`. */
+export function mentionCandidates<P extends Mentionable>(people: Iterable<P>, query: string, limit = 20): P[] {
   const seen = new Set<number>();
   const q = query.toLocaleLowerCase();
-  const found: Member[] = [];
-  for (const m of members) {
-    if (!seen.has(m.userId) && m.displayName.toLocaleLowerCase().startsWith(q)) {
-      seen.add(m.userId);
-      found.push(m);
+  const found: P[] = [];
+  for (const p of people) {
+    if (!seen.has(p.userId) && p.displayName.toLocaleLowerCase().startsWith(q)) {
+      seen.add(p.userId);
+      found.push(p);
     }
   }
   return found
@@ -290,23 +293,71 @@ export function applyMention(text: string, caret: number, name: string) {
   };
 }
 
-/** User ids mentioned in a text: `@Name` for a known member, followed by a non-word. */
+/** A name put in the text with Tab: what was typed is kept, so that Tab can go to the next. */
+export interface Completion {
+  /** The text and the caret it gave. It lasts while they stay so. */
+  text: string;
+  caret: number;
+  typed: { text: string; caret: number };
+  userId: number;
+}
+
+export interface MentionChoice<P extends Mentionable = Mentionable> {
+  candidates: P[];
+  /** Index of the highlighted candidate. */
+  selected: number;
+  /** The highlighted name is already in the text. */
+  completed: boolean;
+  typed: { text: string; caret: number };
+}
+
+/** The names to offer for the text being written, `last` being the latest completion. */
+export function mentionChoice<P extends Mentionable>(
+  text: string,
+  caret: number,
+  last: Completion | null,
+  people: Iterable<P>,
+): MentionChoice<P> {
+  const current = last !== null && last.text === text && last.caret === caret ? last : null;
+  const typed = current?.typed ?? { text, caret };
+  const query = mentionQuery(typed.text, typed.caret);
+  const candidates = query === null ? [] : mentionCandidates(people, query);
+  const index = current ? candidates.findIndex((p) => p.userId === current.userId) : -1;
+  return { candidates, selected: Math.max(index, 0), completed: index >= 0, typed };
+}
+
+/** Tab (`step` 1) or Shift+Tab (-1): the next name in place of what was typed. */
+export function stepMention(choice: MentionChoice, step: 1 | -1): Completion | null {
+  const { candidates, selected, completed, typed } = choice;
+  const count = candidates.length;
+  if (count === 0) {
+    return null;
+  }
+  const first = step === 1 ? 0 : count - 1;
+  const person = candidates[completed ? (selected + step + count) % count : first];
+  return { ...applyMention(typed.text, typed.caret, person.displayName), typed, userId: person.userId };
+}
+
+/**
+ * User ids mentioned in a text: `@Name` for a known member, followed by a non-word. Where
+ * several names fit, the longest: `@bob-2` is not for `bob`.
+ */
 export function mentionedIds(text: string, people: Iterable<{ userId: number; name: string }>) {
+  const known = [...people];
   const ids = new Set<number>();
-  for (const p of people) {
-    let from = 0;
-    for (;;) {
-      const i = text.indexOf(`@${p.name}`, from);
-      if (i < 0) {
-        break;
-      }
-      const after = text[i + p.name.length + 1];
-      const before = i === 0 ? " " : text[i - 1];
-      if (/\s|^$/.test(before) && (after === undefined || !/[\p{L}\p{N}_]/u.test(after))) {
+  for (let i = text.indexOf("@"); i >= 0; i = text.indexOf("@", i + 1)) {
+    if (i > 0 && !/\s/.test(text[i - 1])) {
+      continue;
+    }
+    const here = known.filter(({ name }) => {
+      const after = text[i + name.length + 1];
+      return text.startsWith(name, i + 1) && (after === undefined || !/[\p{L}\p{N}_]/u.test(after));
+    });
+    const longest = Math.max(...here.map((p) => p.name.length));
+    for (const p of here) {
+      if (p.name.length === longest) {
         ids.add(p.userId);
-        break;
       }
-      from = i + 1;
     }
   }
   return [...ids];
