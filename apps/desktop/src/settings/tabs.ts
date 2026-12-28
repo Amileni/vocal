@@ -6,6 +6,7 @@ export type TabProps = { settings: Settings; apply: (next: Settings) => void };
 
 export const TABS = [
   { id: "voice", label: "Voice", icon: "microphone" },
+  { id: "shortcuts", label: "Shortcuts", icon: "keyboard" },
   { id: "appearance", label: "Appearance", icon: "settings" },
   { id: "chat", label: "Chat", icon: "chat" },
   { id: "chatDevices", label: "Chat devices", icon: "screen" },

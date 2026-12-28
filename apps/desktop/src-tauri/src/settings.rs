@@ -12,6 +12,7 @@ use vocal_audio::{Backend, DeviceOptions, ProcessingSettings};
 use vocal_client_core::{MAX_USER_VOLUME, TransmitMode};
 
 use crate::glass::{Behind, MAX_BLUR};
+use crate::shortcuts::Shortcuts;
 
 /// File name inside the application data folder.
 pub const FILE_NAME: &str = "settings.json";
@@ -159,7 +160,7 @@ impl PersonVolume {
 }
 
 /// Raised when saved settings must be adapted ([`Settings::load`]).
-const SETTINGS_VERSION: u32 = 1;
+const SETTINGS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -173,8 +174,7 @@ pub struct Settings {
     pub username: String,
     pub fingerprint: String,
     pub transmit: Transmit,
-    /// Push-to-talk key or mouse button, as [`crate::ptt::Binding`] writes it; `None`: unset.
-    pub ptt_key: Option<String>,
+    pub shortcuts: Shortcuts,
     /// Voice activity threshold, in dBFS.
     pub vad_threshold_db: f32,
     pub processing: Processing,
@@ -219,7 +219,7 @@ impl Default for Settings {
             username: String::new(),
             fingerprint: String::new(),
             transmit: Transmit::default(),
-            ptt_key: None,
+            shortcuts: Shortcuts::default(),
             vad_threshold_db: ProcessingSettings::default().vad_threshold_db,
             processing: Processing::default(),
             audio: AudioSettings::default(),
@@ -280,6 +280,12 @@ impl Settings {
             // Echo cancellation used to be on for everyone, so a saved `true` says nothing
             // about what the user wants.
             self.processing.echo_cancellation = false;
+        }
+        if self.settings_version < 2
+            && let Some(key) = self.unknown.remove("pttKey")
+        {
+            // The only shortcut there was.
+            self.shortcuts.push_to_talk = key.as_str().map(str::to_owned);
         }
         self.settings_version = self.settings_version.max(SETTINGS_VERSION);
         self
@@ -466,6 +472,37 @@ mod tests {
     }
 
     #[test]
+    fn ptt_key_survives_the_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        for key in ["LControl", "Mouse4", "F13"] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{ "settingsVersion": 1, "transmit": "pushToTalk", "pttKey": "{key}",
+                         "processing": {{ "echoCancellation": true }} }}"#
+                ),
+            )
+            .unwrap();
+            let settings = Settings::load(&path);
+            assert_eq!(
+                settings.shortcuts,
+                Shortcuts {
+                    push_to_talk: Some(key.to_owned()),
+                    ..Shortcuts::default()
+                }
+            );
+            assert_eq!(settings.shortcuts.mute, None);
+            assert!(settings.processing.echo_cancellation, "set since version 1");
+            assert!(settings.unknown.is_empty());
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path), settings);
+        }
+        std::fs::write(&path, r#"{ "settingsVersion": 1, "pttKey": null }"#).unwrap();
+        assert_eq!(Settings::load(&path).shortcuts, Shortcuts::default());
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join(FILE_NAME);
@@ -473,7 +510,11 @@ mod tests {
             server: "vocal.example.org:4433".to_owned(),
             username: "alice".to_owned(),
             transmit: Transmit::PushToTalk,
-            ptt_key: Some("Mouse4".to_owned()),
+            shortcuts: Shortcuts {
+                push_to_talk: Some("Mouse4".to_owned()),
+                next_channel: None,
+                ..Shortcuts::default()
+            },
             vad_threshold_db: -38.0,
             audio: AudioSettings {
                 api: AudioApi::Cpal,
@@ -494,7 +535,7 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"pttKey\": \"Mouse4\""), "{text}");
+        assert!(text.contains("\"pushToTalk\": \"Mouse4\""), "{text}");
         assert!(!dir.path().join("sub").join("settings.json.tmp").exists());
     }
 

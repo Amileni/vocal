@@ -32,9 +32,10 @@ Every drawing is original.
 ## Built
 
 The application, in the three themes: [sign-in, main window, menu](built/t3.5.3-1.webp) and
-[dialogs and settings](built/t3.5.3-2.webp) (T3.5.3, in a browser with sample data). [Settings in tabs](built/t3.5.5.webp) (T3.5.5).
 [dialogs and settings](built/t3.5.3-2.webp) (T3.5.3, in a browser with sample data).
+[Settings in tabs](built/t3.5.5.webp) (T3.5.5).
 [The notification area icon](built/t3.5.8.webp) (T3.5.8): from top to bottom idle, in voice, the two steps of speaking,
 muted, deafened, then two with an unread mention; at 16, 20, 24 and 32 pixels, each also enlarged.
 The invitation page: [on a computer](built/t3.5.9-1.webp) and [on a phone](built/t3.5.9-2.webp)
 (T3.5.9).
+[Shortcuts](built/t3.5.6.webp) (T3.5.6).

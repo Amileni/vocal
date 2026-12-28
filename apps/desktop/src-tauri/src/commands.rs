@@ -21,8 +21,8 @@ use crate::chat::{
     Notifier, PEOPLE, Person, SendRequest, draft_name,
 };
 use crate::profiles::{AvatarHash, ProfileRequest, ProfileView, avatar_name};
-use crate::ptt::{Binding, Watched};
-use crate::settings::{AudioSettings, PersonVolume, Settings};
+use crate::settings::{AudioSettings, PersonVolume, Settings, Transmit};
+use crate::shortcuts::{GlobalAction, Globals, Watched};
 use crate::tokens::TokenStore;
 use crate::view::View;
 
@@ -382,8 +382,8 @@ pub struct Core {
     /// `None`: settings are not saved (tests).
     settings_path: Option<std::path::PathBuf>,
     ptt_pressed: std::sync::atomic::AtomicBool,
-    /// The push-to-talk binding the watcher follows.
-    ptt: Arc<Watched>,
+    /// The shortcuts the watcher follows.
+    shortcuts: Arc<Watched>,
     /// What the interface shows, for a window shown later and the notification area menu.
     view: Arc<Mutex<View>>,
     /// The chat's state, with the unread mentions (the dot of the notification area icon).
@@ -423,8 +423,8 @@ impl Core {
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
-        let ptt = Arc::new(Watched::default());
-        ptt.set(binding(&settings));
+        let shortcuts = Arc::new(Watched::default());
+        shortcuts.set(globals(&settings));
         let view = Arc::new(Mutex::new(View::default()));
         let chat = Arc::new(ChatShared::default());
         chat.set_prefs(notify_prefs(&settings));
@@ -449,7 +449,7 @@ impl Core {
             settings: Mutex::new(settings),
             settings_path,
             ptt_pressed: std::sync::atomic::AtomicBool::new(false),
-            ptt,
+            shortcuts,
             view,
             chat,
             chat_dir: None,
@@ -531,9 +531,20 @@ impl Core {
         }
     }
 
-    /// The binding the push-to-talk watcher follows.
-    pub fn ptt_binding(&self) -> Arc<Watched> {
-        self.ptt.clone()
+    /// The shortcuts the watcher follows.
+    pub fn watched_shortcuts(&self) -> Arc<Watched> {
+        self.shortcuts.clone()
+    }
+
+    /// Does what a global shortcut asks; push-to-talk ([`Core::set_ptt`]) and showing the
+    /// window are not done here.
+    pub async fn shortcut_action(&self, action: GlobalAction) -> Result<(), CommandError> {
+        match action {
+            GlobalAction::Mute => self.tray_action(TrayAction::Mute).await,
+            GlobalAction::Deafen => self.tray_action(TrayAction::Deafen).await,
+            GlobalAction::LeaveVoice => self.leave().await,
+            GlobalAction::PushToTalk | GlobalAction::ShowWindow => Ok(()),
+        }
     }
 
     /// The push-to-talk key went down or up.
@@ -561,13 +572,9 @@ impl Core {
     /// without reconnecting. The volumes are kept as they are (see [`Core::set_volume`]).
     pub fn update_settings(&self, new: Settings) -> Result<(), CommandError> {
         let new = new.sanitized();
-        if let Some(key) = new.ptt_key.as_deref()
-            && key.parse::<Binding>().is_err()
-        {
-            return Err(CommandError::Invalid(format!(
-                "unknown push-to-talk key {key:?}"
-            )));
-        }
+        new.shortcuts
+            .check_change(&lock(&self.settings).shortcuts)
+            .map_err(CommandError::Invalid)?;
         let old = {
             let mut settings = lock(&self.settings);
             let volumes = std::mem::take(&mut settings.volumes);
@@ -581,7 +588,7 @@ impl Core {
             self.save(&settings);
             old
         };
-        self.ptt.set(binding(&new));
+        self.shortcuts.set(globals(&new));
         self.chat.set_prefs(notify_prefs(&new));
         if old.max_upload_mib_per_s != new.max_upload_mib_per_s {
             // The next connection uses it.
@@ -1349,8 +1356,10 @@ impl Core {
     }
 }
 
-fn binding(settings: &Settings) -> Option<Binding> {
-    settings.ptt_key.as_deref().and_then(|k| k.parse().ok())
+fn globals(settings: &Settings) -> Globals {
+    settings
+        .shortcuts
+        .global(settings.transmit == Transmit::PushToTalk)
 }
 
 /// The server's refusal of a channel change, in words for the user.

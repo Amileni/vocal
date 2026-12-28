@@ -202,6 +202,21 @@ export type Transmit = "pushToTalk" | "voiceActivity" | "continuous";
 
 export type PersonVolume = { volume: number; muted: boolean };
 
+/** Keyboard shortcuts as saved (`Ctrl+Shift+M`, `Mouse4`); null: none. */
+export type Shortcuts = {
+  /** The first five work everywhere, the others while vocal is in front. */
+  pushToTalk: string | null;
+  mute: string | null;
+  deafen: string | null;
+  leaveVoice: string | null;
+  showWindow: string | null;
+  previousChannel: string | null;
+  nextChannel: string | null;
+  nextUnread: string | null;
+  attachFile: string | null;
+  openSettings: string | null;
+};
+
 export type Settings = {
   /** Written by the application; sent back unchanged. */
   settingsVersion: number;
@@ -209,7 +224,7 @@ export type Settings = {
   username: string;
   fingerprint: string;
   transmit: Transmit;
-  pttKey: string | null;
+  shortcuts: Shortcuts;
   vadThresholdDb: number;
   processing: {
     enabled: boolean;
@@ -357,7 +372,10 @@ export const api = {
   safetyCode: (userId: number) => invoke<string | null>("safety_code", { userId }),
   identityChanges: () => invoke<IdentityChange[]>("identity_changes"),
   acceptIdentityChange: (userId: number) => invoke<void>("accept_identity_change", { userId }),
-  capturePttKey: () => invoke<string | null>("capture_ptt_key"),
+  captureShortcut: (pushToTalk: boolean) =>
+    invoke<string | null>("capture_shortcut", { pushToTalk }),
+  /** No global shortcut acts while the window awaits a key. */
+  pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
   takeOpenLink: () => invoke<LinkOutcome | null>("take_open_link"),
   /// A nudge only: the link itself is taken with `takeOpenLink`, so it is used once.
   onOpenLink: (handler: () => void): Promise<UnlistenFn> =>

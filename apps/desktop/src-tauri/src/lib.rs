@@ -12,6 +12,7 @@ pub mod links;
 pub mod profiles;
 pub mod ptt;
 pub mod settings;
+pub mod shortcuts;
 mod tokens;
 mod tray;
 mod updates;
@@ -26,6 +27,8 @@ use tauri_plugin_notification::NotificationExt as _;
 use zeroize::Zeroizing;
 
 use background::{CloseOutcome, Launch};
+
+use shortcuts::GlobalAction;
 
 use settings::{AudioSettings, PersonVolume, Settings};
 
@@ -354,16 +357,35 @@ async fn list_devices(core: State<'_, Arc<Core>>) -> Result<DeviceLists, Command
     blocking(core.inner(), |core| Ok(core.devices())).await
 }
 
-/// Waits up to 10 s for the next key or side mouse button; `None` if nothing was pressed.
+/// Waits up to 10 s for the next shortcut pressed anywhere; `None` if nothing came or after
+/// Escape. Meanwhile no shortcut acts.
 #[tauri::command]
-async fn capture_ptt_key() -> Result<Option<String>, CommandError> {
-    tokio::task::spawn_blocking(|| {
+async fn capture_shortcut(
+    core: State<'_, Arc<Core>>,
+    push_to_talk: bool,
+) -> Result<Option<String>, CommandError> {
+    let watched = core.watched_shortcuts();
+    tokio::task::spawn_blocking(move || {
         let mut devices = ptt::Devices::open()
             .ok_or_else(|| CommandError::Failed("cannot read the keyboard and mouse".to_owned()))?;
-        Ok(ptt::capture(&mut devices, std::time::Duration::from_secs(10)).map(|b| b.to_string()))
+        watched.pause();
+        let combo = shortcuts::capture(&mut devices, push_to_talk, shortcuts::CAPTURE_TIMEOUT);
+        watched.resume();
+        Ok(combo.map(|c| c.to_string()))
     })
     .await
     .map_err(|e| CommandError::Failed(e.to_string()))?
+}
+
+/// The interface awaits a key for a shortcut of the window: no global one acts meanwhile.
+#[tauri::command]
+fn pause_shortcuts(core: State<'_, Arc<Core>>, paused: bool) {
+    let watched = core.watched_shortcuts();
+    if paused {
+        watched.pause();
+    } else {
+        watched.resume();
+    }
 }
 
 #[tauri::command]
@@ -748,10 +770,24 @@ pub fn run() -> tauri::Result<()> {
             let handle = app.handle().clone();
             core.set_tray_hook(Arc::new(move || tray::refresh(&handle)));
             let core = Arc::new(core);
-            let target = core.clone();
-            let watcher = ptt::Watcher::start(ptt::Devices::open, core.ptt_binding(), move |p| {
-                target.set_ptt(p)
-            })?;
+            let (target, handle) = (core.clone(), app.handle().clone());
+            let watcher = shortcuts::Watcher::start(
+                ptt::Devices::open,
+                core.watched_shortcuts(),
+                move |fired| match fired.action {
+                    GlobalAction::PushToTalk => target.set_ptt(fired.pressed),
+                    GlobalAction::ShowWindow => tray::show_main(&handle),
+                    action => {
+                        let core = target.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Err(error) = core.shortcut_action(action).await {
+                                // Signed out, or not in voice.
+                                tracing::debug!(%error, "a shortcut did nothing");
+                            }
+                        });
+                    }
+                },
+            )?;
             app.manage(watcher);
             app.manage(core.clone());
             tray::create(app.handle())?;
@@ -799,7 +835,8 @@ pub fn run() -> tauri::Result<()> {
             wallpaper,
             set_volume,
             list_devices,
-            capture_ptt_key,
+            capture_shortcut,
+            pause_shortcuts,
             current_view,
             mentions_read,
             chat_summary,
