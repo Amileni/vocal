@@ -12,7 +12,7 @@ use crate::profiles::{self, Change, Profile, ProfileError};
 pub(super) fn is_profile(body: &In) -> bool {
     matches!(
         body,
-        In::SetProfile(_) | In::GetProfiles(_) | In::GetAvatar(_)
+        In::SetProfile(_) | In::GetProfiles(_) | In::GetAvatar(_) | In::ListMembers(_)
     )
 }
 
@@ -21,6 +21,7 @@ pub(super) async fn respond(body: In, session: u32, shared: &Shared) -> Out {
         In::SetProfile(request) => set(request, session, shared).await,
         In::GetProfiles(request) => get(request, shared).await,
         In::GetAvatar(request) => avatar(request, shared).await,
+        In::ListMembers(request) => members(request, session, shared).await,
         _ => Err(ProfileError::BadRequest("not supported")),
     };
     reply.unwrap_or_else(|error| match error {
@@ -48,8 +49,8 @@ async fn set(request: pb::SetProfile, session: u32, shared: &Shared) -> Result<O
     let _order = shared.profile_order.lock().await;
     let profile = shared
         .db
-        .call(move |conn| profiles::apply(conn, user_id, &change))
-        .await?;
+        .call(move |conn| Ok(profiles::apply(conn, user_id, &change)))
+        .await??;
     shared.show_profile(user_id, &profile);
     info!(user_id, "profile changed");
     Ok(Out::Ok(pb::Ok {}))
@@ -72,6 +73,27 @@ async fn avatar(request: pb::GetAvatar, shared: &Shared) -> Result<Out, ProfileE
         Some(data) => Out::Avatar(pb::Avatar { data }),
         None => error_body(pb::ErrorCode::NotFound, "unknown picture"),
     })
+}
+
+async fn members(
+    request: pb::ListMembers,
+    session: u32,
+    shared: &Shared,
+) -> Result<Out, ProfileError> {
+    let channel_id = request.channel_id;
+    let visible = shared
+        .state()
+        .members
+        .get(&session)
+        .is_some_and(|m| m.access.can_see(channel_id));
+    if !visible {
+        return Ok(error_body(pb::ErrorCode::NotFound, "unknown channel"));
+    }
+    let profiles = shared
+        .db
+        .call(move |conn| profiles::of_channel(conn, channel_id))
+        .await?;
+    Ok(Out::Profiles(pb::Profiles { profiles }))
 }
 
 impl Shared {

@@ -53,6 +53,8 @@ export type Crop = { x: number; y: number; side: number };
 /** An absent field is unchanged. */
 export type ProfileChange = {
   personalMessage?: string;
+  /** Empty: the username again. */
+  displayName?: string;
   avatar?: { type: "remove" } | { type: "drawing"; name: Drawing } | { type: "picture"; avatar: string };
 };
 
@@ -345,6 +347,8 @@ export const api = {
   chatSummary: () => invoke<ChatSummary>("chat_summary"),
   history: (channelId: number, before: number) =>
     invoke<HistoryPage>("chat_history", { channelId, before }),
+  /** Who can be mentioned in a channel: the accounts that may see it, connected or not. */
+  channelMembers: (channelId: number) => invoke<Profile[]>("channel_members", { channelId }),
   send: (request: SendRequest) => invoke<number>("chat_send", { request }),
   cancelSend: (sendId: number) => invoke<void>("chat_cancel_send", { sendId }),
   /** Keeps a file for the next message; returns its id. */

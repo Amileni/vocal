@@ -7357,6 +7357,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "vocal-e2e",
  "vocal-protocol",
 ]

@@ -1,4 +1,4 @@
-//! Profiles: the personal message and the picture an account shows beside its name
+//! Profiles: the name an account shows, with its personal message and its picture
 //! (`docs/spec/03-protocol.md`, profiles). The server reads them; only the chat is encrypted.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,8 @@ pub struct ProfileChange {
     pub personal_message: Option<String>,
     /// From [`vocal_e2e::media::prepare_avatar`].
     pub avatar: Option<Vec<u8>>,
+    /// One line of 32 characters at most, that nobody else has; empty: the username again.
+    pub display_name: Option<String>,
 }
 
 impl std::fmt::Debug for ProfileChange {
@@ -26,6 +28,7 @@ impl std::fmt::Debug for ProfileChange {
         f.debug_struct("ProfileChange")
             .field("personal_message", &self.personal_message.is_some())
             .field("avatar", &self.avatar.as_ref().map(Vec::len))
+            .field("display_name", &self.display_name.is_some())
             .finish()
     }
 }
@@ -79,6 +82,7 @@ impl Client {
             .request(Out::SetProfile(pb::SetProfile {
                 personal_message: change.personal_message,
                 avatar: change.avatar,
+                display_name: change.display_name,
             }))
             .await?;
         match expect_ok(reply) {
@@ -112,6 +116,17 @@ impl Client {
         }));
         match session.profile_support.ask(request).await? {
             In::Profiles(reply) => Ok(reply.profiles),
+            _ => Err(ClientError::Unexpected("expected Profiles")),
+        }
+    }
+
+    /// The active accounts that may see a channel, connected or not. A server from before this
+    /// request answers `BAD_REQUEST`, which says nothing about its other profile requests.
+    pub async fn channel_members(&self, channel_id: u64) -> Result<Vec<pb::Profile>, ClientError> {
+        let request = Out::ListMembers(pb::ListMembers { channel_id });
+        match self.live()?.request(request).await? {
+            In::Profiles(reply) => Ok(reply.profiles),
+            In::Error(error) => Err(server_error(error)),
             _ => Err(ClientError::Unexpected("expected Profiles")),
         }
     }

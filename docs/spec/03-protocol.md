@@ -209,24 +209,36 @@ group position; `color` is `#rrggbb` or empty.
 
 ## Profiles (phase 3.5)
 
-An account shows a personal message and a picture beside its name. They are in every
-`VoiceState` of its sessions (`personal_message`, `avatar_hash`), whatever the channel.
+An account shows a display name, a personal message and a picture. They are in every
+`VoiceState` of its sessions (`display_name`, `personal_message`, `avatar_hash`), whatever the channel.
 
-- `SetProfile { personal_message, avatar }`: an absent field is unchanged, an empty one
+- `SetProfile { personal_message, avatar, display_name }`: an absent field is unchanged, an empty one
   removed; reply `Ok`, and every member gets a `VoiceState` for each session of the account.
   Everything is stored or nothing. At most 5 changes a minute per account
-  (`Error { RATE_LIMITED }`); a refused request does not count.
+  (`Error { RATE_LIMITED }`); a refused request does not count, except for a name already
+  taken.
   - `personal_message`: 80 characters (Unicode scalar values) at most, on one line. Spaces at
     both ends are removed. Line breaks, control characters and bidirectional controls:
     `BAD_REQUEST`.
   - `avatar`: a JPEG of 256 × 256 pixels, 64 KiB at most (`TOO_LARGE`). The server checks only
     the size and the first bytes (`BAD_REQUEST`), never the pixels: the receiving client does.
+  - `display_name`: shown instead of the username, which only serves to sign in. Same rules as
+    the personal message, with 32 characters at most; empty, the username is shown again. A name
+    that another account shows or signs in with is refused (`BAD_REQUEST`): neither case,
+    spaces, invisible characters nor the way an accent is written make a difference. A new
+    account cannot take such a name as its username either. A server older than this field ignores
+    it.
 - `GetProfiles { user_ids }`: `Profiles`, for present and absent accounts alike; 100 ids at most
   (`BAD_REQUEST`). Unknown and disabled accounts are left out.
 - `GetAvatar { hash }`: `Avatar { data }`, by the BLAKE3 of the picture; `NOT_FOUND` when no
   active account shows it any more.
 
-An older server answers `BAD_REQUEST` to the three requests.
+- `ListMembers { channel_id }`: `Profiles` of the active accounts that may see the channel,
+  connected or not, by name: who can be mentioned there. `NOT_FOUND` for a channel the requester
+  cannot see.
+
+An older server answers `BAD_REQUEST` to these requests; one from 0.3.0-rc.2 only to
+`ListMembers`, and the client then offers the connected members.
 
 ## Kick
 
@@ -263,8 +275,9 @@ the person may join or sign in again.
 
 `CreateChannel { parent_id, name, profile, bitrate_kbps }`,
 `UpdateChannel { channel_id, name, profile, bitrate_kbps }` (replaces every setting) and `DeleteChannel { channel_id }` need `MANAGE_CHANNELS` and reply
-`Ok`, `FORBIDDEN`, `NOT_FOUND` (unknown channel or parent) or `BAD_REQUEST` (name, profile or
-bitrate).
+`Ok`, `FORBIDDEN`, `NOT_FOUND` (unknown channel or parent) or `BAD_REQUEST` (name, profile,
+bitrate or depth). Sub-channels go one level deep: a new channel is at the top or in a top
+channel. Deeper ones made before this limit stay and can still be changed or deleted.
 Every session then gets a new `ServerState` on the same connection: clients keep the chat they
 have loaded and drop the channels that are gone. Deleting a channel deletes its sub-channels,
 messages, events and encrypted group; members in voice there leave it, and the bytes of its

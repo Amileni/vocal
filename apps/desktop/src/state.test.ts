@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Channel, Member } from "./api";
-import { buildTree, initialState, isSpeaking, ownVoiceChannel, reduce, voiceRestart } from "./state";
+import { buildTree, canHaveSubChannels, initialState, isSpeaking, ownVoiceChannel, reduce, voiceRestart } from "./state";
 
 const channel = (id: number, parentId: number, name: string, position = 0): Channel => ({
   id,
@@ -42,6 +42,11 @@ describe("buildTree", () => {
       [member(1, "bob", 1), member(2, "Alice", 1), member(3, "carol", 0)],
     );
     expect(tree[0].members.map((m) => m.displayName)).toEqual(["Alice", "bob"]);
+  });
+
+  it("offers sub-channels in top channels only", () => {
+    expect(canHaveSubChannels(channel(1, 0, "Lobby"))).toBe(true);
+    expect(canHaveSubChannels(channel(4, 1, "Games"))).toBe(false);
   });
 
   it("keeps a channel whose parent is unknown at the top", () => {

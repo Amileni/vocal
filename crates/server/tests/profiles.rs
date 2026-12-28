@@ -9,16 +9,27 @@ use std::time::Duration;
 
 use common::*;
 use vocal_protocol::pb::{self, ErrorCode, client_message::Body as C, server_message::Body as S};
+use vocal_protocol::perm::VIEW_CHANNEL;
 use vocal_server::db::Db;
+use vocal_server::perm::{ADMINISTRATOR, EVERYONE};
 use vocal_server::{Config, LoginGate, ServerHandle, ServerOptions, backup};
 
 const OK: S = S::Ok(pb::Ok {});
+const LOBBY: u64 = 1;
 const MAX_AVATAR: usize = 64 * 1024;
 
 fn set(message: Option<&str>, avatar: Option<&[u8]>) -> C {
     C::SetProfile(pb::SetProfile {
         personal_message: message.map(str::to_owned),
         avatar: avatar.map(<[u8]>::to_vec),
+        display_name: None,
+    })
+}
+
+fn set_name(name: &str) -> C {
+    C::SetProfile(pb::SetProfile {
+        display_name: Some(name.to_owned()),
+        ..pb::SetProfile::default()
     })
 }
 
@@ -47,6 +58,14 @@ async fn profiles(client: &mut Client, user_ids: &[u64]) -> Vec<pb::Profile> {
     match client.request(request).await {
         S::Profiles(p) => p.profiles,
         other => panic!("expected Profiles, got {other:?}"),
+    }
+}
+
+async fn list_members(client: &mut Client, channel_id: u64) -> Result<Vec<pb::Profile>, ErrorCode> {
+    let request = C::ListMembers(pb::ListMembers { channel_id });
+    match client.request(request).await {
+        S::Profiles(p) => Ok(p.profiles),
+        reply => Err(code(reply)),
     }
 }
 
@@ -128,6 +147,73 @@ async fn absent_field_is_unchanged_and_empty_one_removes() {
 
     assert_eq!(alice.request(set(Some(""), None)).await, OK);
     assert!(own_profile(&mut alice).await.personal_message.is_empty());
+}
+
+#[tokio::test]
+async fn display_name_replaces_the_username_everywhere() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+
+    assert_eq!(alice.request(set_name("  Alice du 44 ")).await, OK);
+    bob.wait_voice_state(alice.session_id, |s| s.display_name == "Alice du 44")
+        .await;
+    // The rest of the profile is unchanged, and the account still signs in with its username.
+    assert_eq!(alice.request(set(Some("Hi"), None)).await, OK);
+    assert_eq!(own_profile(&mut alice).await.display_name, "Alice du 44");
+    let second = Client::login_existing(&endpoint, &server, "alice").await;
+    let state = bob.wait_voice_state(second.session_id, |_| true).await;
+    assert_eq!(state.display_name, "Alice du 44");
+
+    // Empty: the username again.
+    assert_eq!(alice.request(set_name(" ")).await, OK);
+    bob.wait_voice_state(alice.session_id, |s| s.display_name == "alice")
+        .await;
+    assert_eq!(own_profile(&mut alice).await.display_name, "alice");
+}
+
+#[tokio::test]
+async fn display_name_is_checked() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+
+    let longest = "é".repeat(32);
+    assert_eq!(alice.request(set_name(&longest)).await, OK);
+    let too_long = "é".repeat(33);
+    for refused in [
+        too_long.as_str(),
+        "two\nlines",
+        "\u{202E}reversed",
+        "\u{200B}",
+        "\u{2800}\u{3164}",
+    ] {
+        let reply = alice.request(set_name(refused)).await;
+        assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
+    }
+    assert_eq!(own_profile(&mut alice).await.display_name, longest);
+}
+
+#[tokio::test]
+async fn nobody_takes_the_name_of_someone_else() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    let mut carol = Client::login(&endpoint, &server, "carol").await;
+    assert_eq!(alice.request(set_name("Élise")).await, OK);
+
+    // Neither the name shown nor the username, whatever the case and invisible characters.
+    for refused in ["élise", "Alice", "al\u{200B}ice", "E\u{301}lise"] {
+        let reply = bob.request(set_name(refused)).await;
+        assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
+    }
+    assert_eq!(own_profile(&mut bob).await.display_name, "bob");
+    // One's own name may change case, and a name given up is free.
+    assert_eq!(alice.request(set_name("ÉLISE")).await, OK);
+    assert_eq!(alice.request(set_name("Alice")).await, OK);
+    assert_eq!(carol.request(set_name("Élise")).await, OK);
 }
 
 #[tokio::test]
@@ -217,6 +303,7 @@ async fn profiles_need_a_signed_in_session() {
         set(Some("Hi"), None),
         C::GetProfiles(pb::GetProfiles { user_ids: vec![1] }),
         C::GetAvatar(pb::GetAvatar { hash: vec![0; 32] }),
+        C::ListMembers(pb::ListMembers { channel_id: LOBBY }),
     ] {
         let conn = connect(&endpoint, &server).await.unwrap();
         let mut control = Control::open(&conn).await;
@@ -239,6 +326,43 @@ async fn disabled_account_is_not_listed() {
     assert!(profiles(&mut alice, &[bob.user_id]).await.is_empty());
     let reply = get_avatar(&mut alice, hash(&avatar)).await;
     assert_eq!(code(reply), ErrorCode::NotFound);
+}
+
+#[tokio::test]
+async fn members_of_a_channel_are_listed_present_or_not() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    // Never connected.
+    create_user(&server, "bob").await;
+    let carol = Client::login(&endpoint, &server, "carol").await;
+    disable(&server, carol.user_id).await;
+
+    let listed = list_members(&mut alice, LOBBY).await.unwrap();
+    let names: Vec<&str> = listed.iter().map(|p| p.display_name.as_str()).collect();
+    assert_eq!(names, ["alice", "bob"]);
+    assert_eq!(listed[0].user_id, alice.user_id);
+}
+
+#[tokio::test]
+async fn members_who_cannot_see_the_channel_are_not_listed() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    create_user(&server, "bob").await;
+    let root = create_user(&server, "root").await;
+    add_to_group(&server, root, ADMINISTRATOR).await;
+    set_channel_override(&server, LOBBY, EVERYONE, 0, VIEW_CHANNEL).await;
+    let mut root = Client::login_existing(&endpoint, &server, "root").await;
+    let mut bob = Client::login_existing(&endpoint, &server, "bob").await;
+
+    let listed = list_members(&mut root, LOBBY).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].user_id, root.user_id);
+    // A hidden channel answers like an unknown one.
+    for channel in [LOBBY, 999] {
+        let refused = list_members(&mut bob, channel).await;
+        assert_eq!(refused, Err(ErrorCode::NotFound));
+    }
 }
 
 #[tokio::test]

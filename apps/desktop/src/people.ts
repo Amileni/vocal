@@ -6,6 +6,9 @@ import { PERSON_COLORS } from "./theme/people";
 /** Longest personal message, as the server counts it. */
 export const MAX_PERSONAL_MESSAGE = 80;
 
+/** Longest display name, as the server counts it. */
+export const MAX_DISPLAY_NAME = 32;
+
 /** Characters as the server counts them: Unicode scalar values, without the spaces around. */
 export function characterCount(text: string): number {
   return [...text.trim()].length;

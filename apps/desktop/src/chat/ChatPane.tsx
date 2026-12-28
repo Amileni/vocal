@@ -1,7 +1,7 @@
 // The chat of one channel: messages, older pages, replies, edits, deletions, the composer with
 // mentions, attachments and the typing indicator (T3.9).
-import { useEffect, useRef, useState, type RefObject } from "react";
-import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message } from "../api";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { api, errorText, type Attachment, type Channel, type Draft, type Member, type Message, type Profile } from "../api";
 import { ContextMenu, MenuItem } from "../components/ContextMenu";
 import { Dialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
@@ -12,15 +12,17 @@ import { MessageText, QuoteText } from "./Markdown";
 import {
   applyMention,
   formatSize,
-  mentionCandidates,
+  mentionChoice,
   mentionQuery,
   mentionedIds,
   shortTime,
+  stepMention,
   timeline,
   typingNames,
   typingText,
   type ChannelChat,
   type ChatState,
+  type Completion,
 } from "./model";
 import { Picture, PictureViewer, type GifMode } from "./Picture";
 
@@ -28,7 +30,7 @@ type Props = {
   channel: Channel;
   chat: ChannelChat;
   state: ChatState;
-  /** Connected members, for mentions. */
+  /** Connected members. */
   members: Member[];
   /** Pictures and names of the authors. */
   people: People;
@@ -52,6 +54,8 @@ let nextKey = 1;
 
 const fullTime = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
 
+const mentionId = (userId: number) => `chat-mention-${userId}`;
+
 const messageId = (id: number) => `chat-message-${id}`;
 
 export function ChatPane(props: Props) {
@@ -60,6 +64,10 @@ export function ChatPane(props: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [caret, setCaret] = useState(0);
+  /** The latest name completed with Tab. */
+  const [completion, setCompletion] = useState<Completion | null>(null);
+  /** Who may see the channel, connected or not; null while unknown, or with an older server. */
+  const [listed, setListed] = useState<{ channelId: number; people: Profile[] } | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [sending, setSending] = useState<{ sendId: number; sent: number; total: number } | null>(null);
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
@@ -122,12 +130,45 @@ export function ChatPane(props: Props) {
   }, [channel.id]);
 
   const byId = new Map(chat.messages.map((m) => [m.id, m]));
-  const people = new Map<number, string>();
-  for (const m of members) {
-    people.set(m.userId, m.displayName);
-  }
-  const query = mentionQuery(composer.text, caret);
-  const candidates = query === null ? [] : mentionCandidates(members, query);
+  const connected = new Set(members.map((m) => m.userId));
+  const mentionable = listed?.channelId === channel.id ? listed.people : members;
+  const choice = mentionChoice(composer.text, caret, completion, mentionable);
+  const { candidates } = choice;
+  const highlighted = candidates.at(choice.selected);
+
+  // Asked again at each `@`: someone may have signed up since.
+  const mentioning = mentionQuery(choice.typed.text, choice.typed.caret) !== null;
+  useEffect(() => {
+    let stale = false;
+    api.channelMembers(channel.id).then(
+      (found) => {
+        if (!stale) {
+          setListed({ channelId: channel.id, people: found });
+        }
+      },
+      // An older server: the connected members remain.
+      () => {},
+    );
+    return () => {
+      stale = true;
+    };
+  }, [channel.id, mentioning]);
+
+  useEffect(() => {
+    if (highlighted) {
+      document.getElementById(mentionId(highlighted.userId))?.scrollIntoView({ block: "nearest" });
+    }
+  }, [highlighted?.userId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Where the caret goes once a name is in the field.
+  const nextCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (nextCaret.current !== null) {
+      inputRef.current?.setSelectionRange(nextCaret.current, nextCaret.current);
+      nextCaret.current = null;
+    }
+  }, [composer.text]);
+
   const typing = typingText(typingNames(state, channel.id, now, myUserId));
 
   const addFiles = (files: FileList | File[]) => {
@@ -166,7 +207,7 @@ export function ChatPane(props: Props) {
     const sendId = Date.now();
     const mentions = mentionedIds(
       text,
-      [...people].map(([userId, name]) => ({ userId, name })),
+      mentionable.map((p) => ({ userId: p.userId, name: p.displayName })),
     );
     setError(null);
     setSending({ sendId, sent: 0, total: ready.reduce((n, f) => n + f.size, 0) });
@@ -194,14 +235,19 @@ export function ChatPane(props: Props) {
       .finally(() => setSending(null));
   };
 
-  const pickMention = (name: string) => {
-    const next = applyMention(composer.text, caret, name);
-    onComposer({ ...composer, text: next.text });
+  const writeMention = (next: { text: string; caret: number }) => {
+    if (next.text !== composer.text) {
+      nextCaret.current = next.caret;
+      onComposer({ ...composer, text: next.text });
+    }
     setCaret(next.caret);
-    requestAnimationFrame(() => {
-      inputRef.current?.setSelectionRange(next.caret, next.caret);
-      inputRef.current?.focus();
-    });
+    inputRef.current?.focus();
+  };
+
+  /** Puts a name in the text and closes the list. */
+  const pickMention = (name: string) => {
+    setCompletion(null);
+    writeMention(applyMention(choice.typed.text, choice.typed.caret, name));
   };
 
   const renderMessage = (m: Message, continued: boolean) => {
@@ -217,7 +263,7 @@ export function ChatPane(props: Props) {
         // A quote of this message moves here.
         tabIndex={-1}
         className={classes.filter(Boolean).join(" ")}
-        aria-label={`${m.authorName}, ${fullTime(m.createdAtMs)}`}
+        aria-label={`${author.displayName}, ${fullTime(m.createdAtMs)}`}
         onContextMenu={(e) => {
           const target = e.target as Element;
           if (m.kind !== "content" || nativeMenuAllowed(target)) {
@@ -235,7 +281,7 @@ export function ChatPane(props: Props) {
       >
         {!continued && <Avatar person={author} size="small" />}
         <header>
-          {!continued && <span className="chat-author">{m.authorName}</span>}
+          {!continued && <span className="chat-author">{author.displayName}</span>}
           {(continued ? [] : m.authorBadges).map((b) => (
             <span
               key={b.name}
@@ -274,6 +320,7 @@ export function ChatPane(props: Props) {
         {m.replyTo !== 0 && (
           <Quote
             message={parent}
+            people={props.people}
             onClick={() => {
               const original = parent && document.getElementById(messageId(parent.id));
               original?.scrollIntoView({ block: "center" });
@@ -412,7 +459,7 @@ export function ChatPane(props: Props) {
       {replyTarget && (
         <div className="chat-replying">
           <span>Replying to</span>
-          <Quote message={replyTarget} />
+          <Quote message={replyTarget} people={props.people} />
           <button className="link" onClick={() => onComposer({ ...composer, replyTo: 0 })}>
             Cancel
           </button>
@@ -439,12 +486,20 @@ export function ChatPane(props: Props) {
         </div>
       )}
       {candidates.length > 0 && (
-        <ul className="chat-mentions" role="listbox">
+        <ul className="chat-mentions" id="chat-mentions" role="listbox" aria-label="People to mention">
           {candidates.map((m) => (
-            <li key={m.userId}>
-              <button className="link" onMouseDown={(e) => e.preventDefault()} onClick={() => pickMention(m.displayName)}>
-                @{m.displayName}
-              </button>
+            <li
+              key={m.userId}
+              id={mentionId(m.userId)}
+              role="option"
+              aria-selected={m === highlighted}
+              className={connected.has(m.userId) ? undefined : "away"}
+              title={connected.has(m.userId) ? undefined : "Not connected"}
+              // The field keeps the focus.
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pickMention(m.displayName)}
+            >
+              @{m.displayName}
             </li>
           ))}
         </ul>
@@ -471,11 +526,20 @@ export function ChatPane(props: Props) {
               addFiles(e.clipboardData.files);
             }
           }}
+          aria-controls={highlighted && "chat-mentions"}
+          aria-activedescendant={highlighted && mentionId(highlighted.userId)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+              const next = stepMention(choice, e.shiftKey ? -1 : 1);
+              if (next) {
+                e.preventDefault();
+                setCompletion(next);
+                writeMention(next);
+              }
+            } else if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              if (candidates.length > 0) {
-                pickMention(candidates[0].displayName);
+              if (highlighted && !choice.completed) {
+                pickMention(highlighted.displayName);
               } else {
                 send();
               }
@@ -509,6 +573,7 @@ export function ChatPane(props: Props) {
       {menu && (
         <MessageMenu
           {...menu}
+          author={personOf(props.people, menu.message.authorId, menu.message.authorName).displayName}
           canReply={channel.canSend}
           canDelete={menu.message.own || channel.canManageMessages}
           onCopy={(text) =>
@@ -528,13 +593,13 @@ export function ChatPane(props: Props) {
  * The message a reply answers: in its own frame and in the color of its author, so that it is
  * not taken for the reply. `message` is undefined when it was not loaded.
  */
-function Quote({ message, onClick }: { message: Message | undefined; onClick?: () => void }) {
+function Quote({ message, people, onClick }: { message: Message | undefined; people: People; onClick?: () => void }) {
   if (!message) {
     return <blockquote className="chat-quote chat-placeholder">Reply to an earlier message</blockquote>;
   }
   return (
     <blockquote className={`chat-quote ${personClass(message.authorId)}`}>
-      <span className="chat-author">{message.authorName}</span>
+      <span className="chat-author">{personOf(people, message.authorId, message.authorName).displayName}</span>
       <span className="chat-quote-text">
         {message.kind !== "content" ? (
           "Message deleted"
@@ -554,6 +619,7 @@ function Quote({ message, onClick }: { message: Message | undefined; onClick?: (
 /** Right-click on a message. */
 function MessageMenu(props: {
   message: Message;
+  author: string;
   x: number;
   y: number;
   selection: string;
@@ -572,7 +638,7 @@ function MessageMenu(props: {
     action();
   };
   return (
-    <ContextMenu x={props.x} y={props.y} label={message.authorName} onClose={props.onClose}>
+    <ContextMenu x={props.x} y={props.y} label={props.author} onClose={props.onClose}>
       {selection && <MenuItem onClick={pick(() => props.onCopy(selection))}>Copy selection</MenuItem>}
       {link && <MenuItem onClick={pick(() => props.onCopy(link))}>Copy link</MenuItem>}
       {message.text && <MenuItem onClick={pick(() => props.onCopy(message.text))}>Copy message</MenuItem>}

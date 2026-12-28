@@ -1,4 +1,5 @@
 import type { Channel } from "../api";
+import { canHaveSubChannels } from "../state";
 import type { ChannelTask } from "./ChannelDialog";
 import { ContextMenu, MenuItem } from "./ContextMenu";
 
@@ -40,9 +41,11 @@ export function ChannelMenu(props: Props) {
           <MenuItem icon="settings" onClick={pick(() => onManage({ kind: "edit", channel }))}>
             Edit channel
           </MenuItem>
-          <MenuItem icon="add" onClick={pick(() => onManage({ kind: "create", parent: channel }))}>
-            New sub-channel
-          </MenuItem>
+          {canHaveSubChannels(channel) && (
+            <MenuItem icon="add" onClick={pick(() => onManage({ kind: "create", parent: channel }))}>
+              New sub-channel
+            </MenuItem>
+          )}
           <MenuItem icon="add" onClick={pick(() => onManage({ kind: "create", parent: null }))}>
             New channel
           </MenuItem>

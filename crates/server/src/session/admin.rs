@@ -57,9 +57,11 @@ pub(super) async fn respond(body: In, session: u32, shared: &Shared) -> Out {
         Refusal::Forbidden => error_body(pb::ErrorCode::Forbidden, "missing permission"),
         Refusal::UnknownProfile => error_body(pb::ErrorCode::BadRequest, "unknown audio profile"),
         Refusal::Channel(ChannelError::Db(error)) => internal(&error),
-        Refusal::Channel(error @ (ChannelError::InvalidName | ChannelError::InvalidBitrate)) => {
-            error_body(pb::ErrorCode::BadRequest, &error.to_string())
-        }
+        Refusal::Channel(
+            error @ (ChannelError::InvalidName
+            | ChannelError::InvalidBitrate
+            | ChannelError::TooDeep),
+        ) => error_body(pb::ErrorCode::BadRequest, &error.to_string()),
         Refusal::Channel(ChannelError::NotFound(_)) => {
             error_body(pb::ErrorCode::NotFound, "unknown channel")
         }

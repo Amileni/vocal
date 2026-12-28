@@ -154,6 +154,11 @@ export function membersOf(state: ViewState, channelId: number): Member[] {
   return [...state.members.values()].filter((m) => m.channelId === channelId).sort(byName);
 }
 
+/** Sub-channels go one level deep; the server refuses more. Deeper ones made before stay. */
+export function canHaveSubChannels(channel: Channel): boolean {
+  return channel.parentId === 0;
+}
+
 /** Channels nested by parent, with the members in each; a missing parent puts it at the top. */
 export function buildTree(channels: Channel[], members: Iterable<Member>): TreeNode[] {
   const nodes = new Map<number, TreeNode>();

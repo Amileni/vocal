@@ -804,10 +804,42 @@ async fn set_picture(app: &App) -> String {
             avatar: Some(AvatarChange::Picture {
                 avatar: avatar.clone(),
             }),
+            display_name: Some("Alice du 44".to_owned()),
         })
         .await
         .unwrap();
     avatar
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_away_can_be_mentioned() {
+    let server = Server::start().await;
+    // Bob has been there, then goes away before Alice comes: they never meet.
+    let mut bob = app(0);
+    sign_in(&mut bob, &server, "bob", PASSWORD).await;
+    bob.core.disconnect().await;
+    let mut alice = app(0);
+    sign_in(&mut alice, &server, "alice", PASSWORD).await;
+    let members = alice.core.channel_members(LOBBY).await.unwrap();
+    let names: Vec<&str> = members.iter().map(|m| m.display_name.as_str()).collect();
+    assert_eq!(names, ["alice", "bob"]);
+    let bob_id = members[1].user_id;
+    alice
+        .core
+        .send_message(SendRequest {
+            mentions: vec![bob_id],
+            ..text(LOBBY, "@bob see you tonight")
+        })
+        .await
+        .unwrap();
+
+    // Bob finds the mention when he is back.
+    bob.core
+        .connect(server.request("bob", PASSWORD))
+        .await
+        .unwrap();
+    unread(&mut bob, 1, 1).await;
+    assert_eq!(bob.user_id, bob_id);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -840,13 +872,13 @@ async fn names_of_absent_authors() {
     };
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].user_id, alice.user_id);
-    assert_eq!(profiles[0].display_name, "alice");
+    assert_eq!(profiles[0].display_name, "Alice du 44");
     assert_eq!(profiles[0].personal_message, "Coffee ready");
     assert_eq!(profiles[0].avatar, avatar);
 
     let page = bob.core.history(LOBBY, 0).await.unwrap();
     let shown = page.items.iter().find(|m| m.id == id).unwrap();
-    assert_eq!(shown.author_name, "alice");
+    assert_eq!(shown.author_name, "Alice du 44");
     assert_eq!(page.profiles, profiles);
     let path = format!("/avatar/{avatar}");
     let picture = bob
@@ -886,15 +918,15 @@ async fn a_profile_reaches_the_others_and_history_names_its_authors() {
         .core
         .set_profile(ProfileRequest {
             personal_message: Some("two\nlines".to_owned()),
-            avatar: None,
+            ..ProfileRequest::default()
         })
         .await;
     assert!(matches!(refused, Err(CommandError::Invalid(_))));
     alice
         .core
         .set_profile(ProfileRequest {
-            personal_message: None,
             avatar: Some(AvatarChange::Remove),
+            ..ProfileRequest::default()
         })
         .await
         .unwrap();
