@@ -33,6 +33,7 @@ type Props = {
   /** Pictures and names of the authors. */
   people: People;
   myUserId: number | undefined;
+  sessionId: number | null;
   composer: Draft;
   onComposer: (draft: Draft) => void;
   gifMode: GifMode;
@@ -329,6 +330,7 @@ export function ChatPane(props: Props) {
                   key={a.index}
                   messageId={m.id}
                   attachment={a}
+                  sessionId={props.sessionId}
                   gifMode={props.gifMode}
                   onOpen={() => setViewer({ messageId: m.id, attachment: a })}
                 />

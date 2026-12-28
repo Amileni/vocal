@@ -17,6 +17,8 @@ import {
   shortTime,
   timeline,
   switchDraft,
+  pictureUrl,
+  retryPicture,
   typingNames,
   typingText,
   TYPING_SHOWN_MS,
@@ -261,6 +263,20 @@ describe("mentions", () => {
 it("builds media URLs for each platform", () => {
   expect(mediaUrl(12, 0, "thumb", true)).toBe("http://vocal-media.localhost/12/0/thumb");
   expect(mediaUrl(12, 1, "file", false)).toBe("vocal-media://localhost/12/1/file");
+});
+
+it("asks again for a picture that failed, once per new connection", () => {
+  const first = { session: 5, failed: false, again: false };
+  expect(pictureUrl("/12/0/thumb", first)).toBe("/12/0/thumb");
+  // Shown: a new connection leaves it alone.
+  expect(retryPicture(first, 6)).toBe(first);
+  const failed = { ...first, failed: true };
+  expect(retryPicture(failed, 5)).toBe(failed);
+  const again = retryPicture(failed, 6);
+  expect(again).toEqual({ session: 6, failed: false, again: true });
+  // Another URL, or the webview would not ask.
+  expect(pictureUrl("/12/0/thumb", again)).toBe("/12/0/thumb?session=6");
+  expect(retryPicture({ ...again, failed: true }, 6)).toEqual({ ...again, failed: true });
 });
 
 describe("encryption events", () => {
