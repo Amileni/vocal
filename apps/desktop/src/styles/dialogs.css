@@ -9,9 +9,17 @@
 .dialog-header h2 { margin: 0; flex: 1; font-size: 0.95rem; }
 .dialog-close { align-self: flex-start; border: 1px solid var(--frame-edge); border-top: none; border-radius: 0 0 6px 6px; }
 .dialog-body { padding: 0.8rem 1.4rem 1.2rem; overflow-y: auto; overflow-x: hidden; min-height: 0; background: var(--bg-raised); border: 1px solid var(--frame-edge); border-radius: 3px; }
+.dialog-footer { flex: none; display: flex; align-items: center; gap: 0.5rem; padding: 0.55rem 0.9rem; margin-top: -1px; background: linear-gradient(var(--bg-surface), var(--bg-hover)); border: 1px solid var(--frame-edge); border-top-color: var(--border); border-radius: 0 0 3px 3px; }
+.dialog-body:has(+ .dialog-footer) { border-radius: 3px 3px 0 0; }
 .menu { position: fixed; background: var(--bg-raised); border: 1px solid var(--border-strong); border-radius: 6px; padding: 0.6rem; display: flex; flex-direction: column; gap: 0.5rem; min-width: 14rem; box-shadow: 0 6px 20px var(--shadow); animation: appear var(--quick) ease-out; }
 .menu > strong { color: var(--link); padding: 0 0.4rem; }
-.menu-item { padding: 0.35rem 0.5rem; }
+.menu-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.5rem; }
+.menu-no-icon { width: 1rem; }
+.menu:not(:has(.menu-item > .icon)) .menu-no-icon { display: none; }
+.menu-item.danger .icon { color: inherit; }
+.menu-person { display: flex; align-items: center; gap: 0.7rem; max-width: 17rem; overflow-wrap: anywhere; }
+.menu-person strong { color: var(--link); }
+.menu-value { display: flex; justify-content: space-between; }
 .menu-item + .menu-item { margin-top: -0.4rem; }
 .settings label { display: flex; flex-direction: column; gap: 0.25rem; }
 .settings { width: min(47rem, 94vw); height: min(40rem, calc(100vh - 3rem)); }
@@ -47,10 +55,18 @@
 .menu-backdrop { position: fixed; inset: 0; }
 .menu hr { width: 100%; margin: 0; border: none; border-top: 1px solid var(--border); }
 .channel-form { display: flex; flex-direction: column; gap: 0.8rem; }
+.channel-form > label { display: flex; flex-direction: column; gap: 0.3rem; }
+.choices { border: none; margin: 0; padding: 0; gap: 0.55rem; }
+.choices legend { padding: 0; margin-bottom: 0.4rem; }
+.choice { display: flex; align-items: center; gap: 0.5rem; }
+.choice > span:not(.hint) { display: flex; flex-direction: column; }
+.choice strong { font-weight: 600; }
+.choice input[type="number"] { width: 5rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 .menu label { display: flex; flex-direction: column; gap: 0.25rem; }
 .settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
-.invite-url { width: 100%; box-sizing: border-box; }
+.invite-row { display: flex; gap: 0.6rem; }
+.invite-url { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 0.9em; }
 .theme-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .theme-row input[type="color"] { padding: 0; width: 2.2rem; height: 1.8rem; }
 .theme-hex { width: 7.5rem; font-family: ui-monospace, monospace; }

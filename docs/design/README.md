@@ -39,3 +39,7 @@ muted, deafened, then two with an unread mention; at 16, 20, 24 and 32 pixels, e
 The invitation page: [on a computer](built/t3.5.9-1.webp) and [on a phone](built/t3.5.9-2.webp)
 (T3.5.9).
 [Shortcuts](built/t3.5.6.webp) (T3.5.6).
+
+[Main window, profile, sign-in, invitation](built/t3.5.4-1.webp) and
+[channel dialog, menus, chat password](built/t3.5.4-2.webp) (T3.5.4, in a browser with sample
+data): the application beside its mock-up, in light, then in dark.

@@ -53,6 +53,7 @@ select { max-width: 100%; min-width: 0; padding: 0.3rem; }
 option { color: var(--text); background: var(--bg-input); }
 :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea):hover:not(:disabled) { border-color: var(--selection-border); }
 :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, select):focus-visible { outline: 1px solid var(--field-focus); border-color: var(--field-focus); box-shadow: 0 0 6px var(--field-focus); }
+input[aria-invalid="true"] { border-color: var(--danger); }
 input:is([type="checkbox"], [type="radio"]) { appearance: none; flex: none; display: grid; place-items: center; width: 1rem; height: 1rem; box-sizing: border-box; margin: 0; padding: 0; color: var(--link); cursor: pointer; border-radius: 3px; }
 input[type="radio"] { border-radius: 50%; }
 input:is([type="checkbox"], [type="radio"]):hover:not(:disabled) { border-color: var(--selection-border); background: var(--selection); }

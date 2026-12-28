@@ -1,5 +1,6 @@
 // What the interface shows, built from the event stream. Pure functions, tested with Vitest.
 import type { Channel, Member, UiEvent } from "./api";
+import { learn, type People } from "./people";
 
 export type Connection = "connected" | "reconnecting" | "disconnected";
 
@@ -13,6 +14,8 @@ export interface ViewState {
   canManageChannels: boolean;
   channels: Channel[];
   members: Map<number, Member>;
+  /** What is known of accounts, by user id; those who left stay. */
+  people: People;
   /** Remote sessions currently speaking. */
   speaking: Set<number>;
   /** The own microphone, from the voice activity detector. */
@@ -32,6 +35,7 @@ export const initialState: ViewState = {
   canManageChannels: false,
   channels: [],
   members: new Map(),
+  people: new Map(),
   speaking: new Set(),
   localSpeaking: false,
   levelDb: -100,
@@ -52,6 +56,7 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
         canManageChannels: event.canManageChannels,
         channels: event.channels,
         members,
+        people: learn(state.people, event.members),
         speaking: new Set(event.newConnection ? [] : [...state.speaking].filter((id) => members.has(id))),
         connection: "connected",
         notice: null,
@@ -67,8 +72,11 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
         speaking.delete(event.member.sessionId);
       }
       const joined = event.member.sessionId === state.sessionId && event.member.channelId !== 0;
-      return { ...state, members, speaking, kickedBy: joined ? null : state.kickedBy };
+      const people = learn(state.people, [event.member]);
+      return { ...state, members, people, speaking, kickedBy: joined ? null : state.kickedBy };
     }
+    case "profiles":
+      return { ...state, people: learn(state.people, event.profiles) };
     case "speaking": {
       const speaking = new Set(state.speaking);
       if (event.active) {
@@ -105,7 +113,8 @@ export function isSpeaking(state: ViewState, sessionId: number): boolean {
   return state.speaking.has(sessionId);
 }
 
-type VoiceChannel = { id: number; profile: string };
+type VoiceChannel = { id: number; name: string; profile: string };
+type RunningVoice = Pick<VoiceChannel, "id" | "profile">;
 
 /** The voice channel the user is in, if any. */
 export function ownVoiceChannel(state: ViewState): VoiceChannel | null {
@@ -117,7 +126,7 @@ export function ownVoiceChannel(state: ViewState): VoiceChannel | null {
  * The channel to join again so that the voice uses its new profile, which only applies when
  * the audio starts; null if its profile did not change.
  */
-export function voiceRestart(before: VoiceChannel | null, after: VoiceChannel | null): number | null {
+export function voiceRestart(before: RunningVoice | null, after: RunningVoice | null): number | null {
   return before && after && before.id === after.id && before.profile !== after.profile ? after.id : null;
 }
 
@@ -131,6 +140,11 @@ const byPosition = (a: Channel, b: Channel) =>
   a.position - b.position || a.name.localeCompare(b.name);
 const byName = (a: Member, b: Member) =>
   a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" });
+
+/** The people in a voice channel, by name. */
+export function membersOf(state: ViewState, channelId: number): Member[] {
+  return [...state.members.values()].filter((m) => m.channelId === channelId).sort(byName);
+}
 
 /** Channels nested by parent, with the members in each; a missing parent puts it at the top. */
 export function buildTree(channels: Channel[], members: Iterable<Member>): TreeNode[] {

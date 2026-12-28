@@ -28,20 +28,25 @@ export function ChannelMenu(props: Props) {
   return (
     <ContextMenu x={props.x} y={props.y} label={channel.name} onClose={props.onClose}>
       {props.here ? (
-        <MenuItem onClick={pick(props.onLeave)}>Leave voice</MenuItem>
+        <MenuItem icon="leave" onClick={pick(props.onLeave)}>Leave voice</MenuItem>
       ) : (
-        <MenuItem onClick={pick(props.onJoin)}>Join voice</MenuItem>
+        <MenuItem icon="speaker" onClick={pick(props.onJoin)}>Join voice</MenuItem>
       )}
-      <MenuItem onClick={pick(props.onOpen)}>Open chat</MenuItem>
+      <MenuItem icon="chat" onClick={pick(props.onOpen)}>Open chat</MenuItem>
       {props.unread && <MenuItem onClick={pick(props.onMarkRead)}>Mark as read</MenuItem>}
       {onManage && (
         <>
           <hr />
-          <MenuItem onClick={pick(() => onManage({ kind: "edit", channel }))}>Edit channel</MenuItem>
-          <MenuItem onClick={pick(() => onManage({ kind: "create", parent: channel }))}>
+          <MenuItem icon="settings" onClick={pick(() => onManage({ kind: "edit", channel }))}>
+            Edit channel
+          </MenuItem>
+          <MenuItem icon="add" onClick={pick(() => onManage({ kind: "create", parent: channel }))}>
             New sub-channel
           </MenuItem>
-          <MenuItem onClick={pick(() => onManage({ kind: "create", parent: null }))}>New channel</MenuItem>
+          <MenuItem icon="add" onClick={pick(() => onManage({ kind: "create", parent: null }))}>
+            New channel
+          </MenuItem>
+          <hr />
           <MenuItem danger onClick={pick(() => onManage({ kind: "delete", channel }))}>
             Delete channel
           </MenuItem>

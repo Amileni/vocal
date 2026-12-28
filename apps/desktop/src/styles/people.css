@@ -1,0 +1,79 @@
+/* People: their color, their picture, and the parts of the window that show them (T3.5.4). */
+.person-0 { --person: var(--person-0); }
+.person-1 { --person: var(--person-1); }
+.person-2 { --person: var(--person-2); }
+.person-3 { --person: var(--person-3); }
+.person-4 { --person: var(--person-4); }
+.person-5 { --person: var(--person-5); }
+.person-6 { --person: var(--person-6); }
+.person-7 { --person: var(--person-7); }
+
+/* A picture in its frame; the frame turns green while the person speaks. */
+.avatar { --side: 2rem; flex: none; display: block; box-sizing: border-box; width: var(--side); height: var(--side); padding: 2px; border-radius: 5px; background: var(--picture-frame); box-shadow: 0 0 0 1px var(--border-strong), 0 1px 3px var(--shadow); transition: background-color var(--quick), box-shadow var(--quick); }
+.avatar.tiny { --side: 1.3rem; padding: 1px; border-radius: 4px; }
+.avatar.medium { --side: 3.2rem; padding: 3px; border-radius: 7px; }
+.avatar.large { --side: 7rem; padding: 4px; border-radius: 9px; }
+.avatar.huge { --side: 9.5rem; padding: 4px; border-radius: 9px; }
+.avatar.speaking { background: var(--speaking); box-shadow: 0 0 0 1px var(--speaking), 0 0 8px 3px var(--speaking-ring); }
+.avatar > * { display: block; width: 100%; height: 100%; border-radius: 3px; object-fit: cover; }
+.avatar-initials { display: grid; place-items: center; background: var(--gloss), var(--person); color: var(--chat-bg); font-size: calc(var(--side) * 0.4); font-weight: 600; line-height: 1; user-select: none; }
+.avatar canvas { cursor: grab; touch-action: none; }
+.avatar canvas:active { cursor: grabbing; }
+.avatar canvas:focus-visible { outline: 2px solid var(--field-focus); outline-offset: 4px; }
+
+/* The header, on the glass. */
+.own-picture, .own-picture:hover:not(:disabled), .own-picture:active:not(:disabled) { padding: 0; border: none; border-radius: 7px; background: none; box-shadow: none; }
+.own-picture:hover:not(:disabled) .avatar:not(.speaking) { box-shadow: 0 0 0 1px var(--selection-border), 0 0 8px var(--selection-border); }
+.own-picture:disabled { opacity: 1; }
+.own { flex: 1 1 8rem; min-width: 0; line-height: 1.35; text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
+.own-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.45rem; }
+.own-line .who { font-size: 1.15rem; overflow-wrap: anywhere; }
+.own-channel { font-size: 0.9rem; }
+.own-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9rem; }
+.tools { display: flex; align-items: center; gap: 0.2rem; }
+.tools-rule { align-self: stretch; width: 1px; margin: 0.4rem 0.35rem; background: var(--frame-edge); opacity: 0.4; }
+button.tool.tool { flex-direction: column; gap: 0.15rem; min-width: 4rem; padding: 0.35rem 0.4rem; font-size: 0.85rem; }
+button.tool:not([aria-pressed="true"]):not(:hover) { border-color: transparent; background: none; box-shadow: none; text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
+
+/* Under the names of the channels. */
+.channels { width: 16.5rem; flex: none; box-sizing: border-box; overflow-y: auto; padding: 0.5rem; background: var(--bg-surface); border-right: 1px solid var(--border); user-select: none; cursor: default; }
+.channels h2 { margin: 0.1rem 0.5rem 0.4rem; font-size: 0.95rem; font-weight: 400; color: var(--link); }
+.channels > .tree { padding: 0; margin: 0; }
+.channels .hint { margin: 0.8rem 0.5rem; }
+.channel-name { margin-right: auto; overflow: hidden; text-overflow: ellipsis; }
+.members { list-style: none; padding-left: 1rem; margin: 0.15rem 0; }
+.member { display: flex; align-items: center; gap: 0.55rem; padding: 0.22rem 0.4rem; border-radius: 4px; }
+.member:hover { background: var(--bg-hover); }
+.member-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.25; }
+.member-name { overflow-wrap: anywhere; }
+.member-message { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.8em; color: var(--text-muted); }
+.member .flag { color: var(--danger); }
+.workspace.chat-only .channels { display: none; }
+.workspace.channels-only .channels { flex: 1; border-right: none; }
+.workspace.channels-only .chat { display: none; }
+
+.voice-pictures { width: 9rem; flex: none; box-sizing: border-box; overflow-y: auto; margin: 0; padding: 1rem 0.5rem; list-style: none; display: flex; flex-direction: column; align-items: center; gap: 1rem; background: var(--bg-app); border-left: 1px solid var(--border); user-select: none; cursor: default; }
+.voice-pictures li { display: flex; flex-direction: column; align-items: center; gap: 0.35rem; max-width: 100%; text-align: center; overflow-wrap: anywhere; font-size: 0.9em; }
+
+/* The profile. */
+.dialog.profile-dialog { width: min(39rem, 94vw); }
+.profile-columns { display: flex; flex-wrap: wrap; gap: 1rem 1.6rem; }
+.profile-picture { flex: none; width: 11.5rem; display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+.profile-picture > :is(button, label) { width: 100%; box-sizing: border-box; }
+.profile-picture .file-button .button { display: block; text-align: center; }
+.profile-picture .zoom { display: flex; align-items: center; gap: 0.5rem; }
+.profile-picture .zoom input { flex: 1; min-width: 0; }
+.profile-fields { flex: 1 1 14rem; min-width: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.profile-fields > label { display: flex; flex-direction: column; gap: 0.3rem; }
+.profile-fields > strong { margin-top: 0.5rem; }
+.drawings { display: grid; grid-template-columns: repeat(4, 4.2rem); gap: 0.6rem; }
+button.drawing { padding: 3px; border-radius: 7px; background: var(--picture-frame); line-height: 0; }
+button.drawing img { width: 100%; border-radius: 4px; }
+button.drawing:hover:not([aria-pressed="true"]) { background: var(--picture-frame); box-shadow: 0 0 8px var(--selection-border); }
+button.drawing[aria-pressed="true"], button.drawing[aria-pressed="true"]:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+@media (max-width: 40rem) {
+  .tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  button.tool.tool { min-width: 0; padding: 0.4rem 0.5rem; }
+  .tools { gap: 0; }
+  .drawings { grid-template-columns: repeat(4, minmax(0, 4.2rem)); }
+}

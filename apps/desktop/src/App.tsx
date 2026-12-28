@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useEffectEvent, useReducer, useRef, useState } from "react";
-import { api, errorText, type Channel, type Draft, type Member, type Shortcuts, type UiEvent } from "./api";
+import {
+  api,
+  errorText,
+  type Channel,
+  type Draft,
+  type HistoryPage,
+  type Member,
+  type Shortcuts,
+  type UiEvent,
+} from "./api";
 import { ChatPane, LinkDialog } from "./chat/ChatPane";
 import {
   addPage,
@@ -18,15 +27,19 @@ import { ChannelMenu } from "./components/ChannelMenu";
 import { ChannelTree } from "./components/ChannelTree";
 import { ContextMenu, MenuItem } from "./components/ContextMenu";
 import { listenForEscape } from "./components/Dialog";
-import { Icon } from "./components/Icon";
+import { Header } from "./components/Header";
 import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
+import { ProfileDialog } from "./components/ProfileDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { VoicePictures } from "./components/VoicePictures";
+import { useLayout } from "./layout";
+import { personOf } from "./people";
 import { SettingsDialog } from "./settings/SettingsDialog";
 import type { TabId } from "./settings/tabs";
 import { channelFrom, channelOrder, DEFAULT_SHORTCUTS, frontAction } from "./shortcuts";
-import { buildTree, initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
+import { buildTree, initialState, isSpeaking, ownVoiceChannel, reduce, voiceRestart } from "./state";
 import { applyTheme } from "./theme/apply";
 import { applyTransitions } from "./transitions";
 import { loadSavedTheme } from "./theme/model";
@@ -34,7 +47,7 @@ import { nativeMenuAllowed } from "./ui";
 
 type ChatAction =
   | { kind: "event"; event: UiEvent }
-  | { kind: "page"; channelId: number; page: import("./api").HistoryPage; older: boolean }
+  | { kind: "page"; channelId: number; page: HistoryPage; older: boolean }
   | { kind: "changes"; changes: import("./api").IdentityChange[] };
 
 function chatReducer(state: ChatState, action: ChatAction): ChatState {
@@ -72,6 +85,10 @@ export function App() {
   const [offerPassword, setOfferPassword] = useState(false);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [profileOpen, setProfileOpen] = useState(false);
+  /** In a narrow window: the channels show instead of the chat. */
+  const [showChannels, setShowChannels] = useState(false);
+  const layout = useLayout();
   /** Open settings; `tab` when they open on one in particular. */
   const [settings, setSettings] = useState<{ tab?: TabId } | null>(null);
   const settingsOpen = settings !== null;
@@ -197,6 +214,12 @@ export function App() {
     };
   }, [ready, settingsOpen]);
 
+  const showPage = useCallback((channelId: number, page: HistoryPage, older: boolean) => {
+    // Authors who are away: their names and pictures come with the page.
+    dispatch({ type: "profiles", profiles: page.profiles });
+    dispatchChat({ kind: "page", channelId, page, older });
+  }, []);
+
   // The open channel, for notifications; its latest page once the chat is ready.
   useEffect(() => {
     void api.openChat(openChannel).catch(() => {});
@@ -206,10 +229,10 @@ export function App() {
       return;
     }
     api.history(openChannel, 0).then(
-      (page) => dispatchChat({ kind: "page", channelId: openChannel, page, older: false }),
+      (page) => showPage(openChannel, page, false),
       () => {},
     );
-  }, [openChannel, ready, current?.loaded]);
+  }, [openChannel, ready, current?.loaded, showPage]);
 
   // Read while the chat is visible and the window focused.
   const unread = openChannel === null ? undefined : chat.unread.get(openChannel);
@@ -250,6 +273,7 @@ export function App() {
     [openChannel],
   );
   const open = (channelId: number) => {
+    setShowChannels(false);
     if (channelId === openChannel) {
       return;
     }
@@ -286,6 +310,7 @@ export function App() {
   };
 
   const me = state.sessionId === null ? undefined : state.members.get(state.sessionId);
+  const person = personOf(state.people, me?.userId ?? 0, me?.displayName ?? "");
 
   // An administrator changed the profile of the channel the user talks in.
   const voiceChannel = ownVoiceChannel(state);
@@ -365,53 +390,31 @@ export function App() {
     );
   }
 
+  const narrowChat = layout.foldChannels && openChannel !== null && !showChannels;
+  const workspace = ["workspace", layout.foldChannels && (narrowChat ? "chat-only" : "channels-only")]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <main className="app">
-      <header>
-        <span className="who">{me?.displayName ?? "…"}</span>
-        {state.connection === "reconnecting" && <span className="status">Reconnecting…</span>}
-        <span className="spacer" />
-        <button
-          aria-pressed={me?.muted ?? false}
-          disabled={!me}
-          onClick={() => me && run(api.setVoiceState(!me.muted, me.deafened))}
-        >
-          <Icon name="microphone" off={me?.muted} />
-          {me?.muted ? "Unmute" : "Mute"}
-        </button>
-        <button
-          aria-pressed={me?.deafened ?? false}
-          disabled={!me}
-          onClick={() => me && run(api.setVoiceState(me.muted, !me.deafened))}
-        >
-          <Icon name="headphones" off={me?.deafened} />
-          {me?.deafened ? "Undeafen" : "Deafen"}
-        </button>
-        {me && me.channelId !== 0 && (
-          <button onClick={() => run(api.leave())}>
-            <Icon name="leave" />
-            Leave
-          </button>
-        )}
-        <button
-          onClick={() => {
-            setConnected(false);
-            run(api.disconnect());
-          }}
-        >
-          Sign out
-        </button>
-        {state.canInvite && (
-          <button onClick={() => setShowInvite(true)}>
-            <Icon name="add" />
-            Invite
-          </button>
-        )}
-        <button onClick={() => setSettings({})}>
-          <Icon name="settings" />
-          Settings
-        </button>
-      </header>
+      <Header
+        me={me}
+        person={person}
+        channel={voiceChannel?.name ?? null}
+        speaking={state.sessionId !== null && isSpeaking(state, state.sessionId)}
+        reconnecting={state.connection === "reconnecting"}
+        canInvite={state.canInvite}
+        channels={
+          layout.foldChannels && openChannel !== null
+            ? { shown: showChannels, onToggle: () => setShowChannels(!showChannels) }
+            : undefined
+        }
+        onProfile={() => setProfileOpen(true)}
+        onVoiceState={(muted, deafened) => run(api.setVoiceState(muted, deafened))}
+        onLeave={() => run(api.leave())}
+        onInvite={() => setShowInvite(true)}
+        onSettings={() => setSettings({})}
+      />
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
       {state.kickedBy !== null && (
         <p className="notice">{state.kickedBy} removed you from the voice channel.</p>
@@ -424,7 +427,7 @@ export function App() {
           <button onClick={() => setOfferPassword(false)}>Later</button>
         </p>
       )}
-      <div className="workspace">
+      <div className={workspace}>
         <ChannelTree
           state={state}
           unread={chat.unread}
@@ -437,6 +440,14 @@ export function App() {
         />
         {chat.status === "needsSetup" && <IdentitySetup />}
         {chat.status === "needsRecovery" && <IdentityRecovery />}
+        {chat.status !== "needsSetup" && chat.status !== "needsRecovery" && openChannel === null && (
+          <section className="chat">
+            <p className="chat-empty">
+              <strong>No channel open</strong>
+              Click a channel to read it, double-click it to talk there.
+            </p>
+          </section>
+        )}
         {chat.status !== "needsSetup" &&
           chat.status !== "needsRecovery" &&
           openChannel !== null &&
@@ -449,7 +460,7 @@ export function App() {
           if (!ready) {
             return (
               <section className="chat">
-                <h2 className="chat-title">#{channel.name}</h2>
+                <h2 className="chat-title">{channel.name}</h2>
                 <p className="chat-placeholder">
                   {chat.status === "off" ? "The chat is not available." : "Loading the chat…"}
                 </p>
@@ -462,6 +473,7 @@ export function App() {
               chat={current}
               state={chat}
               members={[...state.members.values()]}
+              people={state.people}
               myUserId={me?.userId}
               composer={composer}
               onComposer={changeComposer}
@@ -477,18 +489,34 @@ export function App() {
               onLoadOlder={() => {
                 const first = current.messages[0]?.id ?? 0;
                 api.history(openChannel, first).then(
-                  (page) => dispatchChat({ kind: "page", channelId: openChannel, page, older: true }),
+                  (page) => showPage(openChannel, page, true),
                   (e: unknown) => setError(errorText(e)),
                 );
               }}
             />
           );
         })()}
+        {layout.pictures && (
+          <VoicePictures state={state} onMemberMenu={(member, x, y) => setMenu({ member, x, y })} />
+        )}
       </div>
+      {profileOpen && me && (
+        <ProfileDialog
+          person={person}
+          onSignOut={() => {
+            setProfileOpen(false);
+            setConnected(false);
+            run(api.disconnect());
+          }}
+          onClose={() => setProfileOpen(false)}
+        />
+      )}
       {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
       {menu && (
         <MemberMenu
           {...menu}
+          person={personOf(state.people, menu.member.userId, menu.member.displayName)}
+          speaking={isSpeaking(state, menu.member.sessionId)}
           chatReady={chat.status === "ready"}
           canKick={state.canKick}
           onClose={() => setMenu(null)}

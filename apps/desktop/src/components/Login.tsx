@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, errorText } from "../api";
+import logo from "../../src-tauri/icons/128x128.png";
 
 type Props = { notice: string | null; onConnected: () => void };
 
@@ -76,9 +77,10 @@ export function Login({ notice, onConnected }: Props) {
 
   return (
     <form className="login" onSubmit={submit}>
+      <img className="login-logo" src={logo} width={88} height={88} alt="" draggable={false} />
       <h1>vocal</h1>
       <label>
-        Server
+        <strong>Server</strong>
         <input
           value={server}
           onChange={(e) => setServer(e.target.value)}
@@ -88,11 +90,11 @@ export function Login({ notice, onConnected }: Props) {
         />
       </label>
       <label>
-        Username
+        <strong>Username</strong>
         <input value={username} onChange={(e) => setUsername(e.target.value)} required />
       </label>
       <label>
-        Password
+        <strong>Password</strong>
         <input
           ref={passwordInput}
           type="password"
@@ -101,6 +103,16 @@ export function Login({ notice, onConnected }: Props) {
           placeholder="Empty: use the saved sign-in"
         />
       </label>
+      {linkNotice && !error && (
+        <p className={linkNotice.newServer ? "notice warning" : "notice"}>
+          Filled in from a link: server <strong>{linkNotice.server}</strong>. Only type your
+          password if you just created your account on this server.
+        </p>
+      )}
+      {(error ?? notice) && <p className="notice">{error ?? notice}</p>}
+      <button type="submit" className="primary" disabled={busy}>
+        {busy ? "Connecting…" : "Connect"}
+      </button>
       <details>
         <summary>Advanced</summary>
         <label>
@@ -113,16 +125,6 @@ export function Login({ notice, onConnected }: Props) {
           />
         </label>
       </details>
-      {linkNotice && !error && (
-        <p className={linkNotice.newServer ? "notice warning" : "notice"}>
-          Filled in from a link: server <strong>{linkNotice.server}</strong>. Only type your
-          password if you just created your account on this server.
-        </p>
-      )}
-      {(error ?? notice) && <p className="notice">{error ?? notice}</p>}
-      <button type="submit" className="primary" disabled={busy}>
-        {busy ? "Connecting…" : "Connect"}
-      </button>
     </form>
   );
 }

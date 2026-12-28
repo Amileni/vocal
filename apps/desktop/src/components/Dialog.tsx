@@ -31,12 +31,14 @@ type Props = {
   /** Escape has another meaning right now. */
   ignoreEscape?: boolean;
   onClose: () => void;
+  /** The buttons, in a bar that stays visible. */
+  footer?: ReactNode;
   children: ReactNode;
 };
 
 /** A dialog whose title and close button stay visible while its content scrolls. */
 export function Dialog(props: Props) {
-  const { title, label, className, keepOnOutsideClick, ignoreEscape, onClose, children } = props;
+  const { title, label, className, keepOnOutsideClick, ignoreEscape, onClose, footer, children } = props;
   useEscape(() => !ignoreEscape && onClose());
   return (
     <div
@@ -64,6 +66,7 @@ export function Dialog(props: Props) {
           </button>
         </div>
         <div className="dialog-body">{children}</div>
+        {footer && <div className="dialog-footer">{footer}</div>}
       </div>
     </div>
   );

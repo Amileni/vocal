@@ -1,11 +1,12 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { placeMenu } from "../ui";
 import { useEscape } from "./Dialog";
+import { Icon, type IconName } from "./Icon";
 
-type Props = { x: number; y: number; label: string; onClose: () => void; children: ReactNode };
+type Props = { x: number; y: number; label: string; /** Instead of the label, at the top. */ heading?: ReactNode; onClose: () => void; children: ReactNode };
 
 /** A menu at the pointer, kept inside the window. A click elsewhere or Escape closes it. */
-export function ContextMenu({ x, y, label, onClose, children }: Props) {
+export function ContextMenu({ x, y, label, heading, onClose, children }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   useEscape(onClose);
   // After every render: the content may have grown (a volume or a code was loaded).
@@ -29,7 +30,7 @@ export function ContextMenu({ x, y, label, onClose, children }: Props) {
       }}
     >
       <div className="menu" ref={ref} role="group" aria-label={label} onClick={(e) => e.stopPropagation()}>
-        <strong>{label}</strong>
+        {heading ?? <strong>{label}</strong>}
         {children}
       </div>
     </div>
@@ -37,9 +38,10 @@ export function ContextMenu({ x, y, label, onClose, children }: Props) {
 }
 
 /** One action of a menu. */
-export function MenuItem(props: { danger?: boolean; onClick: () => void; children: ReactNode }) {
+export function MenuItem(props: { icon?: IconName; danger?: boolean; onClick: () => void; children: ReactNode }) {
   return (
     <button className={props.danger ? "menu-item danger" : "menu-item"} onClick={props.onClick}>
+      {props.icon ? <Icon name={props.icon} /> : <span className="menu-no-icon" />}
       {props.children}
     </button>
   );

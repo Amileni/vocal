@@ -1,6 +1,7 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { ReactNode } from "react";
 import { useGlass } from "../glass";
+import logo from "../../src-tauri/icons/64x64.png";
 import { Icon } from "./Icon";
 import { Wallpaper } from "./Wallpaper";
 
@@ -14,6 +15,7 @@ const WINDOW_BUTTONS = [
 export function TitleBar() {
   return (
     <div className="title-bar" data-tauri-drag-region>
+      <img className="title-logo" src={logo} width={16} height={16} alt="" draggable={false} data-tauri-drag-region />
       <span className="title-name" data-tauri-drag-region>
         vocal
       </span>

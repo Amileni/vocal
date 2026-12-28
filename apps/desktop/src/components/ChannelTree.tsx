@@ -1,7 +1,9 @@
 import { profileLabel } from "../profiles";
+import { personOf } from "../people";
 import { buildTree, isSpeaking, type TreeNode, type ViewState } from "../state";
 
 import type { Channel, Member } from "../api";
+import { Avatar } from "./Avatar";
 import { Icon } from "./Icon";
 
 type Props = {
@@ -23,10 +25,10 @@ type Props = {
 export function ChannelTree(props: Props) {
   const { state } = props;
   const tree = buildTree(state.channels, state.members.values());
+  const inVoice = [...state.members.values()].some((m) => m.channelId !== 0);
   return (
-    <ul
-      className="tree"
-      role="tree"
+    <div
+      className="channels"
       onContextMenu={(e) => {
         if (!e.defaultPrevented) {
           e.preventDefault();
@@ -34,10 +36,14 @@ export function ChannelTree(props: Props) {
         }
       }}
     >
-      {tree.map((node) => (
-        <ChannelNode key={node.channel.id} node={node} {...props} />
-      ))}
-    </ul>
+      <h2>Channels</h2>
+      <ul className="tree" role="tree" aria-label="Channels">
+        {tree.map((node) => (
+          <ChannelNode key={node.channel.id} node={node} {...props} />
+        ))}
+      </ul>
+      {!inVoice && <p className="hint">Nobody is in voice. Double-click a channel to join it.</p>}
+    </div>
   );
 }
 
@@ -61,8 +67,10 @@ function ChannelNode(props: { node: TreeNode } & Props) {
         }}
       >
         <Icon name={node.channel.profile === "music" ? "music" : "speaker"} />
-        {node.channel.name}
-        <span className="profile">{profileLabel(node.channel.profile)}</span>
+        <span className="channel-name">{node.channel.name}</span>
+        {node.channel.profile !== "voice" && (
+          <span className="profile">{profileLabel(node.channel.profile)}</span>
+        )}
         {unread && unread.mentions > 0 && (
           <span className="unread mentions" aria-label={`${unread.mentions} mentions`}>
             @{unread.mentions}
@@ -76,10 +84,13 @@ function ChannelNode(props: { node: TreeNode } & Props) {
       </button>
       {node.members.length > 0 && (
         <ul className="members">
-          {node.members.map((m) => (
+          {node.members.map((m) => {
+            const speaking = isSpeaking(state, m.sessionId);
+            const person = personOf(state.people, m.userId, m.displayName);
+            return (
             <li
               key={m.sessionId}
-              className={isSpeaking(state, m.sessionId) ? "member speaking" : "member"}
+              className="member"
               onContextMenu={(e) => {
                 e.preventDefault();
                 if (m.sessionId !== state.sessionId) {
@@ -87,13 +98,32 @@ function ChannelNode(props: { node: TreeNode } & Props) {
                 }
               }}
             >
-              <span className="dot" aria-label={isSpeaking(state, m.sessionId) ? "speaking" : undefined} />
-              {m.displayName}
-              {m.sessionId === state.sessionId && <span className="you"> (you)</span>}
-              {m.muted && <span className="flag"> muted</span>}
-              {m.deafened && <span className="flag"> deafened</span>}
+              <Avatar person={person} size="small" speaking={speaking} />
+              <span className="member-lines">
+                <span className="member-name">
+                  {m.displayName}
+                  {m.sessionId === state.sessionId && <span className="you"> (you)</span>}
+                  {speaking && <span className="visually-hidden"> (speaking)</span>}
+                </span>
+                {person.personalMessage && (
+                  <span className="member-message" title={person.personalMessage}>
+                    {person.personalMessage}
+                  </span>
+                )}
+              </span>
+              {m.muted && (
+                <span className="flag" role="img" aria-label="muted" title="Muted">
+                  <Icon name="microphone" off />
+                </span>
+              )}
+              {m.deafened && (
+                <span className="flag" role="img" aria-label="deafened" title="Deafened">
+                  <Icon name="headphones" off />
+                </span>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {node.children.length > 0 && (
