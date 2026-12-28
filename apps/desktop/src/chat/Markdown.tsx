@@ -35,3 +35,12 @@ export function MessageText({ text, onLink }: Props) {
     </div>
   );
 }
+
+/** The same text in a few lines, for a quote: its words, neither links nor blocks. */
+export function QuoteText({ text }: { text: string }) {
+  return (
+    <Markdown skipHtml allowedElements={["strong", "em", "code"]} unwrapDisallowed>
+      {text}
+    </Markdown>
+  );
+}

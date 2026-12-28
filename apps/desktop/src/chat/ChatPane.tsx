@@ -8,7 +8,7 @@ import { Icon } from "../components/Icon";
 import { Avatar } from "../components/Avatar";
 import { personClass, personOf, type People } from "../people";
 import { nativeMenuAllowed } from "../ui";
-import { MessageText } from "./Markdown";
+import { MessageText, QuoteText } from "./Markdown";
 import {
   applyMention,
   formatSize,
@@ -529,14 +529,18 @@ function Quote({ message, onClick }: { message: Message | undefined; onClick?: (
   if (!message) {
     return <blockquote className="chat-quote chat-placeholder">Reply to an earlier message</blockquote>;
   }
-  const text =
-    message.kind !== "content"
-      ? "Message deleted"
-      : message.text.slice(0, 200) || message.attachments.map((a) => a.name).join(", ");
   return (
     <blockquote className={`chat-quote ${personClass(message.authorId)}`}>
       <span className="chat-author">{message.authorName}</span>
-      <span className="chat-quote-text">{text}</span>
+      <span className="chat-quote-text">
+        {message.kind !== "content" ? (
+          "Message deleted"
+        ) : message.text ? (
+          <QuoteText text={message.text} />
+        ) : (
+          message.attachments.map((a) => a.name).join(", ")
+        )}
+      </span>
       {onClick && (
         <button className="chat-quote-go" aria-label="Show the original message" title="Show the original message" onClick={onClick} />
       )}
