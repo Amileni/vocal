@@ -496,6 +496,8 @@ impl Detector {
                 }
             } else if !down {
                 fired.extend(self.release());
+            } else if held.alt_gr && combo.key == Binding::Key(Keycode::LControl) {
+                // The left Ctrl that comes with AltGr: a character is being typed.
             } else if !self.talking && new_press && combo.at_least(&held) {
                 self.talking = true;
                 fired.push(Fired {
@@ -854,6 +856,14 @@ mod tests {
         assert_eq!(press(&[RAlt, M]), [(GlobalAction::ShowWindow, true)]);
         let ptt = shortcuts(|s| s.push_to_talk = some("Ctrl+W")).global(true);
         assert_eq!(fired(ptt, &[keys(&[]), keys(&[LControl, RAlt, W])]), []);
+        // Typing `@` or `€` does not open the microphone of someone who talks with the left Ctrl.
+        let ptt = shortcuts(|s| s.push_to_talk = some("LControl")).global(true);
+        let typed = [keys(&[]), keys(&[LControl, RAlt]), keys(&[])];
+        assert_eq!(fired(ptt, &typed), []);
+        assert_eq!(
+            fired(ptt, &[keys(&[]), keys(&[LControl])]),
+            [(PushToTalk, true)]
+        );
     }
 
     #[test]
