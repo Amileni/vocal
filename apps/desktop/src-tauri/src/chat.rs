@@ -179,6 +179,14 @@ pub struct ChatSummary {
     pub unread: Vec<UnreadView>,
 }
 
+/// What a message changed besides the chat.
+pub(crate) struct Notified {
+    /// The dot of the notification area icon may have to show.
+    pub dot: bool,
+    /// It mentions the user, and a notification was shown for it.
+    pub sound: bool,
+}
+
 /// Shows a Windows notification.
 pub type Notifier = Arc<dyn Fn(NotificationRequest) + Send + Sync>;
 
@@ -465,7 +473,7 @@ impl ChatShared {
     }
 
     /// The notification for a message, if one should show; sets the tray dot for a mention.
-    pub(crate) fn notify(&self, message: &MessageView, channel_name: &str) -> bool {
+    pub(crate) fn notify(&self, message: &MessageView, channel_name: &str) -> Notified {
         // A new version of a message (`edited_at_ms`) or one from the history never notifies.
         let catch_up = !self.ready.load(Ordering::Acquire)
             || message.seq == 0
@@ -486,13 +494,14 @@ impl ChatShared {
             .attention
             .on_message(&incoming, focus, prefs, Instant::now());
         let dot = message.mentions_me && !catch_up && !message.own;
+        let sound = request.is_some() && message.mentions_me;
         if let Some(request) = request {
             let notifier = lock(&self.notifier).clone();
             if let Some(notifier) = notifier {
                 notifier(request);
             }
         }
-        dot
+        Notified { dot, sound }
     }
 
     pub(crate) fn last_seq(&self, channel_id: u64) -> u64 {

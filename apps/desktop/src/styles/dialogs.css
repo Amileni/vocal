@@ -67,6 +67,8 @@
 .settings label.inline, .menu label.inline { flex-direction: row; align-items: center; gap: 0.4rem; }
 .invite-row { display: flex; gap: 0.6rem; }
 .invite-url { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 0.9em; }
+.settings .hint { margin: 0; color: var(--text-muted); font-size: 0.9em; }
+.sound-row { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; }
 .theme-row { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .theme-row input[type="color"] { padding: 0; width: 2.2rem; height: 1.8rem; }
 .theme-hex { width: 7.5rem; font-family: ui-monospace, monospace; }

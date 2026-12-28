@@ -8,6 +8,7 @@ import { ApplicationTab } from "./ApplicationTab";
 import { ChatDevicesTab, type ChatAccess } from "./ChatDevicesTab";
 import { ChatTab } from "./ChatTab";
 import { ShortcutsTab } from "./ShortcutsTab";
+import { SoundsTab } from "./SoundsTab";
 import { TABS, lastTab, rememberTab, tabAfterKey, type TabId } from "./tabs";
 import { VoiceTab } from "./VoiceTab";
 
@@ -121,6 +122,7 @@ export function SettingsDialog(props: Props) {
                 onError={setError}
               />
             )}
+            {tab === "sounds" && <SoundsTab settings={settings} apply={apply} onError={setError} />}
             {tab === "appearance" && <AppearanceTab settings={settings} apply={apply} />}
             {tab === "chat" && <ChatTab settings={settings} apply={apply} onPlayGifs={onPlayGifs} />}
             {tab === "application" && <ApplicationTab settings={settings} apply={apply} />}

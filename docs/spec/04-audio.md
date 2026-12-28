@@ -68,3 +68,19 @@ removes parts of the voice while someone else talks. Noise suppression adds 10 m
 cancellation about 9 ms; while either is on, 5 ms frames also wait 5 ms to fill a block. With
 both off, the rest adds no delay. The playback side runs its own stage chain on the mix before
 the limiter.
+
+## Notification sounds (phase 3.5)
+
+Ten short sounds computed at start: mono, 48 kHz, 600 ms at most, peak 0.5 before the volume
+(the square of the slider). Only the user hears them; they are never sent.
+
+- During a call the pipeline adds them to the mix after the voices, then clamps, before the
+  echo reference, so that loudspeakers do not send them back.
+- Outside a call they open the chosen output device in shared mode, even when exclusive mode
+  is chosen, and keep it 2 s. It is released before a call opens the device in exclusive mode.
+- Someone joining or leaving the user's channel: the same sound at most once in 300 ms, none
+  from a full state, while reconnecting, or while deafened.
+- The user's own actions make their sound where they are carried out, so that rejoining and
+  muting again after a reconnection is silent. Deafening makes one sound, not two.
+- A mention: when its notification shows. A lost connection: once, until it is back.
+- No output device: no sound, no error.

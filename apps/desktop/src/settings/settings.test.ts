@@ -10,6 +10,7 @@ import { ApplicationTab } from "./ApplicationTab";
 import { ChatDevicesTab } from "./ChatDevicesTab";
 import { ChatTab } from "./ChatTab";
 import { ShortcutsTab } from "./ShortcutsTab";
+import { SoundsTab } from "./SoundsTab";
 import { TABS, lastTab, rememberTab, tabAfterKey, type TabId } from "./tabs";
 import { VoiceTab } from "./VoiceTab";
 
@@ -32,6 +33,16 @@ const SETTINGS: Required<Settings> = {
   notifyOn: "mentions",
   notificationText: false,
   playGifs: "always",
+  sounds: {
+    volume: 70,
+    peerJoined: true,
+    peerLeft: true,
+    ownChannel: true,
+    mute: true,
+    deafen: false,
+    mention: true,
+    connectionLost: true,
+  },
   maxUploadMibPerS: 1,
   glassTransparency: true,
   glassBehind: "wallpaper",
@@ -53,7 +64,9 @@ const ELSEWHERE = [
 /** `audio.api` and the like; a theme is one setting. */
 function keys(settings: Settings): string[] {
   return Object.entries(settings).flatMap(([key, value]) =>
-    ["processing", "audio", "shortcuts"].includes(key) ? Object.keys(value as object).map((k) => `${key}.${k}`) : [key],
+    ["processing", "audio", "shortcuts", "sounds"].includes(key)
+      ? Object.keys(value as object).map((k) => `${key}.${k}`)
+      : [key],
   );
 }
 
@@ -73,6 +86,7 @@ function controls(tab: TabId): Set<string> {
         }),
       shortcuts: () =>
         h(ShortcutsTab, { ...common, capturing: false, onCapturing: () => {}, onError: () => {} }),
+      sounds: () => h(SoundsTab, { ...common, onError: () => {} }),
       appearance: () => h(AppearanceTab, common),
       chat: () => h(ChatTab, common),
       chatDevices: () => h(ChatDevicesTab, { access: "ready", userId: 1 }),
@@ -94,7 +108,7 @@ describe("settings", () => {
   });
 
   it("keys move between the tabs and wrap", () => {
-    expect(tabAfterKey("voice", "ArrowDown")).toBe("shortcuts");
+    expect(tabAfterKey("voice", "ArrowDown")).toBe("sounds");
     expect(tabAfterKey("voice", "ArrowUp")).toBe("about");
     expect(tabAfterKey("about", "ArrowRight")).toBe("voice");
     expect(tabAfterKey("chat", "Home")).toBe("voice");
@@ -106,6 +120,14 @@ describe("settings", () => {
     expect(lastTab()).toBe("voice");
     rememberTab("chat");
     expect(lastTab()).toBe("chat");
+  });
+
+  it("sounds: every switch has its Play button, on or off", () => {
+    const page = renderToStaticMarkup(h(SoundsTab, { settings: SETTINGS, apply: () => {}, onError: () => {} }));
+    expect(page.match(/<button/g)).toHaveLength(7);
+    expect(page).not.toContain("disabled");
+    expect(page.match(/checked=""/g)).toHaveLength(6);
+    expect(page).toContain("70 %");
   });
 
   it("signed out, the chat devices ask for a connection", () => {
