@@ -286,7 +286,9 @@ used again.
 (`application/x-www-form-urlencoded`, answers an HTML page). Status codes: `201` created,
 `400` malformed request or username/password outside the limits of `06-security.md`, `404`
 unknown, used or expired invitation (not told apart), `409` username taken (compared without
-case), `429` more than 10 attempts in a minute from one client IP. Every response carries a
+case), `429` more than 10 attempts in a minute from one client IP. When the username or the
+password is refused, the page gives the form back with the message under that field and the
+username kept, never the password; the invitation is not used up. Every response carries a
 strict `Content-Security-Policy` (no script, inline style allowed by its hash only),
 `Referrer-Policy: no-referrer` and `Cache-Control: no-store`.
 

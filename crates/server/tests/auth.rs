@@ -193,15 +193,27 @@ async fn unknown_user_and_wrong_password_look_the_same() {
     create_user(&server, "alice").await;
     let endpoint = client_endpoint(&server);
 
-    let started = Instant::now();
-    let (wrong_password, _c1) = try_login(&endpoint, &server, "alice", "wrong password").await;
-    let wrong_password_time = started.elapsed();
-    let started = Instant::now();
-    let (unknown_user, _c2) = try_login(&endpoint, &server, "nobody", "wrong password").await;
-    let unknown_user_time = started.elapsed();
+    // The fastest of two attempts each: a single one also measures the pauses of a busy machine.
+    // Four failures stay under the limit per minute.
+    let mut wrong_password_time = Duration::MAX;
+    let mut unknown_user_time = Duration::MAX;
+    let mut replies = Vec::new();
+    for _ in 0..2 {
+        for (name, fastest) in [
+            ("alice", &mut wrong_password_time),
+            ("nobody", &mut unknown_user_time),
+        ] {
+            let started = Instant::now();
+            let (reply, _conn) = try_login(&endpoint, &server, name, "wrong password").await;
+            *fastest = started.elapsed().min(*fastest);
+            replies.push(reply);
+        }
+    }
 
-    assert_eq!(error_of(&wrong_password), error_of(&unknown_user));
-    assert_eq!(error_of(&unknown_user).code(), pb::ErrorCode::AuthFailed);
+    for reply in &replies {
+        assert_eq!(error_of(reply), error_of(&replies[0]));
+        assert_eq!(error_of(reply).code(), pb::ErrorCode::AuthFailed);
+    }
     // The unknown user also costs a hash verification (loose bound: timings vary on CI).
     assert!(
         unknown_user_time * 3 >= wrong_password_time,
