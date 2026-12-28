@@ -40,7 +40,7 @@ zeroize.workspace = true
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 # Already in the tree through the autostart plugin; how the desktop wallpaper is placed.
-windows-registry = "0.6.1"
+windows-registry = "0.101.0"
 
 [dev-dependencies]
 hound.workspace = true
