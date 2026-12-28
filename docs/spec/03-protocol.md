@@ -226,7 +226,12 @@ An account shows a personal message and a picture beside its name. They are in e
 - `GetAvatar { hash }`: `Avatar { data }`, by the BLAKE3 of the picture; `NOT_FOUND` when no
   active account shows it any more.
 
-An older server answers `BAD_REQUEST` to the three requests.
+- `ListMembers { channel_id }`: `Profiles` of the active accounts that may see the channel,
+  connected or not, by name: who can be mentioned there. `NOT_FOUND` for a channel the requester
+  cannot see.
+
+An older server answers `BAD_REQUEST` to these requests; one from 0.3.0-rc.2 only to
+`ListMembers`, and the client then offers the connected members.
 
 ## Kick
 

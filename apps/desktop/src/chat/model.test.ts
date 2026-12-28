@@ -10,17 +10,20 @@ import {
   initialChat,
   mediaUrl,
   mentionCandidates,
+  mentionChoice,
   mentionQuery,
   mentionedIds,
   reduceChat,
   setIdentityChanges,
   shortTime,
   timeline,
+  stepMention,
   switchDraft,
   typingNames,
   typingText,
   TYPING_SHOWN_MS,
   type ChatState,
+  type MentionChoice,
 } from "./model";
 
 function message(id: number, text: string, extra: Partial<Message> = {}): Message {
@@ -255,6 +258,72 @@ describe("mentions", () => {
     ];
     expect(mentionedIds("ping @Alice, and @Bobby", people)).toEqual([7]);
     expect(mentionedIds("@Al @Bob", people).sort()).toEqual([8, 9]);
+  });
+
+  it("take the longest name written", () => {
+    const people = [
+      { userId: 1, name: "bob" },
+      { userId: 2, name: "bob-2" },
+    ];
+    expect(mentionedIds("@bob-2 hello", people)).toEqual([2]);
+    expect(mentionedIds("@bob-2 and @bob", people).sort()).toEqual([1, 2]);
+    expect(mentionedIds("@bob-3", people)).toEqual([1]);
+  });
+
+  describe("completed with Tab", () => {
+    const type = (text: string, caret = text.length) => mentionChoice(text, caret, null, members);
+    const names = (choice: MentionChoice) => choice.candidates.map((m) => m.displayName);
+    /** What the field holds after Tab (1) or Shift+Tab (-1). */
+    const tab = (from: MentionChoice, step: 1 | -1 = 1) => {
+      const done = stepMention(from, step)!;
+      return { done, choice: mentionChoice(done.text, done.caret, done, members) };
+    };
+
+    it("goes to the next name each time, then back to the first", () => {
+      const typed = type("hi @al");
+      expect(names(typed)).toEqual(["Albert", "Alice"]);
+      expect([typed.selected, typed.completed]).toEqual([0, false]);
+      const first = tab(typed);
+      expect(first.done).toMatchObject({ text: "hi @Albert ", caret: 11 });
+      // The list of what was typed stays.
+      expect(names(first.choice)).toEqual(["Albert", "Alice"]);
+      expect([first.choice.selected, first.choice.completed]).toEqual([0, true]);
+      const second = tab(first.choice);
+      expect(second.done.text).toBe("hi @Alice ");
+      expect(second.choice.selected).toBe(1);
+      expect(tab(second.choice).done.text).toBe("hi @Albert ");
+    });
+
+    it("goes backwards with Shift", () => {
+      const last = tab(type("@al"), -1);
+      expect(last.done.text).toBe("@Alice ");
+      expect(tab(last.choice, -1).done.text).toBe("@Albert ");
+    });
+
+    it("keeps the text after the caret", () => {
+      const first = tab(type("@al, hi", 3));
+      expect(first.done).toMatchObject({ text: "@Albert , hi", caret: 8 });
+      expect(tab(first.choice).done.text).toBe("@Alice , hi");
+    });
+
+    it("ends when the text or the caret changes", () => {
+      const { done } = tab(type("@al"));
+      expect(mentionChoice(`${done.text}h`, done.caret + 1, done, members).candidates).toEqual([]);
+      expect(mentionChoice(done.text, 0, done, members).candidates).toEqual([]);
+    });
+
+    it("does nothing without a name to complete", () => {
+      expect(stepMention(type("hello"), 1)).toBeNull();
+      expect(stepMention(type("@zoe"), 1)).toBeNull();
+    });
+
+    it("keeps its place when the list changes", () => {
+      const { done } = tab(type("@al"));
+      const more = [...members, { userId: 12, displayName: "Alan" }];
+      const choice = mentionChoice(done.text, done.caret, done, more);
+      expect(names(choice)[choice.selected]).toBe("Albert");
+      expect(tab(choice).done.text).toBe("@Alice ");
+    });
   });
 });
 

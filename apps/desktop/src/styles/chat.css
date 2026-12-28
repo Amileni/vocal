@@ -47,6 +47,11 @@ button.chat-quote-go, button.chat-quote-go:hover:not(:disabled), button.chat-quo
 .chat-typing { min-height: 1.2em; margin: 0; padding: 0 1rem; font-size: 0.8em; color: var(--chat-muted); }
 .chat-replying, .chat-pending, .chat-progress, .chat-mentions { margin: 0; padding: 0.2rem 1rem; font-size: 0.85em; }
 .chat-pending, .chat-mentions { list-style: none; display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.chat-mentions { gap: 0.3rem; max-height: 5.4rem; overflow-y: auto; }
+.chat-mentions li { padding: 0.1rem 0.5rem; border: 1px solid transparent; border-radius: 6px; color: var(--chat-link); cursor: pointer; }
+.chat-mentions li.away { color: var(--chat-muted); }
+.chat-mentions li:hover { border-color: var(--selection-border); }
+.chat-mentions li[aria-selected="true"] { background: var(--gloss), var(--selection); border-color: var(--selection-border); color: var(--text); font-weight: 700; }
 .chat-progress { display: flex; align-items: center; gap: 0.5rem; }
 .chat-progress progress { flex: 1; }
 .chat-replying { display: flex; align-items: center; gap: 0.6rem; }
