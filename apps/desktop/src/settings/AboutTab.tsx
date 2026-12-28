@@ -1,15 +1,15 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type About as AboutInfo } from "../api";
-import { Dialog } from "./Dialog";
+import { api, type About } from "../api";
 
-export function About({ onClose }: { onClose: () => void }) {
-  const [about, setAbout] = useState<AboutInfo | null>(null);
+export function AboutTab() {
+  const [about, setAbout] = useState<About | null>(null);
   useEffect(() => {
     api.about().then(setAbout, () => setAbout(null));
   }, []);
   return (
-    <Dialog title="vocal" label="About vocal" onClose={onClose}>
+    <fieldset>
+      <legend>vocal</legend>
       {about && (
         <>
           <p>Version {about.version}</p>
@@ -24,7 +24,6 @@ export function About({ onClose }: { onClose: () => void }) {
           </p>
         </>
       )}
-      <button onClick={onClose}>Close</button>
-    </Dialog>
+    </fieldset>
   );
 }

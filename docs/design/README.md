@@ -32,4 +32,4 @@ Every drawing is original.
 ## Built
 
 The application, in the three themes: [sign-in, main window, menu](built/t3.5.3-1.webp) and
-[dialogs and settings](built/t3.5.3-2.webp) (T3.5.3, in a browser with sample data).
+[dialogs and settings](built/t3.5.3-2.webp) (T3.5.3, in a browser with sample data). [Settings in tabs](built/t3.5.5.webp) (T3.5.5).

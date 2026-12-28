@@ -1,8 +1,9 @@
-// "Appearance" in the settings: built-in theme, accents, import and export, and the page
+// Colors, in the "Appearance" settings: built-in theme, accents, import and export, and the page
 // with every color. Changes show at once and are saved shortly after.
 import { useEffect, useRef, useState } from "react";
 import { applyTheme } from "./apply";
 import { opaquePart } from "./color";
+import { BASES } from "./builtin";
 import { ThemeEditor } from "./ThemeEditor";
 import {
   MAX_THEME_BYTES,
@@ -13,7 +14,7 @@ import {
   withAccent,
   type ThemeFile,
 } from "./model";
-import { BASE_LABELS, BASE_NAMES, isBaseName } from "./variables";
+import { BASE_LABELS, BASE_NAMES } from "./variables";
 
 const SAVE_DELAY_MS = 300;
 
@@ -86,20 +87,26 @@ export function ThemeSettings({ theme: initial, onSave }: Props) {
 
   return (
     <fieldset>
-      <legend>Appearance</legend>
-      <label>
-        Theme
-        <select
-          value={theme.base}
-          onChange={(e) => isBaseName(e.target.value) && change({ ...theme, base: e.target.value })}
-        >
-          {BASE_NAMES.map((b) => (
-            <option key={b} value={b}>
-              {BASE_LABELS[b]}
-            </option>
-          ))}
-        </select>
-      </label>
+      <legend>Theme</legend>
+      <div className="theme-cards" role="radiogroup" aria-label="Theme" data-setting="theme">
+        {BASE_NAMES.map((base) => {
+          const colors = BASES[base];
+          return (
+            <label key={base} className={base === theme.base ? "theme-card selected" : "theme-card"}>
+              <input
+                type="radio"
+                name="theme-base"
+                checked={base === theme.base}
+                onChange={() => change({ ...theme, base })}
+              />
+              <span className="theme-swatch" style={{ background: colors.frame }} aria-hidden>
+                <span style={{ background: colors["bg-raised"], color: colors.text }}>Aa</span>
+              </span>
+              {BASE_LABELS[base]}
+            </label>
+          );
+        })}
+      </div>
       {([1, 2] as const).map((which) => {
         const name = which === 1 ? "accent" : "accent-2";
         return (

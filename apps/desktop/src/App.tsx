@@ -11,10 +11,8 @@ import {
   type ChatState,
   type Drafts,
 } from "./chat/model";
-import { DevicesDialog } from "./e2e/DevicesDialog";
 import { IdentityRecovery, IdentitySetup } from "./e2e/IdentityScreens";
 import type { GifMode } from "./chat/Picture";
-import { About } from "./components/About";
 import { ChannelDialog, type ChannelTask } from "./components/ChannelDialog";
 import { ChannelMenu } from "./components/ChannelMenu";
 import { ChannelTree } from "./components/ChannelTree";
@@ -24,8 +22,9 @@ import { Icon } from "./components/Icon";
 import { InviteDialog } from "./components/InviteDialog";
 import { Login } from "./components/Login";
 import { MemberMenu } from "./components/MemberMenu";
-import { SettingsDialog } from "./components/SettingsDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { SettingsDialog } from "./settings/SettingsDialog";
+import type { TabId } from "./settings/tabs";
 import { initialState, ownVoiceChannel, reduce, voiceRestart } from "./state";
 import { applyTheme } from "./theme/apply";
 import { applyTransitions } from "./transitions";
@@ -70,11 +69,11 @@ export function App() {
   const [gifMode, setGifMode] = useState<GifMode>(defaultGifMode);
   /** The account only has the 24 words of 0.3.0-rc.1: offer a chat password. */
   const [offerPassword, setOfferPassword] = useState(false);
-  const [showDevices, setShowDevices] = useState(false);
   const [connected, setConnected] = useState(false);
-  const [showAbout, setShowAbout] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  /** Open settings; `tab` when they open on one in particular. */
+  const [settings, setSettings] = useState<{ tab?: TabId } | null>(null);
+  const settingsOpen = settings !== null;
   const [showInvite, setShowInvite] = useState(false);
   const [menu, setMenu] = useState<{ member: Member; x: number; y: number } | null>(null);
   const [channelMenu, setChannelMenu] = useState<{ channel: Channel; x: number; y: number } | null>(null);
@@ -168,7 +167,7 @@ export function App() {
   const current = openChannel === null ? undefined : channelChat(chat, openChannel);
 
   useEffect(() => {
-    if (!ready || showDevices) {
+    if (!ready || settingsOpen) {
       return;
     }
     let stale = false;
@@ -183,7 +182,7 @@ export function App() {
     return () => {
       stale = true;
     };
-  }, [ready, showDevices]);
+  }, [ready, settingsOpen]);
 
   // The open channel, for notifications; its latest page once the chat is ready.
   useEffect(() => {
@@ -290,16 +289,34 @@ export function App() {
     action.catch((e: unknown) => setError(errorText(e)));
   };
 
+  const settingsDialog = settings && (
+    <SettingsDialog
+      initialTab={settings.tab}
+      levelDb={state.levelDb}
+      speaking={state.localSpeaking}
+      profile={state.channels.find((c) => c.id === me?.channelId)?.profile ?? null}
+      chat={!connected ? "signedOut" : ready ? "ready" : "notReady"}
+      userId={me?.userId}
+      onPlayGifs={(mode) => setGifMode(mode ?? defaultGifMode())}
+      onClose={() => setSettings(null)}
+    />
+  );
+
   if (!connected) {
     return (
       <main className="login-page">
         <UpdateBanner />
         {themeNotice && <p className="notice">{themeNotice}</p>}
         <Login notice={state.notice} onConnected={() => setConnected(true)} />
-        <button className="link" onClick={() => setShowAbout(true)}>
-          About vocal
-        </button>
-        {showAbout && <About onClose={() => setShowAbout(false)} />}
+        <p className="login-links">
+          <button className="link" onClick={() => setSettings({})}>
+            Settings
+          </button>
+          <button className="link" onClick={() => setSettings({ tab: "about" })}>
+            About vocal
+          </button>
+        </p>
+        {settingsDialog}
       </main>
     );
   }
@@ -346,13 +363,9 @@ export function App() {
             Invite
           </button>
         )}
-        {chat.status === "ready" && <button onClick={() => setShowDevices(true)}>Devices</button>}
-        <button onClick={() => setShowSettings(true)}>
+        <button onClick={() => setSettings({})}>
           <Icon name="settings" />
           Settings
-        </button>
-        <button className="link" onClick={() => setShowAbout(true)}>
-          About
         </button>
       </header>
       {(error ?? state.notice) && <p className="notice">{error ?? state.notice}</p>}
@@ -363,7 +376,7 @@ export function App() {
       {ready && offerPassword && (
         <p className="notice">
           A chat password can now replace your 24 recovery words.{" "}
-          <button onClick={() => setShowDevices(true)}>Choose it</button>{" "}
+          <button onClick={() => setSettings({ tab: "chatDevices" })}>Choose it</button>{" "}
           <button onClick={() => setOfferPassword(false)}>Later</button>
         </p>
       )}
@@ -428,7 +441,6 @@ export function App() {
         })()}
       </div>
       {link && <LinkDialog href={link} onClose={() => setLink(null)} />}
-      {showDevices && <DevicesDialog userId={me?.userId} onClose={() => setShowDevices(false)} />}
       {menu && (
         <MemberMenu
           {...menu}
@@ -463,17 +475,8 @@ export function App() {
         </ContextMenu>
       )}
       {channelTask && <ChannelDialog task={channelTask} onClose={() => setChannelTask(null)} />}
-      {showSettings && (
-        <SettingsDialog
-          levelDb={state.levelDb}
-          speaking={state.localSpeaking}
-          profile={state.channels.find((c) => c.id === me?.channelId)?.profile ?? null}
-          onPlayGifs={(mode) => setGifMode(mode ?? defaultGifMode())}
-          onClose={() => setShowSettings(false)}
-        />
-      )}
+      {settingsDialog}
       {showInvite && <InviteDialog onClose={() => setShowInvite(false)} />}
-      {showAbout && <About onClose={() => setShowAbout(false)} />}
     </main>
   );
 }

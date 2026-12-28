@@ -1,10 +1,27 @@
 // The account's devices, with revoke, the chat password and the user's own safety code.
 import { useEffect, useState } from "react";
 import { api, errorText, type Device } from "../api";
-import { Dialog } from "../components/Dialog";
-import { ChatPasswordSettings } from "./IdentityScreens";
+import { ChatPasswordSettings } from "../e2e/IdentityScreens";
 
-export function DevicesDialog({ userId, onClose }: { userId: number | undefined; onClose: () => void }) {
+/** Whether the account's devices can be shown. */
+export type ChatAccess = "signedOut" | "notReady" | "ready";
+
+type Props = { access: ChatAccess; userId: number | undefined };
+
+export function ChatDevicesTab({ access, userId }: Props) {
+  if (access !== "ready") {
+    return (
+      <p>
+        {access === "signedOut"
+          ? "Sign in to see the devices that can read your messages, your chat password and your safety code."
+          : "The chat is not ready on this device yet. Unlock it, or wait until it is loaded."}
+      </p>
+    );
+  }
+  return <Devices userId={userId} />;
+}
+
+function Devices({ userId }: { userId: number | undefined }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [code, setCode] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +34,8 @@ export function DevicesDialog({ userId, onClose }: { userId: number | undefined;
     }
   }, [userId]);
   return (
-    <Dialog title="Your devices" label="Devices" onClose={onClose}>
+    <>
+      <h3>Your devices</h3>
       {error && <p className="notice">{error}</p>}
       <ul className="devices">
         {devices?.map((d) => (
@@ -60,7 +78,6 @@ export function DevicesDialog({ userId, onClose }: { userId: number | undefined;
           <p className="safety-code">{code}</p>
         </>
       )}
-      <button onClick={onClose}>Close</button>
-    </Dialog>
+    </>
   );
 }

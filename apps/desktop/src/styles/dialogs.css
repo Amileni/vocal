@@ -14,7 +14,30 @@
 .menu-item { padding: 0.35rem 0.5rem; }
 .menu-item + .menu-item { margin-top: -0.4rem; }
 .settings label { display: flex; flex-direction: column; gap: 0.25rem; }
-.settings { width: min(40rem, 92vw); }
+.settings { width: min(47rem, 94vw); height: min(40rem, calc(100vh - 3rem)); }
+.settings > .dialog-body { flex: 1; display: grid; grid-template: minmax(0, 1fr) auto / 11.5rem minmax(0, 1fr); padding: 0; overflow: hidden; }
+.settings-tabs { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.6rem 0.45rem; overflow-y: auto; background: var(--bg-surface); border-right: 1px solid var(--border); }
+.settings-tab { flex: none; padding: 0.45rem 0.6rem; background: none; border-color: transparent; box-shadow: none; text-align: left; }
+.settings-tab.settings-tab .icon { color: var(--link); }
+.settings-tab[aria-selected="true"], .settings-tab:hover:not(:disabled) { background: var(--gloss), var(--selection); border-color: var(--selection-border); }
+.settings-panel { padding: 0.9rem 1.4rem 1.2rem; overflow-y: auto; overflow-x: hidden; }
+.settings-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; padding: 0.55rem 0.9rem; background: var(--bg-surface); border-top: 1px solid var(--border); }
+/* Sections under a ruled title. */
+.settings fieldset { border: none; padding: 0; margin: 0 0 1.4rem; }
+.settings legend, .settings-panel > h3 { box-sizing: border-box; width: 100%; margin: 0 0 0.6rem; padding: 0 0 0.25rem; border-bottom: 1px solid var(--border); color: var(--link); font-size: 1rem; }
+.settings-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.6rem 1rem; }
+@media (max-width: 40rem) {
+  .settings > .dialog-body { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  .settings-tabs { flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); padding: 0.3rem; }
+  .settings-tab { padding: 0.25rem 0.45rem; }
+}
+.theme-cards { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+.settings .theme-card { position: relative; align-items: center; gap: 0.35rem; padding: 0.5rem; border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: 0.9rem; }
+.settings .theme-card.selected { border-color: var(--selection-border); background: var(--selection); }
+.theme-card input { position: absolute; opacity: 0; }
+.theme-card:has(:focus-visible) { outline: 2px solid var(--field-focus); outline-offset: 1px; }
+.theme-swatch { display: grid; place-items: center; width: 8.5rem; height: 4.2rem; border: 1px solid var(--border-strong); border-radius: 4px; }
+.theme-swatch > span { padding: 0.35rem 1.1rem; border-radius: 3px; font-weight: 600; }
 .menu-backdrop { position: fixed; inset: 0; }
 .menu hr { width: 100%; margin: 0; border: none; border-top: 1px solid var(--border); }
 .channel-form { display: flex; flex-direction: column; gap: 0.8rem; }

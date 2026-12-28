@@ -38,6 +38,25 @@ const DRAWINGS = {
       <path d="M11 18V4l8 3v4" />
     </>
   ),
+  chat: <path d="M4 4h16v12H11l-5 4v-4H4z" fill="currentColor" />,
+  screen: (
+    <>
+      <rect x="3" y="4" width="18" height="12" rx="1.5" fill="currentColor" />
+      <path d="M12 16v4M8 20h8" />
+    </>
+  ),
+  window: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 8h18" strokeWidth="4" />
+    </>
+  ),
+  about: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6M12 7h.01" />
+    </>
+  ),
   minimize: <path d="M5 13h14" />,
   maximize: <path d="M6 6h12v12H6z" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
