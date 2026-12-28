@@ -123,6 +123,10 @@ describe("reduce", () => {
     const back = reduce(lost, { type: "reconnected", sessionId: 9 });
     expect(back.connection).toBe("connected");
     expect(back.sessionId).toBe(9);
+    // A server that started again may give the same session id: still another connection.
+    expect(back.reconnections).toBe(lost.reconnections + 1);
+    const again = reduce(reduce(back, { type: "reconnecting" }), { type: "reconnected", sessionId: 9 });
+    expect(again.reconnections).toBe(back.reconnections + 1);
     const over = reduce(back, { type: "disconnected", reason: "authentication refused" });
     expect(over.connection).toBe("disconnected");
     expect(over.notice).toBe("authentication refused");

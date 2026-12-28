@@ -266,16 +266,16 @@ it("builds media URLs for each platform", () => {
 });
 
 it("asks again for a picture that failed, once per new connection", () => {
-  const first = { session: 5, failed: false, again: false };
+  const first = { connection: 5, failed: false, again: false };
   expect(pictureUrl("/12/0/thumb", first)).toBe("/12/0/thumb");
   // Shown: a new connection leaves it alone.
   expect(retryPicture(first, 6)).toBe(first);
   const failed = { ...first, failed: true };
   expect(retryPicture(failed, 5)).toBe(failed);
   const again = retryPicture(failed, 6);
-  expect(again).toEqual({ session: 6, failed: false, again: true });
+  expect(again).toEqual({ connection: 6, failed: false, again: true });
   // Another URL, or the webview would not ask.
-  expect(pictureUrl("/12/0/thumb", again)).toBe("/12/0/thumb?session=6");
+  expect(pictureUrl("/12/0/thumb", again)).toBe("/12/0/thumb?connection=6");
   expect(retryPicture({ ...again, failed: true }, 6)).toEqual({ ...again, failed: true });
 });
 

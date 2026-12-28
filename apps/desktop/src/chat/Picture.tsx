@@ -14,8 +14,8 @@ export type GifMode = "always" | "onHover";
 type Props = {
   messageId: number;
   attachment: Attachment;
-  /** The connection; a new one asks again for a picture that failed. */
-  sessionId: number | null;
+  /** Which connection this is; a new one asks again for a picture that failed. */
+  connection: number;
   gifMode: GifMode;
   onOpen: () => void;
 };
@@ -37,13 +37,13 @@ function useVisible(ref: React.RefObject<HTMLElement | null>) {
   return visible;
 }
 
-export function Picture({ messageId, attachment, sessionId, gifMode, onOpen }: Props) {
+export function Picture({ messageId, attachment, connection, gifMode, onOpen }: Props) {
   const ref = useRef<HTMLButtonElement>(null);
   const visible = useVisible(ref);
   const [hover, setHover] = useState(false);
   const [clicked, setClicked] = useState(false);
-  const [last, setLast] = useState<PictureLoad>({ session: sessionId, failed: false, again: false });
-  const load = retryPicture(last, sessionId);
+  const [last, setLast] = useState<PictureLoad>({ connection, failed: false, again: false });
+  const load = retryPicture(last, connection);
   const thumb = mediaUrl(messageId, attachment.index, "thumb", WINDOWS);
   const file = mediaUrl(messageId, attachment.index, "file", WINDOWS);
 

@@ -33,7 +33,8 @@ type Props = {
   /** Pictures and names of the authors. */
   people: People;
   myUserId: number | undefined;
-  sessionId: number | null;
+  /** Which connection this is: see `reconnections` in `state.ts`. */
+  connection: number;
   composer: Draft;
   onComposer: (draft: Draft) => void;
   gifMode: GifMode;
@@ -330,7 +331,7 @@ export function ChatPane(props: Props) {
                   key={a.index}
                   messageId={m.id}
                   attachment={a}
-                  sessionId={props.sessionId}
+                  connection={props.connection}
                   gifMode={props.gifMode}
                   onOpen={() => setViewer({ messageId: m.id, attachment: a })}
                 />

@@ -475,7 +475,7 @@ export function App() {
               members={[...state.members.values()]}
               people={state.people}
               myUserId={me?.userId}
-              sessionId={state.sessionId}
+              connection={state.reconnections}
               composer={composer}
               onComposer={changeComposer}
               gifMode={gifMode}
