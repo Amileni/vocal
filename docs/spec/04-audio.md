@@ -82,5 +82,6 @@ Ten short sounds computed at start: mono, 48 kHz, 600 ms at most, peak 0.5 befor
   from a full state, while reconnecting, or while deafened.
 - The user's own actions make their sound where they are carried out, so that rejoining and
   muting again after a reconnection is silent. Deafening makes one sound, not two.
-- A mention: when its notification shows. A lost connection: once, until it is back.
+- A mention: when it arrives, also in the channel being read; none with "Notify on: Nothing",
+  nor while catching up. A lost connection: once, until it is back.
 - No output device: no sound, no error.

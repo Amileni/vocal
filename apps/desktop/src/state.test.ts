@@ -107,12 +107,14 @@ describe("reduce", () => {
     expect(voiceRestart(null, after)).toBeNull();
   });
 
-  it("shows the own speaking state from the local activity, unless muted", () => {
+  it("shows the own speaking state from the local activity, unless muted or deafened", () => {
     const talking = reduce(connected, { type: "localActivity", speaking: true, sending: true, levelDb: -20 });
     expect(isSpeaking(talking, 1)).toBe(true);
     expect(talking.levelDb).toBe(-20);
     const muted = reduce(talking, { type: "member", member: { ...member(1, "alice", 1), muted: true } });
     expect(isSpeaking(muted, 1)).toBe(false);
+    const deafened = reduce(talking, { type: "member", member: { ...member(1, "alice", 1), deafened: true } });
+    expect(isSpeaking(deafened, 1)).toBe(false);
   });
 
   it("tracks the connection", () => {

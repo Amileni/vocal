@@ -51,7 +51,7 @@ Server → client (12 bytes): the same 8 bytes, then the sender's `u32` session 
 The server drops the packet, without closing the connection, if: version ≠ 1; payload empty
 or > 1000 bytes; sender not in a channel, without the `SPEAK` permission or muted by the
 server; more than 250 datagrams in the last second. Otherwise it sends it to every other
-member of the channel who is not deafened.
+member of the channel who is not deafened. A deafened client sends no voice, muted or not.
 
 Datagram send buffer: 16 KiB, oldest dropped first. Voice is never retransmitted or queued.
 
@@ -62,7 +62,7 @@ their name nor their type, only encrypted bytes. A thumbnail is a file of its ow
 
 Frames on a file stream are `ClientMessage` and `ServerMessage` frames, as on the control
 stream, with `request_id` 0. At most 4 file streams are open at once on a connection; more
-are reset.
+are reset. The client runs at most 3 transfers at once and makes the others wait.
 
 - Upload: type `0x02`, one `UploadRequest { channel_id, size, blake3 }` frame (needs
   `ATTACH_FILES` in the channel; size and quota checked before any byte is read), reply

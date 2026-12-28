@@ -108,7 +108,7 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
 export function isSpeaking(state: ViewState, sessionId: number): boolean {
   if (sessionId === state.sessionId) {
     const me = state.members.get(sessionId);
-    return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted;
+    return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted && !me.deafened;
   }
   return state.speaking.has(sessionId);
 }

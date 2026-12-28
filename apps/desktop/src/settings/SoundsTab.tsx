@@ -57,7 +57,7 @@ export function SoundsTab({
           </div>
         ))}
         <p className="hint">
-          A mention makes a sound when it shows a notification: see "Notify on" in Chat.
+          A mention also makes a sound in the channel you are reading, but none with "Notify on: Nothing" in Chat.
         </p>
       </fieldset>
     </>

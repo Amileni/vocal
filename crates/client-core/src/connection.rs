@@ -12,7 +12,7 @@ use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{
     Connection, ConnectionError, Endpoint, RecvStream, SendStream, TransportConfig, VarInt,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use vocal_protocol::pb::client_message::Body as Out;
@@ -23,6 +23,7 @@ use vocal_protocol::{
 };
 
 use crate::chat::{Chat, ChatOptions, Inbox, Push};
+use crate::files;
 use crate::identity::LoginPassword;
 use crate::profiles::ProfileSupport;
 use crate::trust::Verifier;
@@ -483,12 +484,21 @@ pub(crate) struct Session {
     pending: Pending,
     next_request_id: AtomicU64,
     pub(crate) profile_support: ProfileSupport,
+    file_slots: Semaphore,
     tasks: [JoinHandle<()>; 2],
 }
 
 impl Session {
     pub(crate) fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// Waits for its turn to open a file stream; the turn ends when the result is dropped.
+    pub(crate) async fn file_slot(&self) -> Result<SemaphorePermit<'_>, ClientError> {
+        self.file_slots
+            .acquire()
+            .await
+            .map_err(|_| ClientError::NotConnected)
     }
 
     fn start(
@@ -525,6 +535,7 @@ impl Session {
             // 1 and 2 were used by the handshake.
             next_request_id: AtomicU64::new(3),
             profile_support: ProfileSupport::default(),
+            file_slots: Semaphore::new(files::MAX_TRANSFERS),
             tasks,
         })
     }
@@ -878,8 +889,8 @@ impl Client {
         Ok(())
     }
 
-    /// Muted (the server drops this client's voice) and deafened (it relays none to it);
-    /// sent again after a reconnection.
+    /// Muted (the server drops this client's voice) and deafened (it relays none to it, and
+    /// this client sends none); sent again after a reconnection.
     pub async fn set_voice_state(&self, muted: bool, deafened: bool) -> Result<(), ClientError> {
         let session = self.live()?;
         expect_ok(
@@ -891,7 +902,8 @@ impl Client {
         Ok(())
     }
 
-    /// Sends one voice packet. Never queued: `NotConnected` while reconnecting.
+    /// Sends one voice packet, or drops it while deafened. Never queued: `NotConnected` while
+    /// reconnecting.
     pub fn send_voice(&self, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
         send_voice(&self.shared, header, payload)
     }
@@ -941,6 +953,10 @@ impl VoiceSender {
 }
 
 fn send_voice(shared: &Shared, header: VoiceHeader, payload: &[u8]) -> Result<(), ClientError> {
+    if lock(&shared.voice_state).1 {
+        // Deafened: not heard either, muted or not.
+        return Ok(());
+    }
     let mut datagram = Vec::with_capacity(8 + payload.len());
     encode_client_voice(header, payload, &mut datagram)?;
     let conn = lock(&shared.live)
