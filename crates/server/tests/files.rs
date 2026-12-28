@@ -8,32 +8,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::e2e::E2e;
+use common::files::*;
 use common::*;
-use quinn::Connection;
 use tempfile::TempDir;
 use vocal_protocol::pb::{self, client_message::Body as C, server_message::Body as S};
 use vocal_protocol::perm::{ATTACH_FILES, VIEW_CHANNEL};
-use vocal_protocol::{FrameDecoder, encode_frame};
-use vocal_server::{Config, ServerHandle, ServerOptions};
 
-const LOBBY: u64 = 1;
 const MUSIC: u64 = 3;
-const MIB: usize = 1024 * 1024;
-
-/// A server with these extra configuration lines.
-async fn start_with(extra: &str) -> (TempDir, ServerHandle) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = write_config(dir.path());
-    let mut text = std::fs::read_to_string(&path).unwrap();
-    text.push_str(extra);
-    std::fs::write(&path, text).unwrap();
-    let config = Config::load(&path).unwrap();
-    let server = vocal_server::start(config, ServerOptions::default())
-        .await
-        .unwrap();
-    (dir, server)
-}
-
 fn files_dir(dir: &TempDir) -> PathBuf {
     dir.path().join("data/files")
 }
@@ -52,118 +33,6 @@ fn stored(dir: &Path) -> Vec<String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn bytes(len: usize, seed: u8) -> Vec<u8> {
-    (0..len)
-        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
-        .collect()
-}
-
-async fn write_request(send: &mut quinn::SendStream, kind: u8, body: C) {
-    let mut frame = vec![kind];
-    encode_frame(
-        &pb::ClientMessage {
-            request_id: 0,
-            body: Some(body),
-        },
-        &mut frame,
-    )
-    .unwrap();
-    send.write_all(&frame).await.unwrap();
-}
-
-async fn read_reply(recv: &mut quinn::RecvStream) -> Option<S> {
-    let mut length = [0u8; 4];
-    tokio::time::timeout(STEP, recv.read_exact(&mut length))
-        .await
-        .unwrap()
-        .ok()?;
-    let mut frame = length.to_vec();
-    frame.resize(4 + u32::from_be_bytes(length) as usize, 0);
-    recv.read_exact(&mut frame[4..]).await.ok()?;
-    let mut decoder = FrameDecoder::new();
-    decoder.push(&frame);
-    decoder.next::<pb::ServerMessage>().unwrap().unwrap().body
-}
-
-/// What the client says about the upload, and what it sends.
-struct Upload<'a> {
-    channel_id: u64,
-    size: u64,
-    blake3: [u8; 32],
-    body: &'a [u8],
-}
-
-impl<'a> Upload<'a> {
-    fn of(body: &'a [u8]) -> Self {
-        Self {
-            channel_id: LOBBY,
-            size: body.len() as u64,
-            blake3: *blake3::hash(body).as_bytes(),
-            body,
-        }
-    }
-}
-
-/// Runs an upload; the error code if the server refuses it, before or after the bytes.
-async fn upload(conn: &Connection, upload: Upload<'_>) -> Result<u64, pb::ErrorCode> {
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    write_request(
-        &mut send,
-        0x02,
-        C::UploadRequest(pb::UploadRequest {
-            channel_id: upload.channel_id,
-            size: upload.size,
-            blake3: upload.blake3.to_vec(),
-        }),
-    )
-    .await;
-    match read_reply(&mut recv).await.unwrap() {
-        S::UploadAccepted(_) => {}
-        S::Error(e) => return Err(e.code()),
-        other => panic!("unexpected {other:?}"),
-    }
-    // The server may stop reading once it has refused.
-    let _ = send.write_all(upload.body).await;
-    let _ = send.finish();
-    match read_reply(&mut recv).await.unwrap() {
-        S::UploadDone(done) => Ok(done.file_id),
-        S::Error(e) => Err(e.code()),
-        other => panic!("unexpected {other:?}"),
-    }
-}
-
-async fn download(conn: &Connection, file_id: u64) -> Result<Vec<u8>, pb::ErrorCode> {
-    let (mut send, mut recv) = conn.open_bi().await.unwrap();
-    write_request(
-        &mut send,
-        0x03,
-        C::DownloadRequest(pb::DownloadRequest { file_id }),
-    )
-    .await;
-    let _ = send.finish();
-    let size = match read_reply(&mut recv).await.unwrap() {
-        S::DownloadHeader(header) => header.size,
-        S::Error(e) => return Err(e.code()),
-        other => panic!("unexpected {other:?}"),
-    };
-    let body = tokio::time::timeout(Duration::from_secs(30), recv.read_to_end(64 * MIB))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(body.len() as u64, size);
-    Ok(body)
-}
-
-fn message_id(reply: &S) -> u64 {
-    match reply {
-        S::MessageEvent(pb::MessageEvent {
-            event: Some(pb::message_event::Event::Message(m)),
-            ..
-        }) => m.id,
-        other => panic!("expected a message, got {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -527,14 +396,6 @@ async fn client_file_name_never_reaches_the_disk() {
     );
 }
 
-/// A file of `len` bytes in the lobby, referred to by a message.
-async fn shared_file(alice: &mut E2e, len: usize, seed: u8) -> (u64, Vec<u8>) {
-    let body = bytes(len, seed);
-    let file = upload(&alice.conn, Upload::of(&body)).await.unwrap();
-    message_id(&alice.send_files(LOBBY, b"c", &[file]).await);
-    (file, body)
-}
-
 #[tokio::test]
 async fn transfer_is_paced() {
     let (_dir, server) = start_with("max_upload_mib = 8\nmax_transfer_mib_per_s = 1\n").await;
@@ -564,63 +425,4 @@ async fn concurrent_transfers_share_the_limit() {
         (3.5..5.0).contains(&took),
         "2 × 2 MiB at 1 MiB/s took {took} s"
     );
-}
-
-#[tokio::test]
-async fn voice_relay_unaffected_by_transfer() {
-    let (_dir, server) = start_with("max_upload_mib = 8\nmax_transfer_mib_per_s = 1\n").await;
-    let endpoint = client_endpoint(&server);
-    let mut alice = E2e::login(&endpoint, &server, "alice").await;
-    let mut bob = Client::login(&endpoint, &server, "bob").await;
-    let (file, body) = shared_file(&mut alice, 4 * MIB, 15).await;
-    alice.join(LOBBY).await;
-    bob.join(LOBBY).await;
-
-    // Alice downloads on the connection she speaks on, as in P-01.
-    let conn = alice.conn.clone();
-    let transfer = tokio::spawn(async move { download(&conn, file).await });
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let base = Instant::now();
-    let sender = tokio::spawn({
-        let conn = alice.conn.clone();
-        async move {
-            let mut ticks = tokio::time::interval(Duration::from_millis(5));
-            for seq in 0..400u16 {
-                ticks.tick().await;
-                let sent = u64::try_from(base.elapsed().as_micros()).unwrap();
-                let header = vocal_protocol::VoiceHeader {
-                    flags: 0,
-                    seq,
-                    timestamp: u32::from(seq) * 240,
-                };
-                let mut out = Vec::new();
-                vocal_protocol::encode_client_voice(header, &sent.to_be_bytes(), &mut out).unwrap();
-                conn.send_datagram(bytes::Bytes::from(out)).unwrap();
-            }
-        }
-    });
-    let mut delays = Vec::new();
-    while delays.len() < 400 {
-        let Ok(Ok(datagram)) =
-            tokio::time::timeout(Duration::from_millis(500), bob.conn.read_datagram()).await
-        else {
-            break;
-        };
-        let received = base.elapsed().as_micros();
-        let (_, _, payload) = vocal_protocol::decode_server_voice(&datagram).unwrap();
-        let sent = u64::from_be_bytes(payload.try_into().unwrap());
-        delays.push(u64::try_from(received).unwrap() - sent);
-    }
-    sender.await.unwrap();
-    assert!(
-        !transfer.is_finished(),
-        "the transfer must overlap the voice"
-    );
-    assert_eq!(transfer.await.unwrap().unwrap(), body);
-
-    assert!(delays.len() >= 390, "only {} packets arrived", delays.len());
-    delays.sort_unstable();
-    let p99 = delays[(delays.len() * 99).div_ceil(100) - 1];
-    eprintln!("relay p99 {p99} µs during the transfer");
-    assert!(p99 < 5_000, "relay p99 {p99} µs during the transfer");
 }
