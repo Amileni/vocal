@@ -53,6 +53,8 @@ export type Crop = { x: number; y: number; side: number };
 /** An absent field is unchanged. */
 export type ProfileChange = {
   personalMessage?: string;
+  /** Empty: the username again. */
+  displayName?: string;
   avatar?: { type: "remove" } | { type: "drawing"; name: Drawing } | { type: "picture"; avatar: string };
 };
 

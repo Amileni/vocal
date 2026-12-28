@@ -7,6 +7,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 use crate::auth::{self, AuthError, PasswordPolicy};
 use crate::db::{Db, DbError};
+use crate::profiles;
 
 /// A session token stays valid this long after its last use (90 days).
 pub const TOKEN_LIFETIME_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -88,6 +89,9 @@ pub fn insert_user(
     now_ms: i64,
 ) -> Result<u64, AccountError> {
     let tx = conn.transaction().map_err(DbError::from)?;
+    if profiles::is_taken(&tx, 0, username)? {
+        return Err(AccountError::UsernameTaken);
+    }
     let inserted = tx.execute(
         "INSERT INTO users (username, password_hash, display_name, disabled, created_at)
          VALUES (?1, ?2, ?1, 0, ?3)",

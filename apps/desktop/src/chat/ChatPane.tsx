@@ -261,7 +261,7 @@ export function ChatPane(props: Props) {
         // A quote of this message moves here.
         tabIndex={-1}
         className={classes.filter(Boolean).join(" ")}
-        aria-label={`${m.authorName}, ${fullTime(m.createdAtMs)}`}
+        aria-label={`${author.displayName}, ${fullTime(m.createdAtMs)}`}
         onContextMenu={(e) => {
           const target = e.target as Element;
           if (m.kind !== "content" || nativeMenuAllowed(target)) {
@@ -279,7 +279,7 @@ export function ChatPane(props: Props) {
       >
         {!continued && <Avatar person={author} size="small" />}
         <header>
-          {!continued && <span className="chat-author">{m.authorName}</span>}
+          {!continued && <span className="chat-author">{author.displayName}</span>}
           {(continued ? [] : m.authorBadges).map((b) => (
             <span
               key={b.name}
@@ -318,6 +318,7 @@ export function ChatPane(props: Props) {
         {m.replyTo !== 0 && (
           <Quote
             message={parent}
+            people={props.people}
             onClick={() => {
               const original = parent && document.getElementById(messageId(parent.id));
               original?.scrollIntoView({ block: "center" });
@@ -455,7 +456,7 @@ export function ChatPane(props: Props) {
       {replyTarget && (
         <div className="chat-replying">
           <span>Replying to</span>
-          <Quote message={replyTarget} />
+          <Quote message={replyTarget} people={props.people} />
           <button className="link" onClick={() => onComposer({ ...composer, replyTo: 0 })}>
             Cancel
           </button>
@@ -569,6 +570,7 @@ export function ChatPane(props: Props) {
       {menu && (
         <MessageMenu
           {...menu}
+          author={personOf(props.people, menu.message.authorId, menu.message.authorName).displayName}
           canReply={channel.canSend}
           canDelete={menu.message.own || channel.canManageMessages}
           onCopy={(text) =>
@@ -588,13 +590,13 @@ export function ChatPane(props: Props) {
  * The message a reply answers: in its own frame and in the color of its author, so that it is
  * not taken for the reply. `message` is undefined when it was not loaded.
  */
-function Quote({ message, onClick }: { message: Message | undefined; onClick?: () => void }) {
+function Quote({ message, people, onClick }: { message: Message | undefined; people: People; onClick?: () => void }) {
   if (!message) {
     return <blockquote className="chat-quote chat-placeholder">Reply to an earlier message</blockquote>;
   }
   return (
     <blockquote className={`chat-quote ${personClass(message.authorId)}`}>
-      <span className="chat-author">{message.authorName}</span>
+      <span className="chat-author">{personOf(people, message.authorId, message.authorName).displayName}</span>
       <span className="chat-quote-text">
         {message.kind !== "content" ? (
           "Message deleted"
@@ -614,6 +616,7 @@ function Quote({ message, onClick }: { message: Message | undefined; onClick?: (
 /** Right-click on a message. */
 function MessageMenu(props: {
   message: Message;
+  author: string;
   x: number;
   y: number;
   selection: string;
@@ -632,7 +635,7 @@ function MessageMenu(props: {
     action();
   };
   return (
-    <ContextMenu x={props.x} y={props.y} label={message.authorName} onClose={props.onClose}>
+    <ContextMenu x={props.x} y={props.y} label={props.author} onClose={props.onClose}>
       {selection && <MenuItem onClick={pick(() => props.onCopy(selection))}>Copy selection</MenuItem>}
       {link && <MenuItem onClick={pick(() => props.onCopy(link))}>Copy link</MenuItem>}
       {message.text && <MenuItem onClick={pick(() => props.onCopy(message.text))}>Copy message</MenuItem>}

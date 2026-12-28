@@ -794,6 +794,7 @@ async fn set_picture(app: &App) -> String {
             avatar: Some(AvatarChange::Picture {
                 avatar: avatar.clone(),
             }),
+            display_name: Some("Alice du 44".to_owned()),
         })
         .await
         .unwrap();
@@ -861,13 +862,13 @@ async fn names_of_absent_authors() {
     };
     assert_eq!(profiles.len(), 1);
     assert_eq!(profiles[0].user_id, alice.user_id);
-    assert_eq!(profiles[0].display_name, "alice");
+    assert_eq!(profiles[0].display_name, "Alice du 44");
     assert_eq!(profiles[0].personal_message, "Coffee ready");
     assert_eq!(profiles[0].avatar, avatar);
 
     let page = bob.core.history(LOBBY, 0).await.unwrap();
     let shown = page.items.iter().find(|m| m.id == id).unwrap();
-    assert_eq!(shown.author_name, "alice");
+    assert_eq!(shown.author_name, "Alice du 44");
     assert_eq!(page.profiles, profiles);
     let path = format!("/avatar/{avatar}");
     let picture = bob
@@ -907,15 +908,15 @@ async fn a_profile_reaches_the_others_and_history_names_its_authors() {
         .core
         .set_profile(ProfileRequest {
             personal_message: Some("two\nlines".to_owned()),
-            avatar: None,
+            ..ProfileRequest::default()
         })
         .await;
     assert!(matches!(refused, Err(CommandError::Invalid(_))));
     alice
         .core
         .set_profile(ProfileRequest {
-            personal_message: None,
             avatar: Some(AvatarChange::Remove),
+            ..ProfileRequest::default()
         })
         .await
         .unwrap();

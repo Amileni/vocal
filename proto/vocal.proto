@@ -161,6 +161,7 @@ message Logout {}
 message SetProfile {
   optional string personal_message = 1;   // one line of 80 characters at most
   optional bytes avatar = 2;              // JPEG, 256 x 256, 64 KiB at most
+  optional string display_name = 3;       // one line of 32 characters at most, nobody else's name
 }
 message GetProfiles { repeated uint64 user_ids = 1; }   // 100 at most
 message Profile {

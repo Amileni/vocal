@@ -11,6 +11,7 @@ use crate::accounts::now_ms;
 use crate::auth::{self, TOKEN_LEN};
 use crate::db::{Db, DbError};
 use crate::perm::ADMINISTRATOR;
+use crate::profiles;
 
 /// An invitation is valid 7 days.
 pub const INVITE_LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -140,6 +141,9 @@ pub fn redeem(
         )
         .optional()?;
     let group = group.ok_or(RedeemError::Invalid)?;
+    if profiles::is_taken(&tx, 0, username)? {
+        return Err(RedeemError::UsernameTaken);
+    }
     let inserted = tx.execute(
         "INSERT INTO users (username, password_hash, display_name, disabled, created_at)
          VALUES (?1, ?2, ?1, 0, ?3)",

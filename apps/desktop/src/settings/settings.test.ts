@@ -107,6 +107,16 @@ describe("settings", () => {
     expect(all.sort()).toEqual(expected.sort());
   });
 
+  it("the microphone level is right above the threshold it is compared with", () => {
+    const page = renderToStaticMarkup(
+      h(VoiceTab, { settings: SETTINGS, apply: () => {}, levelDb: -60, speaking: false, profile: null, onShortcuts: () => {} }),
+    );
+    const transmit = page.slice(page.indexOf("<legend>Transmit"), page.indexOf("<legend>Processing"));
+    expect(transmit).toContain('class="meter"');
+    expect(transmit.indexOf('class="meter"')).toBeLessThan(transmit.indexOf('data-setting="vadThresholdDb"'));
+    expect(page.match(/class="meter"/g)).toHaveLength(1);
+  });
+
   it("keys move between the tabs and wrap", () => {
     expect(tabAfterKey("voice", "ArrowDown")).toBe("sounds");
     expect(tabAfterKey("voice", "ArrowUp")).toBe("about");

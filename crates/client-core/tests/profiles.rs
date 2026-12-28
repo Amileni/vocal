@@ -23,14 +23,14 @@ fn hash(bytes: &[u8]) -> [u8; 32] {
 fn message(text: &str) -> ProfileChange {
     ProfileChange {
         personal_message: Some(text.to_owned()),
-        avatar: None,
+        ..ProfileChange::default()
     }
 }
 
 fn picture(bytes: Vec<u8>) -> ProfileChange {
     ProfileChange {
-        personal_message: None,
         avatar: Some(bytes),
+        ..ProfileChange::default()
     }
 }
 
@@ -59,6 +59,7 @@ async fn a_profile_is_set_seen_and_removed() {
         .set_profile(ProfileChange {
             personal_message: Some("  Headset on ".to_owned()),
             avatar: Some(avatar.clone()),
+            display_name: Some("Alice du 44".to_owned()),
         })
         .await
         .unwrap();
@@ -72,6 +73,7 @@ async fn a_profile_is_set_seen_and_removed() {
         }
     };
     assert_eq!(seen.personal_message, "Headset on");
+    assert_eq!(seen.display_name, "Alice du 44");
     assert_eq!(seen.avatar_hash, hash(&avatar));
     assert_eq!(bob.avatar(hash(&avatar)).await.unwrap(), avatar);
 

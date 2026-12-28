@@ -1,10 +1,11 @@
-//! Profiles: the personal message and the picture an account shows beside its name
+//! Profiles: the name an account shows, with its personal message and its picture
 //! (`docs/spec/03-protocol.md`, profiles).
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
+use unicode_normalization::UnicodeNormalization;
 use vocal_protocol::pb;
 use vocal_protocol::perm::VIEW_CHANNEL;
 
@@ -14,6 +15,8 @@ use crate::rate::RateWindow;
 
 /// Longest personal message, in Unicode scalar values.
 const MAX_MESSAGE_CHARS: usize = 80;
+/// Longest display name, in Unicode scalar values: as long as a username may be.
+const MAX_NAME_CHARS: usize = 32;
 /// Largest picture, in bytes.
 const MAX_AVATAR_LEN: usize = 64 * 1024;
 /// Accounts asked for at once.
@@ -44,6 +47,7 @@ impl From<rusqlite::Error> for ProfileError {
 /// The profile fields of a `VoiceState`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Profile {
+    pub display_name: String,
     pub personal_message: String,
     /// BLAKE3 of the picture, empty without one.
     pub avatar_hash: Vec<u8>,
@@ -55,6 +59,8 @@ pub(crate) struct Change {
     /// `None`: unchanged; empty: removed.
     personal_message: Option<String>,
     avatar: Option<Vec<u8>>,
+    /// `None`: unchanged; empty: the username again.
+    display_name: Option<String>,
 }
 
 impl Change {
@@ -64,12 +70,18 @@ impl Change {
             .as_deref()
             .map(check_message)
             .transpose()?;
+        let display_name = request
+            .display_name
+            .as_deref()
+            .map(check_name)
+            .transpose()?;
         if let Some(avatar) = &request.avatar {
             check_avatar(avatar)?;
         }
         Ok(Change {
             personal_message,
             avatar: request.avatar,
+            display_name,
         })
     }
 }
@@ -88,6 +100,78 @@ fn check_message(message: &str) -> Result<String, ProfileError> {
         ));
     }
     Ok(message.to_owned())
+}
+
+/// Same rules as a personal message, and something to see.
+fn check_name(name: &str) -> Result<String, ProfileError> {
+    if name.chars().any(breaks_the_line) {
+        return Err(ProfileError::BadRequest(
+            "the display name must be a single line without control characters",
+        ));
+    }
+    let name = name.trim();
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(ProfileError::BadRequest(
+            "the display name is longer than 32 characters",
+        ));
+    }
+    if !name.is_empty() && name_key(name).is_empty() {
+        return Err(ProfileError::BadRequest(
+            "the display name has only invisible characters",
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// What makes two names the same: neither case, spaces, invisible characters nor the way an
+/// accent is written count.
+fn name_key(name: &str) -> String {
+    name.nfkc()
+        .filter(|&c| !c.is_whitespace() && !is_invisible(c))
+        .flat_map(char::to_lowercase)
+        .nfkc()
+        .collect()
+}
+
+/// The default-ignorable code points of Unicode, and the blank braille pattern.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+/// Whether another account shows this name or signs in with it. Disabled accounts count:
+/// their messages are still there. `user_id` is 0 for an account to come.
+pub(crate) fn is_taken(conn: &Connection, user_id: i64, name: &str) -> Result<bool, DbError> {
+    let key = name_key(name);
+    let mut statement = conn.prepare("SELECT username, display_name FROM users WHERE id <> ?1")?;
+    let mut rows = statement.query([user_id])?;
+    while let Some(row) = rows.next()? {
+        for column in 0..2 {
+            if name_key(&row.get::<_, String>(column)?) == key {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// Control characters, line and paragraph separators, bidirectional controls.
@@ -123,13 +207,14 @@ fn id_to_sql(id: u64) -> i64 {
 pub(crate) fn of_user(conn: &Connection, user_id: u64) -> Result<Profile, DbError> {
     Ok(conn
         .query_row(
-            "SELECT u.personal_message, a.hash FROM users u
+            "SELECT u.display_name, u.personal_message, a.hash FROM users u
              LEFT JOIN avatars a ON a.user_id = u.id WHERE u.id = ?1",
             [id_to_sql(user_id)],
             |row| {
                 Ok(Profile {
-                    personal_message: row.get(0)?,
-                    avatar_hash: row.get::<_, Option<Vec<u8>>>(1)?.unwrap_or_default(),
+                    display_name: row.get(0)?,
+                    personal_message: row.get(1)?,
+                    avatar_hash: row.get::<_, Option<Vec<u8>>>(2)?.unwrap_or_default(),
                 })
             },
         )
@@ -142,9 +227,26 @@ pub(crate) fn apply(
     conn: &mut Connection,
     user_id: u64,
     change: &Change,
-) -> Result<Profile, DbError> {
+) -> Result<Profile, ProfileError> {
     let id = id_to_sql(user_id);
     let tx = conn.transaction()?;
+    if let Some(name) = &change.display_name {
+        if name.is_empty() {
+            tx.execute(
+                "UPDATE users SET display_name = username WHERE id = ?1",
+                [id],
+            )?;
+        } else if is_taken(&tx, id, name)? {
+            return Err(ProfileError::BadRequest(
+                "someone else already has this name",
+            ));
+        } else {
+            tx.execute(
+                "UPDATE users SET display_name = ?2 WHERE id = ?1",
+                params![id, name],
+            )?;
+        }
+    }
     if let Some(message) = &change.personal_message {
         tx.execute(
             "UPDATE users SET personal_message = ?2 WHERE id = ?1",
@@ -257,6 +359,25 @@ impl ChangeLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_that_look_the_same_are_the_same() {
+        for name in [
+            "Alice",
+            " al ice ",
+            "alice\u{2800}",
+            "alice\u{3164}",
+            "alice\u{FE0F}",
+            "al\u{34F}ice",
+            "alice\u{2063}",
+            "alice\u{E0061}",
+            "ａｌｉｃｅ",
+        ] {
+            assert_eq!(name_key(name), "alice", "{name:?}");
+        }
+        assert_eq!(name_key("Zoe\u{301}"), name_key("ZOÉ"));
+        assert_ne!(name_key("Zoe"), name_key("Zoé"));
+    }
 
     #[test]
     fn five_changes_a_minute_then_the_window_slides() {

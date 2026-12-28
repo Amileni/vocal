@@ -47,6 +47,8 @@ pub enum ChannelError {
         "a bitrate is {MIN_BITRATE_KBPS} to {MAX_BITRATE_KBPS} kb/s, or 0 for the profile's own"
     )]
     InvalidBitrate,
+    #[error("a sub-channel cannot have sub-channels")]
+    TooDeep,
     #[error(transparent)]
     Db(#[from] DbError),
 }
@@ -106,16 +108,27 @@ fn check_name(name: &str) -> Result<String, ChannelError> {
     Ok(name.to_owned())
 }
 
-fn exists(conn: &Connection, id: u64) -> Result<bool, DbError> {
-    Ok(conn
-        .query_row("SELECT 1 FROM channels WHERE id = ?1", [to_sql(id)], |_| {
-            Ok(())
-        })
-        .optional()?
-        .is_some())
+/// Whether a new channel may go under `parent_id`: at the top or in a top channel. Deeper
+/// ones made before this limit stay.
+fn check_parent(conn: &Connection, parent_id: u64) -> Result<(), ChannelError> {
+    if parent_id == 0 {
+        return Ok(());
+    }
+    let grandparent: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT parent_id FROM channels WHERE id = ?1",
+            [to_sql(parent_id)],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match grandparent {
+        None => Err(ChannelError::NotFound(parent_id)),
+        Some(Some(_)) => Err(ChannelError::TooDeep),
+        Some(None) => Ok(()),
+    }
 }
 
-/// Adds a channel after its siblings. Returns its id.
+/// Adds a channel after its siblings, at the top or in a top channel. Returns its id.
 pub fn add(
     conn: &Connection,
     name: &str,
@@ -125,9 +138,7 @@ pub fn add(
 ) -> Result<u64, ChannelError> {
     let name = check_name(name)?;
     check_bitrate(bitrate_kbps)?;
-    if parent_id != 0 && !exists(conn, parent_id)? {
-        return Err(ChannelError::NotFound(parent_id));
-    }
+    check_parent(conn, parent_id)?;
     let parent = (parent_id != 0).then(|| to_sql(parent_id));
     let position: i64 = conn.query_row(
         "SELECT COALESCE(MAX(position) + 1, 0) FROM channels WHERE parent_id IS ?1",

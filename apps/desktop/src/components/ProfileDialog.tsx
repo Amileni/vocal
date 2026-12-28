@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, errorText, type Crop, type Drawing, type Profile, type ProfileChange } from "../api";
 import { cropAfterKey, largestSide, moveCrop, resizeCrop, smallestSide, startCrop } from "../crop";
 import { DRAWINGS } from "../drawings";
-import { MAX_PERSONAL_MESSAGE, characterCount } from "../people";
+import { MAX_DISPLAY_NAME, MAX_PERSONAL_MESSAGE, characterCount } from "../people";
 import { Avatar } from "./Avatar";
 import { Dialog } from "./Dialog";
 
@@ -19,15 +19,18 @@ type Choice =
 
 type Props = { person: Profile; onSignOut: () => void; onClose: () => void };
 
-/** The user's own picture and personal message. Nothing is sent before Save. */
+/** The user's own name, picture and personal message. Nothing is sent before Save. */
 export function ProfileDialog({ person, onSignOut, onClose }: Props) {
+  const [name, setName] = useState(person.displayName);
   const [message, setMessage] = useState(person.personalMessage);
   const [choice, setChoice] = useState<Choice>({ kind: "unchanged" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const count = characterCount(message);
+  const nameCount = characterCount(name);
+  const nameChanged = name.trim() !== person.displayName;
   const messageChanged = message.trim() !== person.personalMessage;
-  const changed = messageChanged || choice.kind !== "unchanged";
+  const changed = nameChanged || messageChanged || choice.kind !== "unchanged";
 
   // A decoded photo takes tens of megabytes: freed once replaced, or with the window.
   const image = choice.kind === "file" ? choice.image : null;
@@ -55,6 +58,9 @@ export function ProfileDialog({ person, onSignOut, onClose }: Props) {
     setError(null);
     try {
       const change: ProfileChange = {};
+      if (nameChanged) {
+        change.displayName = name.trim();
+      }
       if (messageChanged) {
         change.personalMessage = message.trim();
       }
@@ -88,7 +94,7 @@ export function ProfileDialog({ person, onSignOut, onClose }: Props) {
           <button onClick={onClose}>Cancel</button>
           <button
             className="primary"
-            disabled={busy || !changed || count > MAX_PERSONAL_MESSAGE}
+            disabled={busy || !changed || nameCount > MAX_DISPLAY_NAME || count > MAX_PERSONAL_MESSAGE}
             onClick={() => void save()}
           >
             {busy ? "Saving…" : "Save"}
@@ -128,9 +134,21 @@ export function ProfileDialog({ person, onSignOut, onClose }: Props) {
         </div>
         <div className="profile-fields">
           <label>
-            <strong>Personal message</strong>
+            <strong>Display name</strong>
             <input
               autoFocus
+              value={name}
+              aria-describedby="display-name-count"
+              aria-invalid={nameCount > MAX_DISPLAY_NAME}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <p id="display-name-count" className={nameCount > MAX_DISPLAY_NAME ? "hint field-error" : "hint"}>
+            Shown instead of your username; empty to show the username. {nameCount} of {MAX_DISPLAY_NAME} characters.
+          </p>
+          <label>
+            <strong>Personal message</strong>
+            <input
               value={message}
               aria-describedby="personal-message-count"
               aria-invalid={count > MAX_PERSONAL_MESSAGE}

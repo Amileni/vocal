@@ -250,6 +250,15 @@ describe("mentions", () => {
     expect(applyMention("hi @al!", 6, "Alice")).toEqual({ text: "hi @Alice !", caret: 10 });
   });
 
+  it("a name with spaces is not a mention of whoever has its first word as name", () => {
+    const people = [
+      { userId: 7, name: "Alice" },
+      { userId: 8, name: "Alice du 44" },
+    ];
+    expect(mentionedIds("@Alice du 44 hi", people)).toEqual([8]);
+    expect(mentionedIds("@Alice du 45 hi", people)).toEqual([7]);
+  });
+
   it("finds the mentioned ids in a text", () => {
     const people = [
       { userId: 7, name: "Alice" },
