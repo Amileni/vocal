@@ -26,6 +26,7 @@ use vocal_server::perm::MEMBER;
 use vocal_server::{Config, RelayCounters, ServerHandle, ServerOptions};
 
 pub mod e2e;
+pub mod files;
 
 /// Upper bound for any single wait in these tests.
 pub const STEP: Duration = Duration::from_secs(5);

@@ -208,6 +208,38 @@ async fn paced(alice: Chatter, pacer: Arc<Pacer>) -> Chatter {
     alice
 }
 
+/// The page of messages shown after signing in asks for all its pictures together, more than
+/// the server's file streams on one connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn many_downloads_at_once_all_succeed() {
+    let server = TestServer::start().await;
+    let stores = tempfile::tempdir().unwrap();
+    let alice = Chatter::join(&server, "alice", stores.path()).await;
+    let mut bob = Chatter::join(&server, "bob", stores.path()).await;
+    let sent: Vec<OutgoingFile> = (0..10u32)
+        .map(|i| file(&format!("{i}"), opaque(100 * KIB, 20 + i)))
+        .collect();
+    let id = alice
+        .client
+        .send_message(LOBBY, with_files("album", sent.clone()))
+        .await
+        .unwrap();
+    let attachments = attachments(&mut bob, id, "album").await;
+    assert_eq!(attachments.len(), sent.len());
+
+    let client = Arc::new(bob.client);
+    let downloads: Vec<_> = attachments
+        .into_iter()
+        .map(|attachment| {
+            let client = client.clone();
+            tokio::spawn(async move { client.download_file(&attachment).await })
+        })
+        .collect();
+    for (download, sent) in downloads.into_iter().zip(sent) {
+        assert!(download.await.unwrap().unwrap().bytes == sent.bytes);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn upload_is_paced() {
     let server = TestServer::start().await;

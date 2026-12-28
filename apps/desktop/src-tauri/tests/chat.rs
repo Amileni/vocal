@@ -461,14 +461,14 @@ async fn mentions_notify_unless_seen_and_focus_opens_the_channel() {
     message(&mut bob, id, false).await;
     assert_eq!(bob.notifications.lock().unwrap().len(), 1);
 
-    // One sound for the mention not seen, outside voice too; none for the one read at once.
+    // A sound for each, also for the one read at once.
     tokio::time::timeout(STEP, async {
-        while bob.audio.sounds.load(Ordering::SeqCst) == 0 {
+        while bob.audio.sounds.load(Ordering::SeqCst) < 2 {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("two sounds");
 
     // "All messages", with the text.
     bob.core.window_focus(false);
@@ -491,8 +491,18 @@ async fn mentions_notify_unless_seen_and_focus_opens_the_channel() {
     assert_eq!(shown[1].body, "in #Lobby: plain news");
     // Own messages never notify.
     assert!(alice.notifications.lock().unwrap().is_empty());
-    // A message without a mention has no sound.
-    assert_eq!(bob.audio.sounds.load(Ordering::SeqCst), 1);
+    // With "Nothing", a mention is silent.
+    bob.core
+        .update_settings(Settings {
+            notify_on: NotifyOn::Nothing,
+            ..bob.core.settings()
+        })
+        .unwrap();
+    let id = alice.core.send_message(mention("@bob 3")).await.unwrap();
+    message(&mut bob, id, false).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Neither that one nor the message without a mention made a sound.
+    assert_eq!(bob.audio.sounds.load(Ordering::SeqCst), 2);
     assert_eq!(alice.audio.sounds.load(Ordering::SeqCst), 0);
 }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use quinn::{Connection, RecvStream, SendStream, VarInt};
+use quinn::{RecvStream, SendStream, VarInt};
 use vocal_e2e::media::{self, Preview};
 use vocal_e2e::{ContentKey, E2eError, NONCE_LEN, TAG_LEN, decrypt_blob, encrypt_blob};
 use vocal_protocol::pacing::Pacer;
@@ -17,8 +17,11 @@ use vocal_protocol::pb::server_message::Body as In;
 use vocal_protocol::{FrameDecoder, encode_frame, pb};
 
 use crate::ClientError;
-use crate::connection::server_error;
+use crate::connection::{Session, server_error};
 
+/// Transfers at once on a connection; the others wait. The server resets the file streams
+/// beyond 4, and may count one for a moment after its last byte arrived here.
+pub(crate) const MAX_TRANSFERS: usize = 3;
 const STREAM_UPLOAD: u8 = 0x02;
 const STREAM_DOWNLOAD: u8 = 0x03;
 /// Bytes written or read at a time; each written chunk takes its share of the pacer.
@@ -114,7 +117,7 @@ impl fmt::Debug for ReceivedFile {
 
 /// Prepares, encrypts and uploads one file and its thumbnail into `channel_id`.
 pub(crate) async fn attach(
-    conn: &Connection,
+    session: &Session,
     pacer: &Pacer,
     channel_id: u64,
     file: OutgoingFile,
@@ -129,7 +132,7 @@ pub(crate) async fn attach(
     let size = prepared.bytes.len() as u64;
     let (file_key, ciphertext) = encrypt_blob(&prepared.bytes)?;
     drop(prepared.bytes);
-    let file_id = upload(conn, pacer, channel_id, &ciphertext, |sent| {
+    let file_id = upload(session, pacer, channel_id, &ciphertext, |sent| {
         progress.file_sent(sent, original)
     })
     .await?;
@@ -146,7 +149,8 @@ pub(crate) async fn attach(
     };
     if let Some(thumbnail) = prepared.thumbnail {
         let (key, ciphertext) = encrypt_blob(&thumbnail.webp)?;
-        attachment.thumbnail_file_id = upload(conn, pacer, channel_id, &ciphertext, |_| {}).await?;
+        attachment.thumbnail_file_id =
+            upload(session, pacer, channel_id, &ciphertext, |_| {}).await?;
         attachment.thumbnail_key = key.as_bytes().to_vec();
         attachment.thumbnail_width = thumbnail.width;
         attachment.thumbnail_height = thumbnail.height;
@@ -182,13 +186,14 @@ impl Drop for Sending {
 
 /// Uploads encrypted bytes; returns the file id.
 pub(crate) async fn upload(
-    conn: &Connection,
+    session: &Session,
     pacer: &Pacer,
     channel_id: u64,
     ciphertext: &[u8],
     mut sent: impl FnMut(u64),
 ) -> Result<u64, ClientError> {
-    let (send, mut recv) = conn.open_bi().await?;
+    let _slot = session.file_slot().await?;
+    let (send, mut recv) = session.connection().open_bi().await?;
     let mut send = Sending(Some(send));
     let request = Out::UploadRequest(pb::UploadRequest {
         channel_id,
@@ -230,13 +235,14 @@ pub(crate) const MAX_THUMBNAIL_DOWNLOAD: u64 = 4 * 1024 * 1024;
 
 /// Downloads and decrypts a file, checking its size against the message's.
 pub(crate) async fn download(
-    conn: &Connection,
+    session: &Session,
     file_id: u64,
     key: &[u8],
     expected: Expected,
 ) -> Result<Vec<u8>, ClientError> {
     let key = ContentKey::from_slice(key)?;
-    let (send, mut recv) = conn.open_bi().await?;
+    let _slot = session.file_slot().await?;
+    let (send, mut recv) = session.connection().open_bi().await?;
     let mut send = Sending(Some(send));
     let request = Out::DownloadRequest(pb::DownloadRequest { file_id });
     write_request(send.stream()?, STREAM_DOWNLOAD, request).await?;

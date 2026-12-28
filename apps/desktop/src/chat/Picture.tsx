@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Attachment } from "../api";
 import { useEscape } from "../components/Dialog";
-import { AUTOPLAY_GIF_BYTES, mediaUrl } from "./model";
+import { AUTOPLAY_GIF_BYTES, mediaUrl, pictureUrl, retryPicture, type PictureLoad } from "./model";
 
 const WINDOWS = typeof navigator !== "undefined" && navigator.userAgent.includes("Windows");
 
@@ -14,6 +14,8 @@ export type GifMode = "always" | "onHover";
 type Props = {
   messageId: number;
   attachment: Attachment;
+  /** Which connection this is; a new one asks again for a picture that failed. */
+  connection: number;
   gifMode: GifMode;
   onOpen: () => void;
 };
@@ -35,12 +37,13 @@ function useVisible(ref: React.RefObject<HTMLElement | null>) {
   return visible;
 }
 
-export function Picture({ messageId, attachment, gifMode, onOpen }: Props) {
+export function Picture({ messageId, attachment, connection, gifMode, onOpen }: Props) {
   const ref = useRef<HTMLButtonElement>(null);
   const visible = useVisible(ref);
   const [hover, setHover] = useState(false);
   const [clicked, setClicked] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [last, setLast] = useState<PictureLoad>({ connection, failed: false, again: false });
+  const load = retryPicture(last, connection);
   const thumb = mediaUrl(messageId, attachment.index, "thumb", WINDOWS);
   const file = mediaUrl(messageId, attachment.index, "file", WINDOWS);
 
@@ -48,7 +51,7 @@ export function Picture({ messageId, attachment, gifMode, onOpen }: Props) {
   if (attachment.animated) {
     const allowed = attachment.size <= AUTOPLAY_GIF_BYTES || clicked;
     const wanted = gifMode === "always" || hover || clicked;
-    src = allowed && wanted && visible && !failed ? file : thumb;
+    src = allowed && wanted && visible && !load.failed ? file : thumb;
   } else {
     src = attachment.thumbnail ? thumb : file;
   }
@@ -71,12 +74,14 @@ export function Picture({ messageId, attachment, gifMode, onOpen }: Props) {
       }}
     >
       <img
-        src={src}
+        src={pictureUrl(src, load)}
         alt={attachment.name}
         width={width || undefined}
         height={height || undefined}
         loading="lazy"
-        onError={() => setFailed(true)}
+        // Kept, so that the next connection does not ask for it again.
+        onLoad={() => setLast(load)}
+        onError={() => setLast({ ...load, failed: true })}
       />
       {attachment.animated && src === thumb && <span className="chat-gif-label">GIF</span>}
     </button>

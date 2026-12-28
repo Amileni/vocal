@@ -380,6 +380,19 @@ export function mediaUrl(messageId: number, index: number, kind: "thumb" | "file
   return windows ? `http://vocal-media.localhost/${path}` : `vocal-media://localhost/${path}`;
 }
 
+/** How a picture loads: the connection it was asked on, and whether that failed. */
+export type PictureLoad = { connection: number; failed: boolean; again: boolean };
+
+/** What to do on `connection`: a picture that failed on an earlier one is asked again. */
+export function retryPicture(load: PictureLoad, connection: number): PictureLoad {
+  return load.failed && load.connection !== connection ? { connection, failed: false, again: true } : load;
+}
+
+/** The URL to ask; the query, which the application ignores, makes the webview ask again. */
+export function pictureUrl(url: string, load: PictureLoad): string {
+  return load.again ? `${url}?connection=${load.connection}` : url;
+}
+
 /** GIFs up to this size play without a click (decision D15). */
 export const AUTOPLAY_GIF_BYTES = 8 * 1024 * 1024;
 

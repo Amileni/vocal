@@ -1157,14 +1157,9 @@ impl Client {
             progress.start(draft.files.iter().map(|f| f.bytes.len() as u64).sum());
             for file in std::mem::take(&mut draft.files) {
                 let size = file.bytes.len() as u64;
-                let attachment = files::attach(
-                    session.connection(),
-                    &chat.upload_pacer,
-                    channel_id,
-                    file,
-                    &progress,
-                )
-                .await?;
+                let attachment =
+                    files::attach(&session, &chat.upload_pacer, channel_id, file, &progress)
+                        .await?;
                 progress.file_done(size);
                 attachments.push(attachment);
             }
@@ -1212,7 +1207,7 @@ impl Client {
         pacer: &Pacer,
     ) -> Result<u64, ClientError> {
         let session = self.live()?;
-        files::upload(session.connection(), pacer, channel_id, blob, |_| {}).await
+        files::upload(&session, pacer, channel_id, blob, |_| {}).await
     }
 
     /// Downloads and decrypts a file of a message, then checks its type from its bytes.
@@ -1224,7 +1219,7 @@ impl Client {
         self.chat()?;
         let session = self.live()?;
         let bytes = files::download(
-            session.connection(),
+            &session,
             attachment.file_id,
             &attachment.file_key,
             Expected::Exactly(attachment.size),
@@ -1245,7 +1240,7 @@ impl Client {
         }
         let session = self.live()?;
         let bytes = files::download(
-            session.connection(),
+            &session,
             attachment.thumbnail_file_id,
             &attachment.thumbnail_key,
             Expected::AtMost(files::MAX_THUMBNAIL_DOWNLOAD),

@@ -39,6 +39,7 @@ it("messages already loaded, and quotes of them, follow a change of name", () =>
       members: [],
       people,
       myUserId: 9,
+      connection: 0,
       composer: { text: "", replyTo: 0 },
       onComposer: () => {},
       gifMode: "always",

@@ -127,6 +127,37 @@ async fn voice_goes_between_clients() {
     bob.close().await;
 }
 
+/// Whoever hears nothing is not heard either: what they say meanwhile is lost.
+#[tokio::test]
+async fn deafened_sends_no_voice() {
+    let server = TestServer::start().await;
+    let (alice, _alice_events) = connect(server.options("alice").await).await;
+    let (bob, mut bob_events) = connect(server.options("bob").await).await;
+    alice.join(1).await.unwrap();
+    bob.join(1).await.unwrap();
+    assert_voice_reaches(&alice, &mut bob_events, alice.session_id().unwrap()).await;
+
+    alice.set_voice_state(false, true).await.unwrap();
+    // Packets sent before are out of the way.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while bob_events.try_recv().is_ok() {}
+    for _ in 0..5 {
+        alice.send_voice(HEADER, b"opus").unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(event) = bob_events.try_recv() {
+        assert!(
+            !matches!(event, ClientEvent::Voice { .. }),
+            "heard while deafened"
+        );
+    }
+
+    alice.set_voice_state(false, false).await.unwrap();
+    assert_voice_reaches(&alice, &mut bob_events, alice.session_id().unwrap()).await;
+    alice.close().await;
+    bob.close().await;
+}
+
 #[tokio::test]
 async fn reconnects_and_rejoins() {
     let mut server = TestServer::start().await;

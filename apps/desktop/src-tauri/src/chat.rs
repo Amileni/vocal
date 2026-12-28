@@ -18,6 +18,7 @@ use vocal_protocol::pb;
 use crate::background::{Attention, Focus, NotificationRequest, NotifyPrefs};
 use crate::commands::CommandError;
 use crate::profiles::{ProfileView, Profiles};
+use crate::settings::NotifyOn;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -494,7 +495,8 @@ impl ChatShared {
             .attention
             .on_message(&incoming, focus, prefs, Instant::now());
         let dot = message.mentions_me && !catch_up && !message.own;
-        let sound = request.is_some() && message.mentions_me;
+        // Also for the channel on screen: the user may be looking elsewhere.
+        let sound = dot && prefs.on != NotifyOn::Nothing;
         if let Some(request) = request {
             let notifier = lock(&self.notifier).clone();
             if let Some(notifier) = notifier {

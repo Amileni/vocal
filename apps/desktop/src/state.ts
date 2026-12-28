@@ -16,6 +16,8 @@ export interface ViewState {
   members: Map<number, Member>;
   /** What is known of accounts, by user id; those who left stay. */
   people: People;
+  /** Goes up at each reconnection, whose session id may be the one of before. */
+  reconnections: number;
   /** Remote sessions currently speaking. */
   speaking: Set<number>;
   /** The own microphone, from the voice activity detector. */
@@ -36,6 +38,7 @@ export const initialState: ViewState = {
   channels: [],
   members: new Map(),
   people: new Map(),
+  reconnections: 0,
   speaking: new Set(),
   localSpeaking: false,
   levelDb: -100,
@@ -91,7 +94,12 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
     case "reconnecting":
       return { ...state, connection: "reconnecting", speaking: new Set() };
     case "reconnected":
-      return { ...state, connection: "connected", sessionId: event.sessionId ?? state.sessionId };
+      return {
+        ...state,
+        connection: "connected",
+        sessionId: event.sessionId ?? state.sessionId,
+        reconnections: state.reconnections + 1,
+      };
     case "kicked":
       return { ...state, kickedBy: event.by };
     case "disconnected":
@@ -108,7 +116,7 @@ export function reduce(state: ViewState, event: UiEvent): ViewState {
 export function isSpeaking(state: ViewState, sessionId: number): boolean {
   if (sessionId === state.sessionId) {
     const me = state.members.get(sessionId);
-    return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted;
+    return state.localSpeaking && !!me && me.channelId !== 0 && !me.muted && !me.deafened;
   }
   return state.speaking.has(sessionId);
 }
