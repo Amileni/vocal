@@ -95,6 +95,9 @@ const CLOSE_KICKED: VarInt = VarInt::from_u32(7);
 /// The voice channel to rejoin after a reconnection.
 type CurrentChannel = Arc<Mutex<Option<u64>>>;
 
+/// Server-wide permissions given at the last login.
+type Permissions = Arc<Mutex<Option<u32>>>;
+
 const BACKOFF: [Duration; 5] = [
     Duration::from_millis(500),
     Duration::from_secs(1),
@@ -322,6 +325,8 @@ struct Dialer {
     inbox: Option<Arc<Inbox>>,
     /// Emptied when the server says this client was kicked out of it.
     channel: CurrentChannel,
+    /// Set before `State` is sent, so that whoever gets the event can read them.
+    permissions: Permissions,
 }
 
 impl Dialer {
@@ -370,6 +375,7 @@ impl Dialer {
             server_name,
             inbox,
             channel: CurrentChannel::default(),
+            permissions: Permissions::default(),
         })
     }
 
@@ -408,6 +414,7 @@ impl Dialer {
                 }
             };
         let state = done.state;
+        *lock(&self.permissions) = Some(done.permissions);
         let _ = events.send(ClientEvent::State(state.clone())).await;
         if let Some(token) = done.token {
             *lock(&self.credentials) = Credentials::Token(token.clone());
@@ -421,7 +428,6 @@ impl Dialer {
                 user_id: done.user_id,
                 history_id: done.history_id,
                 external_sender: done.external_sender,
-                permissions: done.permissions,
             },
             events.clone(),
             self.inbox.clone(),
@@ -471,8 +477,6 @@ pub(crate) struct SessionInfo {
     pub(crate) history_id: Vec<u8>,
     /// `AuthOk.mls_external_sender`, put in every group this client creates.
     pub(crate) external_sender: Vec<u8>,
-    /// Server-wide permission bits given at login (`vocal_protocol::perm`).
-    pub(crate) permissions: u32,
 }
 
 /// An authenticated connection and its reader tasks.
@@ -697,6 +701,7 @@ struct Shared {
     live: Mutex<Option<Arc<Session>>>,
     /// Voice channel to rejoin after a reconnection.
     channel: CurrentChannel,
+    permissions: Permissions,
     /// Muted and deafened, sent again after a reconnection.
     voice_state: Mutex<(bool, bool)>,
     closing: AtomicBool,
@@ -744,6 +749,7 @@ impl Client {
         let shared = Arc::new(Shared {
             live: Mutex::new(Some(session.clone())),
             channel: dialer.channel.clone(),
+            permissions: dialer.permissions.clone(),
             voice_state: Mutex::new((false, false)),
             closing: AtomicBool::new(false),
             events: events.downgrade(),
@@ -772,10 +778,10 @@ impl Client {
         lock(&self.shared.live).as_ref().map(|s| s.info.user_id)
     }
 
-    /// Server-wide permission bits of the current session (`vocal_protocol::perm`), as given at
-    /// login; `None` while reconnecting.
+    /// Server-wide permission bits (`vocal_protocol::perm`), as given at the last login. After a
+    /// reconnection they are up to date from [`ClientEvent::State`] on.
     pub fn global_permissions(&self) -> Option<u32> {
-        lock(&self.shared.live).as_ref().map(|s| s.info.permissions)
+        *lock(&self.shared.permissions)
     }
 
     /// A single-use invitation link into the Member group, valid 7 days. Needs
