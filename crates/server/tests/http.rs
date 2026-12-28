@@ -378,6 +378,10 @@ async fn invitation_still_works_after_an_error() {
     let used = redeem_form(&server, &token, "erin", "correct+horse+battery").await;
     assert_eq!(used.status, 404);
     assert!(!used.body.contains("<form"), "{}", used.body);
+    // Also with a refused password: no point in correcting it.
+    let used = redeem_form(&server, &token, "erin", "short").await;
+    assert_eq!(used.status, 404);
+    assert!(!used.body.contains("<form"), "{}", used.body);
     server.shutdown().await;
 }
 
