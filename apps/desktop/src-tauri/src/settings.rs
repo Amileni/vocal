@@ -200,6 +200,8 @@ pub struct Settings {
     pub glass_behind: Behind,
     /// Blur of the wallpaper seen through the frame, 0 to [`MAX_BLUR`].
     pub glass_blur: u8,
+    /// Controls and dialogs change with a short transition.
+    pub short_transitions: bool,
     /// Interface theme (decision D16), as the interface saved it. The interface checks it
     /// when loaded, like an imported theme file; `null`: the default theme.
     #[serde(skip_serializing_if = "Value::is_null")]
@@ -232,6 +234,7 @@ impl Default for Settings {
             glass_transparency: true,
             glass_behind: Behind::Wallpaper,
             glass_blur: 20,
+            short_transitions: true,
             theme: Value::Null,
             unknown: Map::new(),
         }
@@ -385,6 +388,7 @@ mod tests {
         assert_eq!(defaults.notify_on, NotifyOn::Mentions);
         assert!(!defaults.notification_text);
         assert_eq!(defaults.play_gifs, None);
+        assert!(defaults.short_transitions);
         assert_eq!(defaults.max_upload_mib_per_s, 1);
 
         let dir = tempfile::tempdir().unwrap();

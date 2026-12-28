@@ -1,7 +1,7 @@
 // Themes: a built-in base plus color overrides (decision D16). A theme holds colors only, and
 // every value is checked before use, so a shared theme file cannot run or load anything.
 import { BASES } from "./builtin";
-import { BLACK, WHITE, contrastRatio, isHexColor, luminance, mix, textOn } from "./color";
+import { BLACK, WHITE, contrastRatio, isHexColor, luminance, mix, over, textOn } from "./color";
 import {
   BASE_NAMES,
   COLOR_NAMES,
@@ -209,14 +209,44 @@ const CHECKED_PAIRS: [ColorName, ColorName][] = [
   ["chat-unread", "bg-app"],
   ["chat-link", "chat-bg"],
   ["link", "bg-raised"],
+  ["text", "bg-hover"],
+  ["danger", "bg-hover"],
+  ["text", "button"],
+  ["text", "selection"],
 ];
 
-/** Pairs under 4.5:1, as readable warnings. A warning never stops a theme. */
+// Surfaces painted under the gloss: their text is checked over both of its ends.
+const GLOSSY_PAIRS: [ColorName, ColorName][] = [
+  ["text", "button"],
+  ["text", "selection"],
+  ["danger", "bg-input"],
+  ["text-on-accent", "accent"],
+  ["text-on-accent-2", "accent-2"],
+];
+
+// The ring around the control in use: a shape, not text, so 3:1 is enough.
+const MIN_SHAPE_CONTRAST = 3;
+const SHAPE_PAIRS: [ColorName, ColorName][] = [
+  ["field-focus", "bg-raised"],
+  ["field-focus", "bg-app"],
+  ["field-focus", "frame"],
+];
+
+/** Pairs too close to read or see, as readable warnings. A warning never stops a theme. */
 export function contrastWarnings(palette: Palette): string[] {
-  return CHECKED_PAIRS.flatMap(([fg, bg]) => {
-    const ratio = contrastRatio(palette[fg], palette[bg]);
-    return ratio < MIN_CONTRAST ? [`${fg} on ${bg}: ${ratio.toFixed(1)}:1, under 4.5:1`] : [];
-  });
+  const check = (fg: ColorName, background: string, label: string, min = MIN_CONTRAST) => {
+    const ratio = contrastRatio(palette[fg], background);
+    return ratio < min ? [`${fg} on ${label}: ${ratio.toFixed(1)}:1, under ${min}:1`] : [];
+  };
+  return [
+    ...CHECKED_PAIRS.flatMap(([fg, bg]) => check(fg, palette[bg], bg)),
+    ...GLOSSY_PAIRS.flatMap(([fg, bg]) =>
+      (["gloss-top", "gloss-bottom"] as const).flatMap((gloss) =>
+        check(fg, over(palette[gloss], palette[bg]), `${bg} with ${gloss}`),
+      ),
+    ),
+    ...SHAPE_PAIRS.flatMap(([fg, bg]) => check(fg, palette[bg], bg, MIN_SHAPE_CONTRAST)),
+  ];
 }
 
 /** The theme saved in `settings.json`, checked like an imported file. On error the base

@@ -55,6 +55,15 @@ export function mix(color: string, target: string, amount: number): string {
   });
 }
 
+/** The opaque color seen when `color` is painted over the opaque `under`. */
+export function over(color: string, under: string): string {
+  const c = parseHex(color);
+  if (!c || !parseHex(under)) {
+    return under;
+  }
+  return mix(opaquePart(under), opaquePart(color), c.a / 255);
+}
+
 function channel(v: number): number {
   const s = v / 255;
   return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;

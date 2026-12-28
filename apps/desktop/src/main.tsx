@@ -2,7 +2,11 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { Frame } from "./components/TitleBar";
-import "./styles.css";
+import "./styles/base.css";
+import "./styles/frame.css";
+import "./styles/controls.css";
+import "./styles/chat.css";
+import "./styles/dialogs.css";
 import { applyTheme, cachedTheme } from "./theme/apply";
 
 // Colors are set before the first render, from the last theme applied; the saved theme

@@ -1,0 +1,26 @@
+/* Colors come only from the theme variables of src/theme/ (decision D16). */
+:root {
+  font-family: system-ui, "Segoe UI", sans-serif;
+  color: var(--text);
+  /* The window is transparent: the page paints the frame opaque, except with a see-through glass. */
+  background: var(--frame);
+  /* The light on every glossy surface, painted over the surface's own color. */
+  --gloss: linear-gradient(var(--gloss-top), transparent 50%, var(--gloss-bottom) 50%, transparent);
+  --inner-light: inset 0 0 0 1px var(--gloss-top);
+  --quick: 0s;
+}
+:root[data-glass="clear"] { background: transparent; }
+/* Setting "Short transitions". Every transition of the style sheets lasts `--quick`. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-transitions="on"] { --quick: 0.12s; }
+}
+body { margin: 0; }
+a { color: var(--link); }
+h2, h3 { font-weight: 600; }
+.icon { flex: none; vertical-align: -0.15em; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.spacer { flex: 1; }
+.status { color: var(--warning); }
+.notice { overflow-wrap: anywhere; background: var(--warning-bg); border: 1px solid var(--warning-border); padding: 0.5rem; border-radius: 4px; margin: 0.5rem 0; }
+.notice.warning { border-left: 4px solid var(--warning); padding-left: 0.5rem; }
+.update { display: flex; align-items: center; gap: 0.6rem; background: var(--info-bg); border: 1px solid var(--info-border); border-radius: 4px; padding: 0.5rem 0.8rem; }

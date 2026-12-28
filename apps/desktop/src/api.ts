@@ -224,6 +224,8 @@ export type Settings = {
   glassBehind: "wallpaper" | "windows";
   /** Blur of the wallpaper seen through the frame, 0 to 60. */
   glassBlur: number;
+  /** Controls and dialogs change with a short transition. */
+  shortTransitions: boolean;
   /** Interface theme, checked by `loadSavedTheme` before use; absent: the default. */
   theme?: unknown;
   /** Keys from newer versions, kept as they are. */

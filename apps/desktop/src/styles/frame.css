@@ -1,0 +1,44 @@
+/* The glass frame (phase 3.5, decision D2): the same drawing, opaque over the frame's color or
+   translucent over what is behind the window. Dialogs have the same frame. */
+.wallpaper { position: fixed; inset: 0; overflow: hidden; }
+.wallpaper-screens { position: absolute; top: 0; left: 0; will-change: transform; }
+.wallpaper-screen { position: absolute; overflow: hidden; }
+.frame, .dialog {
+  --glass: var(--frame);
+  border: 1px solid var(--frame-edge);
+  background:
+    linear-gradient(115deg, var(--frame-shine), transparent 28%, transparent 40%, var(--frame-shine) 47%, transparent 58%),
+    var(--glass);
+}
+.frame {
+  position: relative; display: flex; flex-direction: column; box-sizing: border-box; height: 100vh; padding: 0 8px 8px;
+  box-shadow: inset 0 0 0 1px var(--frame-shine);
+}
+:root[data-glass="clear"] .frame { --glass: color-mix(in srgb, var(--frame) 45%, transparent); }
+:root[data-focused="false"] .title-bar { opacity: 0.65; }
+.title-bar { flex: none; display: flex; align-items: center; height: 2rem; padding-left: 0.4rem; user-select: none; cursor: default; }
+.title-name, .dialog-header h2, .app > header .who { text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
+.title-name { flex: 1; font-size: 0.85rem; font-weight: 600; line-height: 2rem; }
+.window-buttons { align-self: flex-start; display: flex; border: 1px solid var(--frame-edge); border-top: none; border-radius: 0 0 6px 6px; overflow: hidden; }
+.app { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app > header { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; padding: 0.4rem 0.4rem 0.7rem; user-select: none; cursor: default; }
+.app .notice { margin: 0.5rem 1rem; }
+.who { font-weight: 600; }
+.workspace { flex: 1; display: flex; min-height: 0; background: var(--bg-app); border: 1px solid var(--frame-edge); border-radius: 4px; overflow: hidden; }
+/* Names are controls (right-click), not text to select. */
+.workspace > .tree { width: 18rem; flex-shrink: 0; box-sizing: border-box; overflow-y: auto; margin: 0; padding: 0.5rem; border-right: 1px solid var(--border); user-select: none; cursor: default; }
+.tree { list-style: none; padding-left: 1rem; margin: 0.3rem 0; }
+.members { list-style: none; padding-left: 1.5rem; margin: 0.2rem 0; }
+.member { display: flex; align-items: center; gap: 0.4rem; padding: 0.1rem 0.3rem; border-radius: 4px; }
+.member:hover { background: var(--bg-hover); }
+.dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--idle); transition: background-color var(--quick); }
+.member.speaking .dot { background: var(--speaking); box-shadow: 0 0 0 3px var(--speaking-ring); }
+.flag, .you { color: var(--text-muted); font-size: 0.85em; }
+.profile { font-weight: 400; font-size: 0.8em; color: var(--text-muted); margin-left: 0.5rem; }
+.unread { margin-left: 0.4rem; font-size: 0.75em; font-weight: 700; color: var(--chat-unread); }
+.unread.mentions { text-decoration: underline; }
+.login-page { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; gap: 1rem; padding-top: 3rem; }
+.login { display: flex; flex-direction: column; gap: 0.8rem; width: min(26rem, 90vw); box-sizing: border-box; background: linear-gradient(var(--bg-hover), transparent 34%), var(--bg-surface); border: 1px solid var(--frame-edge); padding: 1.5rem; border-radius: 6px; }
+.login label { display: flex; flex-direction: column; gap: 0.25rem; }
+.login h1 { margin: 0; color: var(--link); }
+.login-page > button.link { background: var(--bg-surface); padding: 0.2rem 0.6rem; }

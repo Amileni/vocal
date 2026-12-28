@@ -28,3 +28,8 @@ Every drawing is original.
 | Settings: keyboard shortcuts | ![Settings: keyboard shortcuts, light](glass/settings-shortcuts-light.webp) | ![Settings: keyboard shortcuts, dark](glass/settings-shortcuts-dark.webp) |
 | Settings: appearance | ![Settings: appearance, light](glass/settings-appearance-light.webp) | ![Settings: appearance, dark](glass/settings-appearance-dark.webp) |
 | Notification area icon, its menu and a notification | ![Notification area icon, its menu and a notification, light](glass/tray-light.webp) | ![Notification area icon, its menu and a notification, dark](glass/tray-dark.webp) |
+
+## Built
+
+The application, in the three themes: [sign-in, main window, menu](built/t3.5.3-1.webp) and
+[dialogs and settings](built/t3.5.3-2.webp) (T3.5.3, in a browser with sample data).

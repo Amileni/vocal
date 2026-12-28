@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contrastRatio, parseHex } from "./color";
+import { contrastRatio, over, parseHex } from "./color";
 import {
   DEFAULT_THEME,
   MAX_THEME_BYTES,
@@ -46,6 +46,14 @@ describe("colors", () => {
   });
 });
 
+describe("layers", () => {
+  it("a translucent color over an opaque one gives the color seen", () => {
+    expect(over("#ffffff80", "#000000")).toBe("#808080");
+    expect(over("#ffffff00", "#123456")).toBe("#123456");
+    expect(over("#abcdef", "#123456")).toBe("#abcdef");
+  });
+});
+
 describe("built-in themes", () => {
   it("define every color", () => {
     for (const base of BASE_NAMES) {
@@ -59,6 +67,16 @@ describe("built-in themes", () => {
   it("pass their own contrast checks", () => {
     for (const base of BASE_NAMES) {
       expect(contrastWarnings(resolvePalette({ ...DEFAULT_THEME, base })), base).toEqual([]);
+    }
+  });
+
+  it("have no gloss, glow or see-through surface in high contrast", () => {
+    const palette = resolvePalette({ ...DEFAULT_THEME, base: "highContrast" });
+    for (const name of ["gloss-top", "gloss-bottom", "frame-shine", "text-glow"] as const) {
+      expect(parseHex(palette[name])?.a, name).toBe(0);
+    }
+    for (const name of ["button", "selection", "bg-raised", "frame"] as const) {
+      expect(parseHex(palette[name])?.a, name).toBe(255);
     }
   });
 
@@ -88,17 +106,22 @@ describe("export and import", () => {
     expect(Object.keys(parsed.colors).sort()).toEqual([...COLOR_NAMES].sort());
   });
 
-  it("a theme file from before the glass colors still imports", () => {
-    const glass = new Set(COLORS.filter((v) => v.group === "glass").map((v) => v.name));
-    const file = JSON.parse(exportTheme(valid())) as ThemeFile;
-    file.colors = Object.fromEntries(
-      Object.entries(file.colors).filter(([name]) => !glass.has(name as never)),
+  it("a theme file of phase 3 still imports, with the base's glass colors", () => {
+    const glass = COLORS.filter((v) => v.group === "glass").map((v) => v.name);
+    const phase3 = COLOR_NAMES.filter((name) => !(glass as string[]).includes(name));
+    expect(phase3).toHaveLength(39);
+    const colors = Object.fromEntries(
+      phase3.map((name, i) => [name, `#${(i * 1000 + 1).toString(16).padStart(6, "0")}`]),
     );
-    expect(Object.keys(file.colors)).toHaveLength(39);
-    const back = parseTheme(JSON.stringify(file));
+    const back = parseTheme(JSON.stringify({ ...valid(), base: "light", colors }));
     expect(back.ok).toBe(true);
     if (back.ok) {
-      expect(resolvePalette(back.theme).frame).toBe(resolvePalette(DEFAULT_THEME).frame);
+      const palette = resolvePalette(back.theme);
+      const base = resolvePalette({ ...DEFAULT_THEME, base: "light" });
+      expect(palette).toMatchObject(colors);
+      for (const name of glass) {
+        expect(palette[name], name).toBe(base[name]);
+      }
     }
   });
 
@@ -218,6 +241,24 @@ describe("contrast warnings", () => {
     const theme = withColor(DEFAULT_THEME, "bg-surface", "#d0d0d0");
     const warnings = contrastWarnings(resolvePalette(theme));
     expect(warnings.some((w) => w.includes("text") && w.includes("bg-surface"))).toBe(true);
+  });
+
+  it("warn for text on a selection and on both ends of the gloss", () => {
+    const dark = withColor(DEFAULT_THEME, "selection", "#ffffff");
+    expect(contrastWarnings(resolvePalette(dark)).join()).toMatch(/text on selection/);
+    const top = withColor(DEFAULT_THEME, "gloss-top", "#ffffffff");
+    expect(contrastWarnings(resolvePalette(top)).join()).toMatch(/text on button with gloss-top/);
+    const bottom = withColor(DEFAULT_THEME, "gloss-bottom", "#ffffffff");
+    expect(contrastWarnings(resolvePalette(bottom)).join()).toMatch(
+      /text-on-accent on accent with gloss-bottom/,
+    );
+  });
+
+  it("warn for a red button and an unseen focus ring", () => {
+    const warnings = (name: "danger" | "field-focus") =>
+      contrastWarnings(resolvePalette(withColor(DEFAULT_THEME, name, "#123c52"))).join();
+    expect(warnings("danger")).toMatch(/danger on bg-input with gloss-top/);
+    expect(warnings("field-focus")).toMatch(/field-focus on frame: 1\.0:1, under 3:1/);
   });
 
   it("warn for status colors on the chat background", () => {

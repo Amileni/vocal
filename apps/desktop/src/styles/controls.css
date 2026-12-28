@@ -1,0 +1,79 @@
+/* Buttons and fields. A button is its color (`--face`) under the gloss: a variant changes the
+   color only, so a custom accent stays glossy. */
+button, select, .button {
+  --face: var(--button);
+  font: inherit; color: inherit; cursor: pointer;
+  padding: 0.35rem 0.8rem; border: 1px solid var(--border-strong); border-radius: 4px;
+  background: var(--gloss), var(--face); box-shadow: var(--inner-light);
+  transition: background-color var(--quick), border-color var(--quick), box-shadow var(--quick), opacity var(--quick);
+}
+button:hover:not(:disabled), select:hover:not(:disabled), .button:hover { --face: var(--selection); border-color: var(--selection-border); }
+button:active:not(:disabled), .button:active { background: linear-gradient(var(--gloss-bottom), var(--gloss-bottom)), var(--face); box-shadow: inset 0 1px 4px var(--shadow); }
+button:disabled, select:disabled, input:disabled, textarea:disabled { opacity: 0.5; cursor: default; }
+:is(button, a, summary, [role="button"], input:is([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"])):focus-visible,
+input:focus-visible + .button { outline: 2px solid var(--field-focus); outline-offset: 1px; }
+button[aria-pressed="true"] { --face: var(--accent-2); color: var(--text-on-accent-2); }
+button[aria-pressed="true"]:hover:not(:disabled) { --face: var(--accent-2-hover); }
+button[aria-pressed="true"]:active:not(:disabled) { --face: var(--accent-2-pressed); }
+button.primary { --face: var(--accent); color: var(--text-on-accent); border-color: var(--accent-pressed); font-weight: 600; padding-inline: 1.2rem; }
+button.primary:hover:not(:disabled) { --face: var(--accent-hover); }
+button.primary:active:not(:disabled) { --face: var(--accent-pressed); }
+/* Red text needs a quieter surface than the other buttons to stay readable. */
+button.danger { --face: var(--bg-input); color: var(--danger); border-color: var(--danger); }
+button.danger:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--danger); }
+button.link, button.link:hover:not(:disabled), button.link:active:not(:disabled) { border: none; background: none; box-shadow: none; color: var(--link); text-decoration: underline; padding: 0; }
+button.link:hover:not(:disabled) { text-decoration-thickness: 2px; }
+button.link:active:not(:disabled) { opacity: 0.7; }
+/* On the glass, a link is written like the other text: the link color may fade into it. */
+.app > header button.link { color: var(--text); text-shadow: 0 0 6px var(--text-glow), 0 0 6px var(--text-glow); }
+button:has(> .icon):not(.window-button) { display: inline-flex; align-items: center; gap: 0.4rem; }
+
+/* The window's own buttons, in the frame. */
+.window-button { display: grid; place-items: center; width: 2.1rem; height: 1.35rem; padding: 0; border: none; border-radius: 0; background: linear-gradient(var(--frame-shine), transparent 50%, var(--frame-shine)); box-shadow: none; }
+.window-button:hover:not(:disabled) { background: var(--frame-shine); }
+.window-button.close { width: 3rem; background: linear-gradient(var(--frame-shine), transparent 50%), var(--close-button); }
+.window-button.close:hover:not(:disabled) { background: linear-gradient(var(--frame-shine), var(--frame-shine)), var(--close-button); }
+.window-button:active:not(:disabled) { background: var(--selection); }
+.window-button:focus-visible { outline-offset: -3px; }
+
+/* Rows that act as buttons: bare until they are pointed at, selected or in use. */
+.channel, .menu-item { background: none; border-color: transparent; box-shadow: none; text-align: left; }
+.menu-item.danger { border-color: transparent; }
+.channel { width: 100%; font-weight: 600; padding: 0.25rem 0.4rem; }
+.channel .icon, .menu-item .icon { color: var(--link); }
+.channel.current { color: var(--link); }
+.channel.open, .channel:hover:not(:disabled), .menu-item.menu-item:hover:not(:disabled) { background: var(--gloss), var(--selection); border-color: var(--selection-border); }
+.channel.open { color: var(--text); }
+
+.menu-item.menu-item.danger:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--danger); }
+
+/* Fields stay opaque. */
+input, textarea { font: inherit; color: inherit; background: var(--bg-input); padding: 0.4rem; border: 1px solid var(--border-strong); border-radius: 4px; transition: border-color var(--quick), box-shadow var(--quick); }
+select { max-width: 100%; min-width: 0; padding: 0.3rem; }
+option { color: var(--text); background: var(--bg-input); }
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea):hover:not(:disabled) { border-color: var(--selection-border); }
+:is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), textarea, select):focus-visible { outline: 1px solid var(--field-focus); border-color: var(--field-focus); box-shadow: 0 0 6px var(--field-focus); }
+input:is([type="checkbox"], [type="radio"]) { appearance: none; flex: none; display: grid; place-items: center; width: 1rem; height: 1rem; box-sizing: border-box; margin: 0; padding: 0; color: var(--link); cursor: pointer; border-radius: 3px; }
+input[type="radio"] { border-radius: 50%; }
+input:is([type="checkbox"], [type="radio"]):hover:not(:disabled) { border-color: var(--selection-border); background: var(--selection); }
+input:is([type="checkbox"], [type="radio"]):active:not(:disabled) { box-shadow: inset 0 1px 4px var(--shadow); }
+input[type="checkbox"]:checked::before { content: ""; width: 0.7rem; height: 0.7rem; background: currentColor; clip-path: polygon(12% 48%, 0 62%, 38% 96%, 100% 18%, 86% 6%, 36% 70%); }
+input[type="radio"]:checked::before { content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
+/* Windows' contrast themes replace the backgrounds that draw the marks: native controls there. */
+@media (forced-colors: active) {
+  input:is([type="checkbox"], [type="radio"]) { appearance: auto; }
+  input:is([type="checkbox"], [type="radio"])::before { content: none !important; }
+}
+input[type="range"] { appearance: none; height: 1.4rem; padding: 0; border: none; background: none; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 0.4rem; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--meter-bg); }
+input[type="range"]::-webkit-slider-thumb { appearance: none; width: 0.8rem; height: 1.2rem; margin-top: calc(-0.4rem - 1px); box-sizing: border-box; border: 1px solid var(--border-strong); border-radius: 3px; background: var(--gloss), var(--button); box-shadow: var(--inner-light); }
+input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb { background: var(--gloss), var(--selection); border-color: var(--selection-border); }
+input[type="range"]:active:not(:disabled)::-webkit-slider-thumb { background: var(--selection); border-color: var(--field-focus); }
+
+fieldset { min-width: 0; border: 1px solid var(--border); border-radius: 6px; margin: 0.8rem 0; display: flex; flex-direction: column; gap: 0.5rem; }
+legend { font-weight: 600; padding: 0 0.3rem; }
+label.inline { flex-direction: row; align-items: center; gap: 0.4rem; display: flex; }
+.meter { position: relative; height: 0.9rem; background: var(--meter-bg); border: 1px solid var(--border-strong); border-radius: 3px; overflow: hidden; }
+.meter-fill { height: 100%; background: var(--gloss), var(--meter-fill); transition: width var(--quick) linear; }
+.meter-fill.speaking { background: var(--gloss), var(--speaking); }
+.meter-threshold { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--danger); }
