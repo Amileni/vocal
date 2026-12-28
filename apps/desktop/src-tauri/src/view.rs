@@ -3,11 +3,15 @@
 //! of waiting for the next full state. The menu of the notification area reads the user's own
 //! voice state from it.
 
+use crate::background::TrayState;
 use crate::commands::{ChannelView, MemberView, UiEvent};
 
 #[derive(Debug, Default)]
 pub struct View {
     state: Option<State>,
+    /// The microphone is transmitted.
+    sending: bool,
+    reconnecting: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -21,8 +25,24 @@ struct State {
 }
 
 impl View {
-    /// Follows an event on its way to the interface.
-    pub fn apply(&mut self, event: &UiEvent) {
+    /// Follows an event on its way to the interface. Returns whether what the notification
+    /// area icon shows changed.
+    pub fn apply(&mut self, event: &UiEvent) -> bool {
+        // Several times a second: the common case is decided without comparing names.
+        if let UiEvent::LocalActivity { sending, .. } = event {
+            return std::mem::replace(&mut self.sending, *sending) != *sending;
+        }
+        let before = self.tray();
+        self.follow(event);
+        let after = self.tray();
+        if before.channel != after.channel {
+            // A pipeline that stopped says nothing more.
+            self.sending = false;
+        }
+        before != after
+    }
+
+    fn follow(&mut self, event: &UiEvent) {
         match event {
             UiEvent::State {
                 session_id,
@@ -33,6 +53,7 @@ impl View {
                 members,
                 new_connection: _,
             } => {
+                self.reconnecting = false;
                 self.state = Some(State {
                     session_id: *session_id,
                     can_invite: *can_invite,
@@ -51,14 +72,15 @@ impl View {
                 }
             }
             UiEvent::Reconnected { session_id } => {
+                self.reconnecting = false;
                 if let Some(state) = &mut self.state {
                     state.session_id = *session_id;
                 }
             }
-            UiEvent::Disconnected { .. } => self.state = None,
+            UiEvent::Reconnecting => self.reconnecting = true,
+            UiEvent::Disconnected { .. } => self.clear(),
             UiEvent::Speaking { .. }
             | UiEvent::LocalActivity { .. }
-            | UiEvent::Reconnecting
             | UiEvent::Kicked { .. }
             | UiEvent::AudioUnavailable { .. }
             | UiEvent::Chat { .. }
@@ -75,7 +97,27 @@ impl View {
 
     /// Forgets everything (signed out).
     pub fn clear(&mut self) {
-        self.state = None;
+        *self = Self::default();
+    }
+
+    /// What the notification area icon shows.
+    pub fn tray(&self) -> TrayState {
+        let Some(state) = &self.state else {
+            return TrayState::default();
+        };
+        let me = state
+            .members
+            .iter()
+            .find(|m| Some(m.session_id) == state.session_id);
+        let channel = me.and_then(|me| state.channels.iter().find(|c| c.id == me.channel_id));
+        TrayState {
+            connected: true,
+            reconnecting: self.reconnecting,
+            channel: channel.map(|c| c.name.clone()),
+            muted: me.is_some_and(|m| m.muted),
+            deafened: me.is_some_and(|m| m.deafened),
+            sending: self.sending,
+        }
     }
 
     /// The full state as one event, or `None` when signed out.
@@ -182,5 +224,55 @@ mod tests {
         });
         assert!(view.snapshot().is_none());
         assert_eq!(view.own_voice(), None);
+    }
+
+    #[test]
+    fn tray_follows_the_own_voice_only() {
+        let mut view = View::default();
+        assert_eq!(view.tray(), TrayState::default());
+        let lobby = ChannelView {
+            id: 7,
+            parent_id: 0,
+            name: "Lobby".to_owned(),
+            position: 0,
+            profile: "voice".to_owned(),
+            bitrate_kbps: 0,
+            can_send: true,
+            can_attach: true,
+            can_manage_messages: false,
+        };
+        let mut event = state(vec![member(1, false, true), member(2, false, true)]);
+        if let UiEvent::State { channels, .. } = &mut event {
+            channels.push(lobby);
+        }
+        assert!(view.apply(&event));
+        let activity = |sending| UiEvent::LocalActivity {
+            speaking: true,
+            sending,
+            level_db: -20.0,
+        };
+        let joined = |session, muted| {
+            let mut member = member(session, muted, true);
+            member.channel_id = 7;
+            UiEvent::Member { member }
+        };
+        assert!(view.apply(&joined(1, false)));
+        assert_eq!(view.tray().channel.as_deref(), Some("Lobby"));
+        // Someone else changes nothing.
+        assert!(!view.apply(&joined(2, true)));
+        assert!(!view.apply(&activity(false)));
+        assert!(view.apply(&activity(true)));
+        assert!(!view.apply(&activity(true)));
+        assert!(view.tray().sending);
+        // Out of the channel, the microphone is not transmitted any more.
+        assert!(view.apply(&UiEvent::Member {
+            member: member(1, false, true),
+        }));
+        assert!(!view.tray().sending);
+        assert!(view.apply(&UiEvent::Reconnecting));
+        assert!(view.tray().reconnecting);
+        assert!(view.apply(&UiEvent::Reconnected {
+            session_id: Some(1)
+        }));
     }
 }

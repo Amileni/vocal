@@ -15,7 +15,7 @@ use vocal_client_core::{
 };
 use vocal_protocol::{pb, perm};
 
-use crate::background::{self, Attention, NotifyPrefs, TrayAction};
+use crate::background::{self, Attention, NotifyPrefs, TrayAction, TrayState};
 use crate::chat::{
     ChatShared, ChatStatus, ChatSummary, DraftView, HistoryPage, Media, MediaKind, MessageView,
     Notifier, PEOPLE, Person, SendRequest, draft_name,
@@ -221,6 +221,8 @@ pub enum UiEvent {
     #[serde(rename_all = "camelCase")]
     LocalActivity {
         speaking: bool,
+        /// The microphone is transmitted.
+        sending: bool,
         level_db: f32,
     },
     Reconnecting,
@@ -380,8 +382,18 @@ pub struct Core {
     chat_dir: Option<std::path::PathBuf>,
     /// Paces every upload of the application (decision D9).
     pacer: Mutex<Arc<Pacer>>,
-    /// Called when the dot of the notification area icon may have changed.
-    on_dot: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Called when the notification area icon may have to change.
+    on_tray: TrayHook,
+}
+
+/// Set once the notification area icon exists.
+type TrayHook = Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
+
+fn call(hook: &TrayHook) {
+    let hook = lock(hook).clone();
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 /// Where the token of an account on a server is kept.
@@ -409,9 +421,13 @@ impl Core {
         let pacer = Mutex::new(Arc::new(Pacer::mib_per_second(
             settings.max_upload_mib_per_s,
         )));
-        let follow = view.clone();
+        let on_tray = TrayHook::default();
+        let (follow, hook) = (view.clone(), on_tray.clone());
         let emit: Emit = Arc::new(move |event| {
-            lock(&follow).apply(&event);
+            let changed = lock(&follow).apply(&event);
+            if changed {
+                call(&hook);
+            }
             emit(event);
         });
         Self {
@@ -428,7 +444,7 @@ impl Core {
             chat,
             chat_dir: None,
             pacer,
-            on_dot: Mutex::new(None),
+            on_tray,
         }
     }
 
@@ -444,9 +460,15 @@ impl Core {
         self.chat.set_notifier(notifier);
     }
 
-    /// Called when a mention may have set the dot of the notification area icon.
-    pub fn set_dot_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
-        *lock(&self.on_dot) = Some(hook);
+    /// Called when what the notification area icon shows may have changed: the voice state, or
+    /// an unread mention. It must not block.
+    pub fn set_tray_hook(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.on_tray) = Some(hook);
+    }
+
+    /// What the notification area icon shows, apart from the unread mentions.
+    pub fn tray_state(&self) -> TrayState {
+        lock(&self.view).tray()
     }
 
     /// The full state the interface should show, or `None` when signed out.
@@ -687,7 +709,7 @@ impl Core {
                 tokens: self.tokens.clone(),
                 key,
                 client: Arc::downgrade(&client),
-                on_dot: lock(&self.on_dot).clone(),
+                on_tray: self.on_tray.clone(),
             },
         ));
         *lock(&self.current) = Some((shared.clone(), server.clone()));
@@ -722,6 +744,7 @@ impl Core {
         lock(&self.current).take();
         live.task.abort();
         lock(&self.view).clear();
+        call(&self.on_tray);
         self.chat.reset();
         stop_pipeline(&live.shared);
         match Arc::try_unwrap(live.client) {
@@ -1329,7 +1352,7 @@ struct Forward {
     tokens: Arc<dyn TokenStore>,
     key: String,
     client: Weak<Client>,
-    on_dot: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_tray: TrayHook,
     chat_on: bool,
 }
 
@@ -1453,9 +1476,15 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
             ClientEvent::Speaking { session_id, active } => {
                 UiEvent::Speaking { session_id, active }
             }
-            ClientEvent::LocalActivity { speaking, level_db } => {
-                UiEvent::LocalActivity { speaking, level_db }
-            }
+            ClientEvent::LocalActivity {
+                speaking,
+                sending,
+                level_db,
+            } => UiEvent::LocalActivity {
+                speaking,
+                sending,
+                level_db,
+            },
             ClientEvent::Reconnecting => {
                 new_connection = true;
                 f.chat.set_status(ChatStatus::Waiting);
@@ -1484,10 +1513,8 @@ async fn forward(mut events: mpsc::Receiver<ClientEvent>, f: Forward) {
             ClientEvent::Chat(item) => {
                 let message = f.chat.view(&item);
                 let channel_name = f.channel_name(message.channel_id);
-                if f.chat.notify(&message, &channel_name)
-                    && let Some(hook) = &f.on_dot
-                {
-                    hook();
+                if f.chat.notify(&message, &channel_name) {
+                    call(&f.on_tray);
                 }
                 UiEvent::Message { message }
             }

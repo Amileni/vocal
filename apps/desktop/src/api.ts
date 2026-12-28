@@ -107,7 +107,7 @@ export type UiEvent =
     }
   | { type: "member"; member: Member }
   | { type: "speaking"; sessionId: number; active: boolean }
-  | { type: "localActivity"; speaking: boolean; levelDb: number }
+  | { type: "localActivity"; speaking: boolean; sending: boolean; levelDb: number }
   | { type: "reconnecting" }
   | { type: "reconnected"; sessionId: number | null }
   | { type: "kicked"; by: string }
