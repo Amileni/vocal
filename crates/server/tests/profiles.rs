@@ -19,6 +19,14 @@ fn set(message: Option<&str>, avatar: Option<&[u8]>) -> C {
     C::SetProfile(pb::SetProfile {
         personal_message: message.map(str::to_owned),
         avatar: avatar.map(<[u8]>::to_vec),
+        display_name: None,
+    })
+}
+
+fn set_name(name: &str) -> C {
+    C::SetProfile(pb::SetProfile {
+        display_name: Some(name.to_owned()),
+        ..pb::SetProfile::default()
     })
 }
 
@@ -128,6 +136,72 @@ async fn absent_field_is_unchanged_and_empty_one_removes() {
 
     assert_eq!(alice.request(set(Some(""), None)).await, OK);
     assert!(own_profile(&mut alice).await.personal_message.is_empty());
+}
+
+#[tokio::test]
+async fn display_name_replaces_the_username_everywhere() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+
+    assert_eq!(alice.request(set_name("  Alice du 44 ")).await, OK);
+    bob.wait_voice_state(alice.session_id, |s| s.display_name == "Alice du 44")
+        .await;
+    // The rest of the profile is unchanged, and the account still signs in with its username.
+    assert_eq!(alice.request(set(Some("Hi"), None)).await, OK);
+    assert_eq!(own_profile(&mut alice).await.display_name, "Alice du 44");
+    let second = Client::login_existing(&endpoint, &server, "alice").await;
+    let state = bob.wait_voice_state(second.session_id, |_| true).await;
+    assert_eq!(state.display_name, "Alice du 44");
+
+    // Empty: the username again.
+    assert_eq!(alice.request(set_name(" ")).await, OK);
+    bob.wait_voice_state(alice.session_id, |s| s.display_name == "alice")
+        .await;
+    assert_eq!(own_profile(&mut alice).await.display_name, "alice");
+}
+
+#[tokio::test]
+async fn display_name_is_checked() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+
+    let longest = "é".repeat(32);
+    assert_eq!(alice.request(set_name(&longest)).await, OK);
+    let too_long = "é".repeat(33);
+    for refused in [
+        too_long.as_str(),
+        "two\nlines",
+        "\u{202E}reversed",
+        "\u{200B}",
+    ] {
+        let reply = alice.request(set_name(refused)).await;
+        assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
+    }
+    assert_eq!(own_profile(&mut alice).await.display_name, longest);
+}
+
+#[tokio::test]
+async fn nobody_takes_the_name_of_someone_else() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    let mut alice = Client::login(&endpoint, &server, "alice").await;
+    let mut bob = Client::login(&endpoint, &server, "bob").await;
+    let mut carol = Client::login(&endpoint, &server, "carol").await;
+    assert_eq!(alice.request(set_name("Élise")).await, OK);
+
+    // Neither the name shown nor the username, whatever the case and invisible characters.
+    for refused in ["élise", "Alice", "al\u{200B}ice"] {
+        let reply = bob.request(set_name(refused)).await;
+        assert_eq!(code(reply), ErrorCode::BadRequest, "{refused:?}");
+    }
+    assert_eq!(own_profile(&mut bob).await.display_name, "bob");
+    // One's own name may change case, and a name given up is free.
+    assert_eq!(alice.request(set_name("ÉLISE")).await, OK);
+    assert_eq!(alice.request(set_name("Alice")).await, OK);
+    assert_eq!(carol.request(set_name("Élise")).await, OK);
 }
 
 #[tokio::test]

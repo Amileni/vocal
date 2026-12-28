@@ -67,20 +67,6 @@ export function VoiceTab(props: Props) {
           </select>
         </label>
         </div>
-        <span>Microphone level</span>
-        <div className="meter" aria-label="Microphone level">
-          <div
-            className={speaking ? "meter-fill speaking" : "meter-fill"}
-            style={{ width: `${meterPercent(levelDb)}%` }}
-          />
-          {settings.transmit === "voiceActivity" && (
-            <div
-              className="meter-threshold"
-              style={{ left: `${meterPercent(settings.vadThresholdDb)}%` }}
-            />
-          )}
-        </div>
-        <small>The level moves while you are in a voice channel.</small>
         <label>
           Audio API
           <select data-setting="audio.api"
@@ -127,6 +113,20 @@ export function VoiceTab(props: Props) {
             <button onClick={onShortcuts}>Change it in Shortcuts</button>
           </p>
         )}
+        <span>Microphone level</span>
+        <div className="meter" aria-label="Microphone level">
+          <div
+            className={speaking ? "meter-fill speaking" : "meter-fill"}
+            style={{ width: `${meterPercent(levelDb)}%` }}
+          />
+          {settings.transmit === "voiceActivity" && (
+            <div
+              className="meter-threshold"
+              style={{ left: `${meterPercent(settings.vadThresholdDb)}%` }}
+            />
+          )}
+        </div>
+        <small>The level moves while you are in a voice channel.</small>
         {settings.transmit === "voiceActivity" && (
           <label>
             Threshold: {settings.vadThresholdDb} dB

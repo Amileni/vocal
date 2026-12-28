@@ -149,7 +149,7 @@ identity.
 
 ## Profiles (phase 3.5)
 
-- Personal messages and profile pictures are not end-to-end encrypted: like usernames, they
+- Display names, personal messages and profile pictures are not end-to-end encrypted: like usernames, they
   show everywhere at once, before the chat is unlocked and for absent people. Whoever controls
   the server reads them.
 - Any member can list the active accounts with `GetProfiles`, since ids follow each other;
@@ -157,8 +157,10 @@ identity.
   disabled accounts are left out.
 - The server never decodes a picture. It comes from another member: the receiving client checks
   its hash, type, size and dimensions before it shows it.
-- A personal message cannot hold line breaks, control characters or bidirectional controls, so
-  it cannot pass for other parts of the interface.
+- A display name that another account shows or signs in with is refused, so nobody passes for
+  someone else by copying a name. Lookalike letters of other alphabets are not detected.
+- A display name or a personal message cannot hold line breaks, control characters or
+  bidirectional controls, so it cannot pass for other parts of the interface.
 
 ## Logs
 

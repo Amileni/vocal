@@ -108,7 +108,6 @@ struct State {
 
 struct Member {
     user_id: u64,
-    display_name: String,
     muted: bool,
     deafened: bool,
     conn: Connection,
@@ -130,7 +129,7 @@ impl State {
         pb::VoiceState {
             session_id,
             user_id: member.user_id,
-            display_name: member.display_name.clone(),
+            display_name: member.profile.display_name.clone(),
             channel_id: self.router.channel_of(session_id).unwrap_or(0),
             muted: member.muted,
             deafened: member.deafened,
@@ -308,7 +307,6 @@ impl Shared {
         };
         let member = Member {
             user_id: user.user_id,
-            display_name: user.display_name,
             muted: false,
             deafened: false,
             conn,
@@ -518,7 +516,7 @@ impl Shared {
                 // Its `SessionGuard` tells the others once the connection has ended.
                 member
                     .conn
-                    .close(CLOSE_KICKED, kicker.display_name.as_bytes());
+                    .close(CLOSE_KICKED, kicker.profile.display_name.as_bytes());
             }
             pb::KickScope::Channel => {
                 let visible = state
@@ -531,7 +529,7 @@ impl Shared {
                 let kicked = pb::ServerMessage {
                     request_id: 0,
                     body: Some(Out::Kicked(pb::Kicked {
-                        by: kicker.display_name.clone(),
+                        by: kicker.profile.display_name.clone(),
                     })),
                 };
                 send_event(target, member, kicked);

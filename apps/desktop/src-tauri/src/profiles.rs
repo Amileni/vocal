@@ -100,6 +100,7 @@ pub enum AvatarChange {
 pub struct ProfileRequest {
     pub personal_message: Option<String>,
     pub avatar: Option<AvatarChange>,
+    pub display_name: Option<String>,
 }
 
 macro_rules! drawings {
@@ -268,6 +269,7 @@ impl Profiles {
         Ok(ProfileChange {
             personal_message: request.personal_message,
             avatar,
+            display_name: request.display_name,
         })
     }
 }

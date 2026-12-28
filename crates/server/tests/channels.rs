@@ -578,6 +578,45 @@ async fn channel_changes_reach_everyone_at_once() {
 }
 
 #[tokio::test]
+async fn sub_channels_have_no_sub_channels() {
+    let (_dir, server) = start_server().await;
+    let endpoint = client_endpoint(&server);
+    create_admin(&server, "admin").await;
+    // Made before the limit: Lobby > 4 > 5.
+    server
+        .db()
+        .call(|conn| {
+            conn.execute_batch(
+                "INSERT INTO channels (id, parent_id, name, position, profile)
+                 VALUES (4, 1, 'Games', 0, 0), (5, 4, 'Chess', 0, 0)",
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    server.reload_permissions().await.unwrap();
+    let mut admin = Client::login_existing(&endpoint, &server, "admin").await;
+    let voice = pb::AudioProfile::Voice;
+
+    for parent in [4, 5] {
+        assert_eq!(
+            admin_request(&mut admin, create(parent, "Deeper", voice)).await,
+            Some(pb::ErrorCode::BadRequest)
+        );
+    }
+    assert_eq!(
+        admin_request(&mut admin, create(1, "Beside", voice)).await,
+        None
+    );
+    // The deeper one stays, and can still be changed.
+    assert_eq!(admin_request(&mut admin, update(5, "Go", 0)).await, None);
+    let state = login_state(&server, "admin").await;
+    let kept = state.channels.iter().find(|c| c.id == 5).unwrap();
+    assert_eq!((kept.name.as_str(), kept.parent_id), ("Go", 4));
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn invalid_channel_changes_are_refused() {
     let (_dir, server) = start_server().await;
     let endpoint = client_endpoint(&server);

@@ -48,8 +48,8 @@ async fn set(request: pb::SetProfile, session: u32, shared: &Shared) -> Result<O
     let _order = shared.profile_order.lock().await;
     let profile = shared
         .db
-        .call(move |conn| profiles::apply(conn, user_id, &change))
-        .await?;
+        .call(move |conn| Ok(profiles::apply(conn, user_id, &change)))
+        .await??;
     shared.show_profile(user_id, &profile);
     info!(user_id, "profile changed");
     Ok(Out::Ok(pb::Ok {}))
