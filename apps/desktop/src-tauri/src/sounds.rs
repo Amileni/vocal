@@ -312,7 +312,23 @@ pub(crate) struct Sounds {
     settings: Box<dyn Fn() -> SoundSettings + Send + Sync>,
     rules: Mutex<Rules>,
     orders: Mutex<Sender<Order>>,
-    device: Arc<Mutex<Option<Device>>>,
+    device: Arc<Mutex<Slot>>,
+}
+
+/// The device outside a call, and how many calls are opening it for themselves.
+#[derive(Default)]
+struct Slot {
+    device: Option<Device>,
+    kept_closed: usize,
+}
+
+/// While it exists, sounds do not open the device.
+pub(crate) struct KeptClosed(Arc<Mutex<Slot>>);
+
+impl Drop for KeptClosed {
+    fn drop(&mut self) {
+        lock(&self.0).kept_closed -= 1;
+    }
 }
 
 impl Sounds {
@@ -322,7 +338,7 @@ impl Sounds {
         output: Output,
     ) -> Self {
         let (orders, received) = channel();
-        let device = Arc::new(Mutex::new(None));
+        let device = Arc::new(Mutex::new(Slot::default()));
         let shared = device.clone();
         let started = std::thread::Builder::new()
             .name("vocal-sounds".to_owned())
@@ -387,9 +403,19 @@ impl Sounds {
         }
     }
 
-    /// Closes the output device now: a call is about to open it, or it was changed.
+    /// Closes the output device now: it was changed.
     pub fn release(&self) {
-        lock(&self.device).take();
+        lock(&self.device).device.take();
+    }
+
+    /// Closes the output device until the result is dropped: a call opens it in exclusive mode.
+    /// A sound that comes meanwhile is lost, unless the call already plays it.
+    #[must_use]
+    pub fn keep_closed(&self) -> KeptClosed {
+        let mut slot = lock(&self.device);
+        slot.device.take();
+        slot.kept_closed += 1;
+        KeptClosed(self.device.clone())
     }
 }
 
@@ -437,7 +463,7 @@ impl Drop for Device {
     }
 }
 
-fn run(orders: &Receiver<Order>, output: &Output, device: &Mutex<Option<Device>>) {
+fn run(orders: &Receiver<Order>, output: &Output, device: &Mutex<Slot>) {
     let rendered: HashMap<Sound, Arc<[f32]>> =
         Sound::ALL.into_iter().map(|s| (s, render(s))).collect();
     let samples = |sounds: &[Sound]| -> Arc<[f32]> {
@@ -450,7 +476,7 @@ fn run(orders: &Receiver<Order>, output: &Output, device: &Mutex<Option<Device>>
         }
     };
     loop {
-        let open = lock(device).is_some();
+        let open = lock(device).device.is_some();
         let order = if open {
             match orders.recv_timeout(TICK) {
                 Ok(order) => Some(order),
@@ -467,19 +493,19 @@ fn run(orders: &Receiver<Order>, output: &Output, device: &Mutex<Option<Device>>
             let samples = samples(&sounds);
             (!(output.call)(samples.clone(), gain)).then_some((samples, gain))
         });
-        let mut device = lock(device);
+        let mut slot = lock(device);
         if let Some((samples, gain)) = to_device {
-            if device.is_none() {
-                *device = Device::open(output);
+            if slot.device.is_none() && slot.kept_closed == 0 {
+                slot.device = Device::open(output);
             }
-            if let Some(device) = device.as_mut() {
+            if let Some(device) = slot.device.as_mut() {
                 device.mix.play(samples, gain);
             }
         }
-        if let Some(open) = device.as_mut() {
+        if let Some(open) = slot.device.as_mut() {
             open.fill();
             if open.used.elapsed() > KEEP_OPEN {
-                device.take();
+                slot.device.take();
             }
         }
     }
@@ -781,6 +807,17 @@ mod tests {
         until("runs", || played.running.load(Ordering::Acquire));
         sounds.release();
         assert!(!played.running.load(Ordering::Acquire), "closed at once");
+
+        // A call is opening the device for itself: a sound must not take it back.
+        let kept = sounds.keep_closed();
+        sounds.play(Sound::Mention);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(played.opened.load(Ordering::Acquire), 2);
+        drop(kept);
+        sounds.play(Sound::Mention);
+        until("opens after it", || {
+            played.opened.load(Ordering::Acquire) == 3
+        });
     }
 
     #[test]

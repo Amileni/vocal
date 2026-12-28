@@ -806,9 +806,7 @@ impl Core {
         stop_pipeline(&live.shared);
         *lock(&live.shared.joined) = Some(channel_id);
         let settings = self.settings();
-        if settings.audio.exclusive {
-            self.sounds.release();
-        }
+        let kept_closed = settings.audio.exclusive.then(|| self.sounds.keep_closed());
         let devices = self.audio.open(&settings.audio);
         let missing = match (&devices.capture, &devices.playback) {
             (None, None) => Some("no microphone and no speakers"),
@@ -859,6 +857,7 @@ impl Core {
                 });
             }
         }
+        drop(kept_closed);
         // Not when the audio only starts again, for a changed profile.
         if before != Some(channel_id) {
             self.sounds.play(Sound::SelfJoined);
