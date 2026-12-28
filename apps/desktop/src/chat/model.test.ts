@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { Channel, Message, UiEvent } from "../api";
-import { MessageText } from "./Markdown";
+import { MessageText, QuoteText } from "./Markdown";
 import {
   addPage,
   applyMention,
@@ -171,6 +171,17 @@ describe("markdown", () => {
     expect(html).not.toContain("<script");
     expect(html).not.toContain("<img");
     expect(html).not.toContain("onerror");
+  });
+
+  it("a quote keeps the words, without links or blocks", () => {
+    const html = renderToStaticMarkup(
+      createElement(QuoteText, {
+        text: "# Title\n\nSee [the plan](https://vocal.example.org/plan) and `config.toml`\n\n- <b>one</b>\n- **two**",
+      }),
+    );
+    expect(html.replace(/\s+/g, " ").trim()).toBe(
+      "Title See the plan and <code>config.toml</code> one <strong>two</strong>",
+    );
   });
 
   it("shows no images, keeps links and formatting", () => {

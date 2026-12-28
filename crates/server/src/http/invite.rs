@@ -220,6 +220,18 @@ async fn redeem_request(state: &HttpState, request: RedeemRequest) -> Outcome {
     let Some(token) = invites::parse_token(&request.token) else {
         return invalid();
     };
+    let hash = auth::token_hash(&token);
+    // First, so that a used invitation says so whatever the fields hold, and an invalid token never
+    // costs a password hash.
+    match state
+        .db
+        .call(move |conn| invites::is_valid(conn, &hash, now_ms()))
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return invalid(),
+        Err(error) => return internal(&error),
+    }
     // Usernames are compared without case; they are stored in lowercase.
     let username = request.username.to_ascii_lowercase();
     if let Err(error) = PasswordPolicy::check_username(&username) {
@@ -233,17 +245,6 @@ async fn redeem_request(state: &HttpState, request: RedeemRequest) -> Outcome {
             FieldError::Policy(error)
         };
         return Outcome::Field(StatusCode::BAD_REQUEST, error);
-    }
-    let hash = auth::token_hash(&token);
-    // Cheap check first, so an invalid token never costs a password hash.
-    match state
-        .db
-        .call(move |conn| invites::is_valid(conn, &hash, now_ms()))
-        .await
-    {
-        Ok(true) => {}
-        Ok(false) => return invalid(),
-        Err(error) => return internal(&error),
     }
     let password_hash = {
         let Ok(_permit) = state.hashing.acquire().await else {

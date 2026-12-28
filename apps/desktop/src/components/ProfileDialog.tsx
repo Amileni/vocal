@@ -29,6 +29,10 @@ export function ProfileDialog({ person, onSignOut, onClose }: Props) {
   const messageChanged = message.trim() !== person.personalMessage;
   const changed = messageChanged || choice.kind !== "unchanged";
 
+  // A decoded photo takes tens of megabytes: freed once replaced, or with the window.
+  const image = choice.kind === "file" ? choice.image : null;
+  useEffect(() => () => image?.close(), [image]);
+
   const pickFile = async (file: File) => {
     setError(null);
     if (!FILE_TYPES.includes(file.type)) {
