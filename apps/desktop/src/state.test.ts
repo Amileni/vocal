@@ -106,7 +106,7 @@ describe("reduce", () => {
   });
 
   it("shows the own speaking state from the local activity, unless muted", () => {
-    const talking = reduce(connected, { type: "localActivity", speaking: true, levelDb: -20 });
+    const talking = reduce(connected, { type: "localActivity", speaking: true, sending: true, levelDb: -20 });
     expect(isSpeaking(talking, 1)).toBe(true);
     expect(talking.levelDb).toBe(-20);
     const muted = reduce(talking, { type: "member", member: { ...member(1, "alice", 1), muted: true } });

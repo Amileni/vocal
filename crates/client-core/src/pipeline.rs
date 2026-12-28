@@ -501,7 +501,7 @@ impl Talker {
         let mut processor: Option<Processor> = None;
         let mut talking = false;
         let mut preroll = Preroll::new(self.frame_samples, self.frame_len);
-        let mut reported: Option<(Instant, bool)> = None;
+        let mut reported = None;
         while !self.control.stop.load(Ordering::Acquire) {
             if let Ok(mut slot) = self.control.new_input.try_lock()
                 && let Some(input) = slot.take()
@@ -537,9 +537,9 @@ impl Talker {
                     )
                 });
                 let activity = processor.process(&mut pcm, played);
-                self.report(&mut reported, activity.speaking, activity.level_db);
                 let mode = self.control.mode.get();
                 let open = mode.open(self.control.ptt.load(Ordering::Acquire), activity.speaking);
+                self.report(&mut reported, activity.speaking, open, activity.level_db);
                 if open {
                     if !talking {
                         while let Some(frame) = preroll.pop() {
@@ -598,16 +598,27 @@ impl Talker {
     }
 
     /// [`ClientEvent::LocalActivity`]: on each change, otherwise every 50 ms.
-    fn report(&self, reported: &mut Option<(Instant, bool)>, speaking: bool, level_db: f32) {
+    fn report(
+        &self,
+        reported: &mut Option<(Instant, bool, bool)>,
+        speaking: bool,
+        sending: bool,
+        level_db: f32,
+    ) {
         let now = Instant::now();
         let due = match *reported {
-            Some((at, was)) => was != speaking || now - at >= ACTIVITY_INTERVAL,
+            Some((at, spoke, sent)) => {
+                (spoke, sent) != (speaking, sending) || now - at >= ACTIVITY_INTERVAL
+            }
             None => true,
         };
         if due {
-            *reported = Some((now, speaking));
-            self.events
-                .emit(ClientEvent::LocalActivity { speaking, level_db });
+            *reported = Some((now, speaking, sending));
+            self.events.emit(ClientEvent::LocalActivity {
+                speaking,
+                sending,
+                level_db,
+            });
         }
     }
 

@@ -40,11 +40,13 @@ pub enum ClientEvent {
         active: bool,
     },
     /// The local microphone, after processing: whether the voice activity detector hears
-    /// speech, and the level it compares with its threshold (dBFS). On each change and at
+    /// speech, whether the microphone is transmitted (with push-to-talk: the key is held),
+    /// and the level compared with the detector's threshold (dBFS). On each change and at
     /// most every 50 ms otherwise, while the pipeline captures; dropped when the application
     /// falls behind.
     LocalActivity {
         speaking: bool,
+        sending: bool,
         level_db: f32,
     },
     /// The connection was lost; attempts follow the reconnection schedule.

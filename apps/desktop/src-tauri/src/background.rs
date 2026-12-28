@@ -262,6 +262,152 @@ pub fn toggled(action: TrayAction, muted: bool, deafened: bool) -> Option<(bool,
     }
 }
 
+/// The user's own state, for the notification area icon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrayState {
+    pub connected: bool,
+    pub reconnecting: bool,
+    /// The voice channel the user is in.
+    pub channel: Option<String>,
+    pub muted: bool,
+    pub deafened: bool,
+    /// The microphone is transmitted.
+    pub sending: bool,
+}
+
+/// The pictures of the notification area icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayLook {
+    /// Not in voice, or not connected.
+    Idle,
+    InVoice,
+    /// `frame` is below [`TRAY_FRAMES`].
+    Speaking {
+        frame: u8,
+    },
+    Muted,
+    Deafened,
+}
+
+/// Steps of the animation while the microphone is transmitted.
+pub const TRAY_FRAMES: u8 = 4;
+/// How long each step shows.
+pub const TRAY_FRAME: Duration = Duration::from_millis(200);
+/// The step shown when nothing may move: the brightest.
+const STILL_FRAME: u8 = 2;
+/// Characters of a channel name in the tooltip, at most (Windows cuts tooltips at 127).
+const TOOLTIP_NAME: usize = 60;
+
+/// Deafened wins over muted, and muted over speaking.
+pub fn look(
+    connected: bool,
+    in_voice: bool,
+    muted: bool,
+    deafened: bool,
+    sending: bool,
+    frame: u8,
+) -> TrayLook {
+    match () {
+        () if !connected => TrayLook::Idle,
+        () if deafened => TrayLook::Deafened,
+        () if muted => TrayLook::Muted,
+        () if in_voice && sending => TrayLook::Speaking { frame },
+        () if in_voice => TrayLook::InVoice,
+        () => TrayLook::Idle,
+    }
+}
+
+/// "vocal: in Lobby, muted".
+pub fn tooltip(state: &TrayState, dot: bool) -> String {
+    let mut parts = Vec::new();
+    if !state.connected {
+        parts.push("not connected".to_owned());
+    } else if state.reconnecting {
+        parts.push("reconnecting".to_owned());
+    } else {
+        match &state.channel {
+            Some(name) => {
+                let name: String = name.chars().take(TOOLTIP_NAME).collect();
+                parts.push(format!("in {name}"));
+            }
+            None => parts.push("not in voice".to_owned()),
+        }
+        if state.deafened {
+            parts.push("deafened".to_owned());
+        } else if state.muted {
+            parts.push("muted".to_owned());
+        }
+    }
+    if dot {
+        parts.push("unread mention".to_owned());
+    }
+    format!("vocal: {}", parts.join(", "))
+}
+
+/// Everything the icon and its menu show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayShown {
+    pub look: TrayLook,
+    pub dot: bool,
+    pub tooltip: String,
+    /// The menu's Mute and Deafen can be used, and which are ticked.
+    pub connected: bool,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+/// Decides what the icon shows and when it moves.
+#[derive(Debug, Default)]
+pub struct TrayModel {
+    frame: u8,
+    moving: bool,
+}
+
+impl TrayModel {
+    /// What to show now; `step` when [`TRAY_FRAME`] has passed.
+    pub fn update(
+        &mut self,
+        state: &TrayState,
+        dot: bool,
+        animated: bool,
+        step: bool,
+    ) -> TrayShown {
+        let was_moving = self.moving;
+        let online = state.connected && !state.reconnecting;
+        let at = |frame| {
+            look(
+                online,
+                state.channel.is_some(),
+                state.muted,
+                state.deafened,
+                state.sending,
+                frame,
+            )
+        };
+        self.moving = animated && matches!(at(0), TrayLook::Speaking { .. });
+        self.frame = match (self.moving, was_moving, step) {
+            (true, true, true) => (self.frame + 1) % TRAY_FRAMES,
+            (true, true, false) => self.frame,
+            // The first step looks like silence: start on the next one, to answer at once.
+            (true, false, _) => 1,
+            (false, _, _) => STILL_FRAME,
+        };
+        TrayShown {
+            look: at(self.frame),
+            dot,
+            tooltip: tooltip(state, dot),
+            connected: online,
+            muted: state.muted,
+            deafened: state.deafened,
+        }
+    }
+
+    /// Whether [`TrayModel::update`] must be called again after [`TRAY_FRAME`].
+    pub fn is_moving(&self) -> bool {
+        self.moving
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +595,93 @@ mod tests {
         assert_eq!(toggled(TrayAction::Mute, false, false), Some((true, false)));
         assert_eq!(toggled(TrayAction::Deafen, true, false), Some((true, true)));
         assert_eq!(toggled(TrayAction::Quit, true, true), None);
+    }
+
+    #[test]
+    fn look_follows_the_state() {
+        use TrayLook::*;
+        let speaking = Speaking { frame: 3 };
+        // connected, in voice, muted, deafened, sending
+        for (state, expected) in [
+            ([false, true, true, true, true], Idle),
+            ([true, false, false, false, false], Idle),
+            ([true, false, false, false, true], Idle),
+            ([true, true, false, false, false], InVoice),
+            ([true, true, false, false, true], speaking),
+            ([true, true, true, false, true], Muted),
+            ([true, true, true, false, false], Muted),
+            ([true, false, true, false, false], Muted),
+            ([true, true, false, true, true], Deafened),
+            ([true, true, true, true, true], Deafened),
+            ([true, false, false, true, false], Deafened),
+        ] {
+            let [connected, in_voice, muted, deafened, sending] = state;
+            assert_eq!(
+                look(connected, in_voice, muted, deafened, sending, 3),
+                expected,
+                "{state:?}"
+            );
+        }
+    }
+
+    fn in_lobby() -> TrayState {
+        TrayState {
+            connected: true,
+            channel: Some("Lobby".to_owned()),
+            ..TrayState::default()
+        }
+    }
+
+    #[test]
+    fn tooltip_says_the_state() {
+        let mut state = TrayState::default();
+        assert_eq!(tooltip(&state, false), "vocal: not connected");
+        state.connected = true;
+        assert_eq!(tooltip(&state, true), "vocal: not in voice, unread mention");
+        state = in_lobby();
+        assert_eq!(tooltip(&state, false), "vocal: in Lobby");
+        state.muted = true;
+        assert_eq!(tooltip(&state, false), "vocal: in Lobby, muted");
+        state.deafened = true;
+        assert_eq!(tooltip(&state, false), "vocal: in Lobby, deafened");
+        state.reconnecting = true;
+        assert_eq!(tooltip(&state, false), "vocal: reconnecting");
+        state = in_lobby();
+        state.channel = Some("é".repeat(300));
+        assert!(tooltip(&state, true).chars().count() < 127);
+    }
+
+    #[test]
+    fn icon_moves_only_while_sending() {
+        let mut tray = TrayModel::default();
+        let mut state = in_lobby();
+        let quiet = tray.update(&state, false, true, false);
+        assert_eq!(quiet.look, TrayLook::InVoice);
+        assert!(!tray.is_moving());
+        // Nothing changed: the same picture, so it is not set again.
+        assert_eq!(tray.update(&state, false, true, false), quiet);
+
+        state.sending = true;
+        let mut frames = Vec::new();
+        for step in [false, true, true, true, true, false] {
+            let TrayLook::Speaking { frame } = tray.update(&state, false, true, step).look else {
+                panic!("not speaking");
+            };
+            assert!(tray.is_moving());
+            frames.push(frame);
+        }
+        assert_eq!(frames, [1, 2, 3, 0, 1, 1]);
+        // The dot stays over a moving icon.
+        assert!(tray.update(&state, true, true, true).dot);
+
+        // "Short transitions" off: one still picture.
+        let still = tray.update(&state, false, false, true);
+        assert_eq!(still.look, TrayLook::Speaking { frame: STILL_FRAME });
+        assert!(!tray.is_moving());
+        assert_eq!(tray.update(&state, false, false, true), still);
+
+        state.muted = true;
+        assert_eq!(tray.update(&state, false, true, true).look, TrayLook::Muted);
+        assert!(!tray.is_moving());
     }
 }

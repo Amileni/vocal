@@ -367,6 +367,45 @@ async fn ptt_released_sends_end_of_talk() {
     bob.client.close().await;
 }
 
+/// What is transmitted, which the voice activity detector alone does not say.
+#[tokio::test(flavor = "multi_thread")]
+async fn sending_follows_push_to_talk() {
+    let server = TestServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.wav");
+    // 1 s of a tone, then silence.
+    let mut samples = tone(440.0, 0.3, 1.0);
+    samples.extend(vec![0.0; 3 * RATE]);
+    write_samples(&input, &samples);
+    let mut alice = member(&server, "alice").await;
+    let (pipeline, _) = talk_with(&alice, &input, TransmitMode::PushToTalk, vad_only());
+    let mut events = alice.events.take().unwrap();
+    let mut wait = async |wanted: (bool, bool)| {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(ClientEvent::LocalActivity {
+                    speaking, sending, ..
+                }) = events.recv().await
+                    && (speaking, sending) == wanted
+                {
+                    return;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("no (speaking, sending) = {wanted:?}"));
+    };
+    // Speaking without the key, then the key held in silence, then released.
+    wait((true, false)).await;
+    wait((false, false)).await;
+    pipeline.set_ptt(true);
+    wait((false, true)).await;
+    pipeline.set_ptt(false);
+    wait((false, false)).await;
+    pipeline.stop();
+    alice.client.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn voice_activity_opens_and_closes() {
     let server = TestServer::start().await;
@@ -386,8 +425,9 @@ async fn voice_activity_opens_and_closes() {
     let mut alice_events = alice.events.take().unwrap();
     let mut levels = Vec::new();
     while !finished.load(Ordering::Acquire) {
-        if let Ok(Some(ClientEvent::LocalActivity { speaking, level_db })) =
-            tokio::time::timeout(Duration::from_millis(100), alice_events.recv()).await
+        if let Ok(Some(ClientEvent::LocalActivity {
+            speaking, level_db, ..
+        })) = tokio::time::timeout(Duration::from_millis(100), alice_events.recv()).await
         {
             levels.push((speaking, level_db));
         }

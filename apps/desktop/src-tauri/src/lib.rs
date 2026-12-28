@@ -242,6 +242,7 @@ async fn update_settings(
     let after = settings.clone();
     blocking(core.inner(), move |core| core.update_settings(settings)).await?;
     glass::changed(&app, &before, &after);
+    tray::refresh(&app);
     if start_with_windows != before.start_with_windows {
         set_autostart(&app, start_with_windows)?;
     }
@@ -308,7 +309,7 @@ fn current_view(core: State<'_, Arc<Core>>) -> Option<UiEvent> {
 #[tauri::command]
 fn mentions_read(app: AppHandle, core: State<'_, Arc<Core>>) {
     core.attention().clear();
-    tray::refresh_dot(&app);
+    tray::refresh(&app);
 }
 
 /// What the close button does (decision D19).
@@ -702,7 +703,7 @@ pub fn run() -> tauri::Result<()> {
                 }
             }));
             let handle = app.handle().clone();
-            core.set_dot_hook(Arc::new(move || tray::refresh_dot(&handle)));
+            core.set_tray_hook(Arc::new(move || tray::refresh(&handle)));
             let core = Arc::new(core);
             let target = core.clone();
             let watcher = ptt::Watcher::start(ptt::Devices::open, core.ptt_binding(), move |p| {
