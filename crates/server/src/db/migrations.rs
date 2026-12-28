@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0004_files.sql"),
     include_str!("../../migrations/0005_channel_bitrate.sql"),
     include_str!("../../migrations/0006_chat_password.sql"),
+    include_str!("../../migrations/0007_profiles.sql"),
 ];
 
 /// Schema version of a fully migrated database: the number of migrations.

@@ -5,6 +5,7 @@ mod admin;
 mod chat;
 mod e2e;
 mod files;
+mod profiles;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -32,6 +33,7 @@ use crate::invites;
 use crate::limits::LoginLimiter;
 use crate::mls::ServerSender;
 use crate::perm;
+use crate::profiles::{ChangeLimiter, Profile};
 use crate::rate::{MAX_CONTROL_PER_SECOND, RateWindow};
 use crate::relay::{self, RelayStats};
 use crate::router::Router;
@@ -72,6 +74,9 @@ pub(crate) struct Shared {
     /// Start of invitation links.
     base_url: String,
     limiter: Mutex<LoginLimiter>,
+    profile_limiter: Mutex<ChangeLimiter>,
+    /// Held while a profile change is stored then shown.
+    profile_order: tokio::sync::Mutex<()>,
     options: ServerOptions,
     state: Mutex<State>,
     chat: ChatStore,
@@ -96,8 +101,8 @@ struct State {
     router: Router,
     /// Every channel, in tree order; replaced by `reload_permissions`.
     channels: Vec<Channel>,
-    /// Bumped by each `reload_permissions`; a login whose permissions were read under an
-    /// older generation reads them again.
+    /// Bumped by each `reload_permissions` and profile change; a login whose permissions and
+    /// profile were read under an older generation reads them again.
     generation: u64,
 }
 
@@ -112,6 +117,7 @@ struct Member {
     token_hash: [u8; 32],
     /// What the user may do, resolved at login and by `reload_permissions`.
     access: Access,
+    profile: Profile,
     /// Set by the first `Sync` that returns `has_more = false`; live chat events go only to
     /// sessions that have caught up, so that none arrives ahead of a batch.
     live: bool,
@@ -130,6 +136,8 @@ impl State {
             deafened: member.deafened,
             connected,
             badges: member.access.badges.clone(),
+            personal_message: member.profile.personal_message.clone(),
+            avatar_hash: member.profile.avatar_hash.clone(),
         }
     }
 
@@ -254,6 +262,8 @@ impl Shared {
             hashing: Arc::new(Semaphore::new(MAX_CONCURRENT_HASHES)),
             base_url,
             limiter: Mutex::new(LoginLimiter::new()),
+            profile_limiter: Mutex::new(ChangeLimiter::default()),
+            profile_order: tokio::sync::Mutex::new(()),
             options,
             state: Mutex::new(State {
                 channels,
@@ -268,6 +278,13 @@ impl Shared {
     }
 
     /// Short lock, never held across an `.await`.
+    fn profile_limiter(&self) -> MutexGuard<'_, ChangeLimiter> {
+        self.profile_limiter
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Short lock, never held across an `.await`.
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -279,8 +296,7 @@ impl Shared {
         conn: Connection,
         outbound: mpsc::Sender<pb::ServerMessage>,
         token_hash: [u8; 32],
-        access: Access,
-        generation: u64,
+        (generation, access, profile): (u64, Access, Profile),
     ) -> (SessionGuard, bool) {
         let mut state = self.state();
         let id = loop {
@@ -299,6 +315,7 @@ impl Shared {
             outbound,
             token_hash,
             access,
+            profile,
             live: false,
             device: None,
         };
@@ -320,28 +337,38 @@ impl Shared {
         (state.generation, state.channels.clone())
     }
 
-    /// Reads a user's permissions and records the channels the user can see; returns them
-    /// with the generation they belong to.
-    async fn read_access(&self, user_id: u64) -> Result<(u64, Access), DbError> {
+    /// Reads a user's permissions and profile, and records the channels the user can see;
+    /// returns them with the generation they belong to.
+    async fn read_access(&self, user_id: u64) -> Result<(u64, Access, Profile), DbError> {
         let (generation, channel_list) = self.channels_snapshot();
-        let access = self
+        let (access, profile) = self
             .db
             .call(move |conn| {
                 let access = channels::access(conn, user_id, &channel_list)?;
                 events::update_membership(conn, user_id, &access.visible())?;
-                Ok(access)
+                Ok((access, crate::profiles::of_user(conn, user_id)?))
             })
             .await?;
-        Ok((generation, access))
+        Ok((generation, access, profile))
     }
 
-    /// Replaces a registered session's permissions. Returns `false`, and still applies them
-    /// (they are newer than what the session had), if a reload ran since they were read.
-    fn update_access(&self, session: u32, access: Access, generation: u64) -> bool {
+    /// Replaces a registered session's permissions and profile. Returns `false`, and still
+    /// applies them, if a reload or a profile change ran since they were read: the caller
+    /// reads them again.
+    fn update_access(
+        &self,
+        session: u32,
+        (generation, access, profile): (u64, Access, Profile),
+    ) -> bool {
         let mut state = self.state();
         let current = state.generation == generation;
         if let Some(member) = state.members.get_mut(&session) {
             member.access = access;
+            let shown = member.profile == profile;
+            member.profile = profile;
+            if !shown {
+                state.announce(session);
+            }
         }
         current
     }
@@ -710,7 +737,7 @@ async fn authenticate(
             reason: "internal error",
         }
     };
-    let (generation, access) = match shared.read_access(user_id).await {
+    let read = match shared.read_access(user_id).await {
         Ok(read) => read,
         Err(error) => return Err(internal(control, error)),
     };
@@ -718,21 +745,13 @@ async fn authenticate(
         gate.reached.notify_one();
         gate.release.notified().await;
     }
-    let (session, mut current) = shared.register(
-        login.user,
-        conn.clone(),
-        outbound,
-        login.token_hash,
-        access,
-        generation,
-    );
+    let (session, mut current) =
+        shared.register(login.user, conn.clone(), outbound, login.token_hash, read);
     // A reload that ran between the read and the registration did not see this session:
     // read again until no reload slips in between.
     while !current {
         match shared.read_access(user_id).await {
-            Ok((generation, access)) => {
-                current = shared.update_access(session.id, access, generation);
-            }
+            Ok(read) => current = shared.update_access(session.id, read),
             Err(error) => return Err(internal(control, error)),
         }
     }
@@ -941,6 +960,9 @@ async fn serve(
                     }
                     Some(body) if admin::is_admin(&body) => {
                         Some(admin::respond(body, session, shared).await)
+                    }
+                    Some(body) if profiles::is_profile(&body) => {
+                        Some(profiles::respond(body, session, shared).await)
                     }
                     Some(body) if e2e::is_e2e(&body) => {
                         e2e::respond(body, msg.request_id, session, shared).await

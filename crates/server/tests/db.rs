@@ -55,7 +55,7 @@ async fn migrations_apply_on_empty_database() {
         .await
         .unwrap();
     assert_eq!(version, SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
 
     let groups = db
         .call(|conn| {
@@ -136,6 +136,7 @@ async fn migrations_apply_on_empty_database() {
     assert_eq!(
         tables,
         [
+            "avatars",
             "channel_members",
             "channel_overrides",
             "channels",

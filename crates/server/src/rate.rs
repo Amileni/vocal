@@ -1,4 +1,5 @@
-//! Per-sender rate limits over a sliding second: 250 datagrams, 30 control messages.
+//! Rate limits over a sliding window. Per sender and per second: 250 datagrams, 30 control
+//! messages.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -11,11 +12,12 @@ pub const MAX_CONTROL_PER_SECOND: usize = 30;
 
 const WINDOW: Duration = Duration::from_secs(1);
 
-/// Times of the items accepted during the last second. Refused items are not counted.
+/// Times of the items accepted during the window, a second by default. Refused items are not counted.
 #[derive(Debug)]
 pub struct RateWindow {
     accepted: VecDeque<Instant>,
     max: usize,
+    window: Duration,
 }
 
 impl Default for RateWindow {
@@ -32,16 +34,29 @@ impl RateWindow {
 
     /// At most `max` items in any sliding second.
     pub fn with_max(max: usize) -> Self {
+        Self::over(WINDOW, max)
+    }
+
+    /// At most `max` items in any sliding `window`.
+    pub fn over(window: Duration, max: usize) -> Self {
         Self {
             accepted: VecDeque::with_capacity(max),
             max,
+            window,
         }
+    }
+
+    /// Whether no accepted item is left in the window.
+    pub fn is_idle(&self, now: Instant) -> bool {
+        self.accepted
+            .back()
+            .is_none_or(|&last| now.saturating_duration_since(last) >= self.window)
     }
 
     /// Whether an item arriving at `now` is accepted.
     pub fn allow(&mut self, now: Instant) -> bool {
         while let Some(&oldest) = self.accepted.front() {
-            if now.saturating_duration_since(oldest) < WINDOW {
+            if now.saturating_duration_since(oldest) < self.window {
                 break;
             }
             self.accepted.pop_front();
